@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of glow, with three things glow lacks: rendered mermaid diagrams (including C4 and state diagrams), code blocks that read as blocks, and live reload of the file on disk.
 
-Status: Phases 0, 1 and 2 implemented, 2026-09-30. Spike A (`spikes/kitty-scroll.mjs`) is written and waits for a manual run in Ghostty and herdr; record the result in `spikes/SPIKE-A.md`. Phase 3 (diagrams) is not started.
+Status: Phases 0, 1 and 2 implemented, 2026-09-30. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. Phase 3 (diagrams) is not started.
 
 ---
 
