@@ -1,0 +1,98 @@
+[
+ {
+  "section": "Tables (extension)",
+  "markdown": "| foo | bar |\n| --- | --- |\n| baz | bim |\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | defghi |\n:-: | -----------:\nbar | baz\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| f\\|oo  |\n| ------ |\n| b `\\|` az |\n| b **\\|** im |\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | def |\n| --- | --- |\n| bar | baz |\n> bar\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | def |\n| --- | --- |\n| bar | baz |\nbar\n\nbar\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | def |\n| --- |\n| bar |\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | def |\n| --- | --- |\n| bar |\n| bar | baz | boo |\n"
+ },
+ {
+  "section": "Tables (extension)",
+  "markdown": "| abc | def |\n| --- | --- |\n"
+ },
+ {
+  "section": "Task list items (extension)",
+  "markdown": "- [ ] foo\n- [x] bar\n"
+ },
+ {
+  "section": "Task list items (extension)",
+  "markdown": "- [x] foo\n  - [ ] bar\n  - [x] baz\n- [ ] bim\n"
+ },
+ {
+  "section": "Strikethrough (extension)",
+  "markdown": "~~Hi~~ Hello, world!\n"
+ },
+ {
+  "section": "Strikethrough (extension)",
+  "markdown": "This ~~has a\n\nnew paragraph~~.\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "www.commonmark.org\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "Visit www.commonmark.org/help for more information.\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "Visit www.commonmark.org.\n\nVisit www.commonmark.org/a.b.\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "www.google.com/search?q=Markup+(business)\n\nwww.google.com/search?q=Markup+(business)))\n\n(www.google.com/search?q=Markup+(business))\n\n(www.google.com/search?q=Markup+(business)\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "www.google.com/search?q=(business))+ok\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "www.google.com/search?q=commonmark&hl=en\n\nwww.google.com/search?q=commonmark&hl;\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "www.commonmark.org/he<lp\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "http://commonmark.org\n\n(Visit https://encrypted.google.com/search?q=Markup+(business))\n\nAnonymous FTP is available at ftp://foo.bar.baz.\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "foo@bar.baz\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "hello@mail+xyz.example isn't valid, but hello+xyz@mail.example is.\n"
+ },
+ {
+  "section": "Autolinks (extension)",
+  "markdown": "a.b-c_d@a.b\n\na.b-c_d@a.b.\n\na.b-c_d@a.b-\n\na.b-c_d@a.b_\n"
+ },
+ {
+  "section": "Disallowed Raw HTML (extension)",
+  "markdown": "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n"
+ }
+]

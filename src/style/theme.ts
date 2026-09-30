@@ -1,0 +1,106 @@
+// Theme built from the terminal's own 16-colour palette, so it matches any Ghostty theme.
+import type { Style } from './text.js';
+
+// Palette indices: 0 black 1 red 2 green 3 yellow 4 blue 5 magenta 6 cyan 7 white, +8 = bright.
+export const C = {
+  black: 0, red: 1, green: 2, yellow: 3, blue: 4, magenta: 5, cyan: 6, white: 7,
+  brightBlack: 8, brightRed: 9, brightGreen: 10, brightYellow: 11, brightBlue: 12,
+  brightMagenta: 13, brightCyan: 14, brightWhite: 15,
+} as const;
+
+export interface Theme {
+  heading: Style[];        // index 0 = h1 … 5 = h6
+  headingMarker: Style;
+  h1Rule: Style;
+  emphasis: Style;
+  strong: Style;
+  strike: Style;
+  inlineCode: Style;
+  link: Style;
+  url: Style;
+  image: Style;
+  html: Style;
+  quoteBar: Style;
+  quoteText: Style;
+  alert: Record<string, Style>;
+  bullet: Style;
+  taskDone: Style;
+  taskOpen: Style;
+  rule: Style;
+  codeFrame: Style;
+  codeLabel: Style;
+  codeContinuation: Style;
+  tableBorder: Style;
+  tableHeader: Style;
+  frontMatter: Style;
+  frontMatterLabel: Style;
+  footnoteRef: Style;
+  footnoteLabel: Style;
+  statusBar: Style;
+  statusKey: Style;
+  helpBox: Style;
+}
+
+export const theme: Theme = {
+  heading: [
+    { fg: C.brightMagenta, bold: true },
+    { fg: C.brightBlue, bold: true },
+    { fg: C.brightCyan, bold: true },
+    { fg: C.brightGreen, bold: true },
+    { fg: C.brightYellow, bold: true },
+    { bold: true },
+  ],
+  headingMarker: { dim: true },
+  h1Rule: { fg: C.brightMagenta, dim: true },
+  emphasis: { italic: true },
+  strong: { bold: true },
+  strike: { strike: true },
+  inlineCode: { fg: C.yellow },
+  link: { fg: C.brightBlue, underline: true },
+  url: { dim: true },
+  image: { fg: C.brightMagenta },
+  html: { dim: true },
+  quoteBar: { fg: C.brightBlack },
+  quoteText: { italic: true },
+  alert: {
+    NOTE: { fg: C.brightBlue, bold: true },
+    TIP: { fg: C.brightGreen, bold: true },
+    IMPORTANT: { fg: C.brightMagenta, bold: true },
+    WARNING: { fg: C.brightYellow, bold: true },
+    CAUTION: { fg: C.brightRed, bold: true },
+  },
+  bullet: { fg: C.brightBlack },
+  taskDone: { fg: C.brightGreen },
+  taskOpen: { fg: C.brightBlack },
+  rule: { fg: C.brightBlack },
+  codeFrame: { fg: C.brightBlack },
+  codeLabel: { fg: C.brightBlack, italic: true },
+  codeContinuation: { fg: C.brightBlack },
+  tableBorder: { fg: C.brightBlack },
+  tableHeader: { bold: true },
+  frontMatter: { dim: true },
+  frontMatterLabel: { dim: true, italic: true },
+  footnoteRef: { fg: C.brightCyan },
+  footnoteLabel: { fg: C.brightCyan, bold: true },
+  statusBar: { inverse: true },
+  statusKey: { inverse: true, bold: true },
+  helpBox: { fg: C.brightBlack },
+};
+
+/** Colour for a highlighted token class (see highlight.ts). */
+export const codeColors = {
+  comment: { dim: true } as Style,
+  keyword: { fg: C.magenta } as Style,
+  string: { fg: C.green } as Style,
+  number: { fg: C.yellow } as Style,
+  constant: { fg: C.yellow } as Style,
+  function: { fg: C.brightBlue } as Style,
+  type: { fg: C.cyan } as Style,
+  tag: { fg: C.red } as Style,
+  attribute: { fg: C.yellow } as Style,
+  invalid: { fg: C.brightRed } as Style,
+  markupHeading: { fg: C.brightMagenta, bold: true } as Style,
+  markupBold: { bold: true } as Style,
+  markupItalic: { italic: true } as Style,
+  variable: {} as Style,
+};

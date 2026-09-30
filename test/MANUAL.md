@@ -1,0 +1,28 @@
+# Manual checklist
+
+Run before tagging a release. Automated tests cover layout; this covers terminal behaviour.
+
+Build first: `npm run build`. Use `node bin/scribe.js FILE` or the linked `scribe` command.
+
+## Viewer
+
+- [ ] `scribe test/fixtures/architecture.md` opens in the alternate screen, cursor hidden, status bar on the last row.
+- [ ] `j`/`k`, arrows, `d`/`u`, `space`/`b`, `PgUp`/`PgDn`, `g`/`G`, `Home`/`End` all move as expected; no scrolling past the end.
+- [ ] Mouse wheel scrolls three lines; `--no-mouse` leaves the wheel to the terminal (text selection still works).
+- [ ] `?` shows the help box; any key closes it.
+- [ ] `r` shows "reloaded" in the status bar and picks up edits made to the file.
+- [ ] Resize the window: the document re-wraps and the same source line stays at the top.
+- [ ] `q`, `Esc` and `Ctrl-C` all quit and restore the terminal (cursor visible, no mouse escape codes leaking, previous screen contents back).
+- [ ] Highlighted code blocks appear a moment after the first paint; the scroll position does not jump.
+
+## Environments
+
+- [ ] Bare Ghostty window.
+- [ ] herdr pane, including after switching panes and back.
+- [ ] Very narrow pane (30 columns): tables fall back to stacked "header: value" lines, code blocks keep their frames.
+- [ ] Piped: `scribe FILE | head` prints plain text without escape codes; `--color` keeps colour; `--width 60` changes the wrap.
+
+## Content
+
+- [ ] `test/fixtures/edge-cases.md`: front matter header, all six heading levels, task lists, nested quotes, alerts, tables with CJK and emoji, tabs in code, footnotes.
+- [ ] A half-written file (unclosed code fence) renders the fence to end of file without crashing.

@@ -1,0 +1,136 @@
+// Syntax highlighting through shiki, mapped onto the terminal's 16-colour palette.
+//
+// The trick: a TextMate theme whose "colours" are sentinels of the form #01FFCC, where FF is a
+// flag byte (bit 0 = dim) and CC is a palette index (0xFF = default colour). shiki does the
+// scope matching; we decode the sentinel into a Style. Languages are loaded on demand.
+import { createHighlighterCore, type HighlighterCore, type ThemeRegistrationRaw } from 'shiki/core';
+import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
+import { bundledLanguages, bundledLanguagesInfo } from 'shiki/langs';
+import { seg, type Segment, type Style, PLAIN } from './style/text.js';
+import { codeColors } from './style/theme.js';
+
+const THEME_NAME = 'scribe-terminal';
+
+function sentinel(style: Style): string {
+  const flags = style.dim ? 1 : 0;
+  const idx = style.fg ?? 0xff;
+  return `#01${flags.toString(16).padStart(2, '0')}${idx.toString(16).padStart(2, '0')}`;
+}
+
+function decode(color: string | undefined, fontStyle: number | undefined): Style {
+  const s: Style = {};
+  if (color && color.length === 7 && color.slice(0, 3).toLowerCase() === '#01') {
+    const flags = parseInt(color.slice(3, 5), 16);
+    const idx = parseInt(color.slice(5, 7), 16);
+    if (flags & 1) s.dim = true;
+    if (idx !== 0xff) s.fg = idx;
+  }
+  if (fontStyle) {
+    if (fontStyle & 1) s.italic = true;
+    if (fontStyle & 2) s.bold = true;
+    if (fontStyle & 4) s.underline = true;
+    if (fontStyle & 8) s.strike = true;
+  }
+  return s;
+}
+
+function rule(scope: string | string[], style: Style, fontStyle?: string) {
+  return { scope, settings: { foreground: sentinel(style), ...(fontStyle ? { fontStyle } : {}) } };
+}
+
+const sentinelTheme: ThemeRegistrationRaw = {
+  name: THEME_NAME,
+  type: 'dark',
+  fg: sentinel(PLAIN),
+  bg: '#000000',
+  settings: [],
+  colors: { 'editor.foreground': sentinel(PLAIN), 'editor.background': '#000000' },
+  tokenColors: [
+    rule(['comment', 'punctuation.definition.comment'], codeColors.comment),
+    rule(['keyword', 'storage', 'storage.type', 'storage.modifier', 'variable.language', 'keyword.control'], codeColors.keyword),
+    rule(['keyword.operator', 'keyword.operator.assignment', 'keyword.operator.arithmetic', 'keyword.operator.comparison', 'keyword.operator.logical'], codeColors.variable),
+    rule(['string', 'punctuation.definition.string', 'markup.inline.raw', 'markup.raw'], codeColors.string),
+    rule(['string.regexp'], codeColors.constant),
+    rule(['constant.numeric'], codeColors.number),
+    rule(['constant.language', 'constant.character', 'constant.character.escape', 'constant.other', 'support.constant'], codeColors.constant),
+    rule(['entity.name.function', 'support.function', 'meta.function-call entity.name', 'entity.name.function.member'], codeColors.function),
+    rule(['entity.name.type', 'entity.name.class', 'entity.name.namespace', 'entity.other.inherited-class', 'support.type', 'support.class', 'entity.name.type.class'], codeColors.type),
+    rule(['entity.name.tag', 'punctuation.definition.tag'], codeColors.tag),
+    rule(['entity.other.attribute-name'], codeColors.attribute),
+    rule(['invalid', 'invalid.illegal'], codeColors.invalid),
+    rule(['markup.heading', 'entity.name.section'], codeColors.markupHeading, 'bold'),
+    rule(['markup.bold'], codeColors.markupBold, 'bold'),
+    rule(['markup.italic'], codeColors.markupItalic, 'italic'),
+    rule(['markup.underline.link', 'string.other.link'], codeColors.function, 'underline'),
+    rule(['markup.inserted'], codeColors.string),
+    rule(['markup.deleted'], codeColors.invalid),
+    rule(['variable.parameter', 'variable.other', 'variable'], codeColors.variable),
+    rule(['support.type.property-name', 'meta.object-literal.key', 'entity.name.tag.yaml'], codeColors.function),
+  ],
+};
+
+export type HighlightFn = (code: string, lang: string) => Segment[][] | null;
+
+export class Highlighter {
+  private core: HighlighterCore | null = null;
+  private loading = new Map<string, Promise<void>>();
+
+  /** Import shiki and register the sentinel theme. Cheap (~20 ms), no languages yet. */
+  async init(): Promise<void> {
+    if (this.core) return;
+    this.core = await createHighlighterCore({
+      themes: [sentinelTheme],
+      langs: [],
+      engine: createJavaScriptRegexEngine({ forgiving: true }),
+    });
+  }
+
+  /** Canonical shiki language id for a fence info string, or null if unknown/plain. */
+  resolve(lang: string | null | undefined): string | null {
+    if (!lang) return null;
+    const name = lang.trim().split(/[\s{,]/)[0]!.toLowerCase();
+    if (!name || name === 'text' || name === 'txt' || name === 'plain' || name === 'plaintext') return null;
+    for (const info of bundledLanguagesInfo) {
+      if (info.id === name || info.aliases?.includes(name)) return info.id;
+    }
+    return null;
+  }
+
+  isLoaded(id: string): boolean {
+    return !!this.core && this.core.getLoadedLanguages().includes(id);
+  }
+
+  /** Load the given language ids. Resolves true if anything new was loaded. */
+  async ensure(ids: Iterable<string>): Promise<boolean> {
+    await this.init();
+    const core = this.core!;
+    let loadedAny = false;
+    const waits: Promise<void>[] = [];
+    for (const id of new Set(ids)) {
+      if (this.isLoaded(id)) continue;
+      let p = this.loading.get(id);
+      if (!p) {
+        const importer = (bundledLanguages as Record<string, () => Promise<unknown>>)[id];
+        if (!importer) continue;
+        p = core.loadLanguage(importer as never).then(() => { loadedAny = true; }).catch(() => undefined)
+          .finally(() => this.loading.delete(id));
+        this.loading.set(id, p);
+      }
+      waits.push(p);
+    }
+    await Promise.all(waits);
+    return loadedAny;
+  }
+
+  /** Highlight `code` in language `lang` (a fence info string). Null if not highlightable yet. */
+  highlight: HighlightFn = (code, lang) => {
+    const id = this.resolve(lang);
+    if (!id || !this.core || !this.isLoaded(id)) return null;
+    try {
+      const lines = this.core.codeToTokensBase(code, { lang: id, theme: THEME_NAME });
+      return lines.map(toks => toks.map(t => seg(t.content, decode(t.color, t.fontStyle))));
+    } catch {
+      return null;
+    }
+  };
+}

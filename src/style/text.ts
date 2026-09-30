@@ -1,0 +1,153 @@
+// Styled text primitives: segments, ANSI rendering, and width measurement.
+import stringWidth from 'string-width';
+
+/** ANSI 16-colour index: 0-7 normal, 8-15 bright. The theme never uses 24-bit colour. */
+export type Color = number;
+
+export interface Style {
+  fg?: Color;
+  bg?: Color;
+  bold?: boolean;
+  dim?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  inverse?: boolean;
+}
+
+export interface Segment {
+  text: string;
+  style: Style;
+}
+
+export const PLAIN: Style = {};
+
+export function seg(text: string, style: Style = PLAIN): Segment {
+  return { text, style };
+}
+
+/** Merge two styles; `b` wins on conflicts. */
+export function merge(a: Style, b: Style): Style {
+  if (a === PLAIN) return b;
+  if (b === PLAIN) return a;
+  return { ...a, ...b };
+}
+
+export function sameStyle(a: Style, b: Style): boolean {
+  return (
+    a.fg === b.fg && a.bg === b.bg && !!a.bold === !!b.bold && !!a.dim === !!b.dim &&
+    !!a.italic === !!b.italic && !!a.underline === !!b.underline && !!a.strike === !!b.strike &&
+    !!a.inverse === !!b.inverse
+  );
+}
+
+function isPlain(s: Style): boolean {
+  return s.fg === undefined && s.bg === undefined && !s.bold && !s.dim && !s.italic && !s.underline && !s.strike && !s.inverse;
+}
+
+/** SGR opening sequence for a style, or '' for plain. */
+export function sgr(s: Style): string {
+  const codes: number[] = [];
+  if (s.bold) codes.push(1);
+  if (s.dim) codes.push(2);
+  if (s.italic) codes.push(3);
+  if (s.underline) codes.push(4);
+  if (s.inverse) codes.push(7);
+  if (s.strike) codes.push(9);
+  if (s.fg !== undefined && s.fg >= 0) codes.push(s.fg < 8 ? 30 + s.fg : 90 + (s.fg - 8));
+  if (s.bg !== undefined && s.bg >= 0) codes.push(s.bg < 8 ? 40 + s.bg : 100 + (s.bg - 8));
+  return codes.length ? `\x1b[${codes.join(';')}m` : '';
+}
+
+const RESET = '\x1b[0m';
+
+/**
+ * Render segments to one ANSI string. Every styled run is closed with a full reset,
+ * so a rendered line never leaks style into the next one.
+ */
+export function renderSegments(segs: readonly Segment[], color = true): string {
+  let out = '';
+  let open = false;
+  let current: Style = PLAIN;
+  for (const s of segs) {
+    if (!s.text) continue;
+    if (!color) { out += s.text; continue; }
+    const plain = isPlain(s.style);
+    if (plain) {
+      if (open) { out += RESET; open = false; current = PLAIN; }
+      out += s.text;
+    } else {
+      if (!open || !sameStyle(current, s.style)) {
+        if (open) out += RESET;
+        out += sgr(s.style);
+        open = true;
+        current = s.style;
+      }
+      out += s.text;
+    }
+  }
+  if (open) out += RESET;
+  return out;
+}
+
+export function segmentsWidth(segs: readonly Segment[]): number {
+  let w = 0;
+  for (const s of segs) w += textWidth(s.text);
+  return w;
+}
+
+export function segmentsText(segs: readonly Segment[]): string {
+  let t = '';
+  for (const s of segs) t += s.text;
+  return t;
+}
+
+const ASCII_PRINTABLE = /^[\x20-\x7e]*$/;
+
+/** Display width of a string in terminal cells (wide-character aware). */
+export function textWidth(s: string): number {
+  if (ASCII_PRINTABLE.test(s)) return s.length;
+  return stringWidth(s);
+}
+
+let segmenter: Intl.Segmenter | undefined;
+
+export interface Grapheme { g: string; w: number }
+
+/** Split into grapheme clusters, each with its display width. */
+export function graphemes(s: string): Grapheme[] {
+  if (ASCII_PRINTABLE.test(s)) {
+    const out: Grapheme[] = new Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = { g: s[i]!, w: 1 };
+    return out;
+  }
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const out: Grapheme[] = [];
+  for (const { segment } of segmenter.segment(s)) out.push({ g: segment, w: stringWidth(segment) });
+  return out;
+}
+
+/** Strip ANSI escape sequences (used by tests and by the plain renderer). */
+export function stripAnsi(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+}
+
+/** Pad segments with spaces on the right to `width` cells. */
+export function padRight(segs: Segment[], width: number, style: Style = PLAIN): Segment[] {
+  const w = segmentsWidth(segs);
+  if (w >= width) return segs;
+  return [...segs, seg(' '.repeat(width - w), style)];
+}
+
+/** Expand tabs to the next multiple of `size`. */
+export function expandTabs(s: string, size = 4): string {
+  if (!s.includes('\t')) return s;
+  let out = '';
+  let col = 0;
+  for (const ch of s) {
+    if (ch === '\t') { const n = size - (col % size); out += ' '.repeat(n); col += n; }
+    else { out += ch; col += textWidth(ch); }
+  }
+  return out;
+}

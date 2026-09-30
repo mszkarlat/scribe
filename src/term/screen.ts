@@ -1,0 +1,53 @@
+// Alternate screen, synchronised output, cursor handling and terminal restoration.
+import { writeSync } from 'node:fs';
+const ALT_ON = '\x1b[?1049h';
+const ALT_OFF = '\x1b[?1049l';
+const CURSOR_HIDE = '\x1b[?25l';
+const CURSOR_SHOW = '\x1b[?25h';
+const MOUSE_ON = '\x1b[?1000h\x1b[?1006h';
+const MOUSE_OFF = '\x1b[?1006l\x1b[?1000l';
+const SYNC_ON = '\x1b[?2026h';
+const SYNC_OFF = '\x1b[?2026l';
+const CLEAR_EOL = '\x1b[K';
+const HOME = '\x1b[H';
+
+export interface ScreenOptions {
+  mouse: boolean;
+}
+
+export class Screen {
+  private active = false;
+  private readonly restore = () => this.leave();
+
+  constructor(private readonly out: NodeJS.WriteStream, private readonly opts: ScreenOptions) {}
+
+  get rows(): number { return this.out.rows || 24; }
+  get cols(): number { return this.out.columns || 80; }
+
+  enter(): void {
+    if (this.active) return;
+    this.active = true;
+    this.out.write(ALT_ON + CURSOR_HIDE + (this.opts.mouse ? MOUSE_ON : '') + '\x1b[2J');
+    process.on('exit', this.restore);
+  }
+
+  leave(): void {
+    if (!this.active) return;
+    this.active = false;
+    process.off('exit', this.restore);
+    // Synchronous write so the terminal is restored even on abrupt exit.
+    const seq = (this.opts.mouse ? MOUSE_OFF : '') + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;
+    try { writeSync((this.out as unknown as { fd: number }).fd, seq); } catch { this.out.write(seq); }
+  }
+
+  /** Draw a full frame: `body` rows from the top, `status` on the last row. */
+  frame(body: readonly string[], status: string): void {
+    const rows = this.rows;
+    let buf = SYNC_ON + HOME;
+    for (let i = 0; i < rows - 1; i++) {
+      buf += (body[i] ?? '') + CLEAR_EOL + '\r\n';
+    }
+    buf += status + CLEAR_EOL + SYNC_OFF;
+    this.out.write(buf);
+  }
+}
