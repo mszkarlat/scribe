@@ -20,6 +20,7 @@ const HELP: [string, string][] = [
   ['d u', 'half page down / up'],
   ['space b PgDn PgUp', 'page down / up'],
   ['g G Home End', 'top / bottom'],
+  ['F', 'follow mode: jump to the end on every change'],
   ['r', 'reload the file'],
   ['?', 'toggle this help'],
   ['q Esc Ctrl-C', 'quit'],
@@ -29,6 +30,8 @@ export class Viewer {
   private lines: Line[] = [];
   private top = 0;
   private helpOpen = false;
+  /** 'off' | 'on' | 'paused' (paused: user scrolled up; F resumes). */
+  private follow: 'off' | 'on' | 'paused' = 'off';
   private message: { text: string; until: number } | null = null;
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
@@ -55,6 +58,25 @@ export class Viewer {
     this.tree = tree;
     this.relayout();
     this.paint();
+  }
+
+  /** The file changed on disk: re-render, keep the position (or follow the end), and say so. */
+  update(tree: Root): void {
+    this.tree = tree;
+    this.relayout();
+    if (this.follow === 'on') this.top = this.maxTop;
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    this.notify(`updated ${hh}:${mm}:${ss}`, 3000);
+  }
+
+  private toggleFollow(): void {
+    if (this.follow === 'on') { this.follow = 'off'; this.notify('follow off'); return; }
+    this.follow = 'on';
+    this.top = this.maxTop;
+    this.notify('follow on');
   }
 
   private anchorLine(): number | null {
@@ -109,6 +131,7 @@ export class Viewer {
 
   private scrollTo(top: number): void {
     this.top = Math.max(0, Math.min(this.maxTop, top));
+    if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
     this.paint();
   }
 
@@ -132,6 +155,7 @@ export class Viewer {
       case 'g': case 'home': return this.scrollTo(0);
       case 'G': case 'end': return this.scrollTo(this.maxTop);
       case '?': this.helpOpen = true; return this.paint();
+      case 'F': return this.toggleFollow();
       case 'r': void this.reload(); return;
     }
   }
@@ -187,14 +211,15 @@ export class Viewer {
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);
     const name = ` ${basename(this.path)} `;
     const msg = this.message && this.message.until > Date.now() ? ` ${this.message.text} ` : '';
+    const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
     const right = ` ${pct}%  ?:help  q:quit `;
-    const left: Segment[] = [seg(name, theme.statusKey), seg(msg, theme.statusBar)];
-    const used = textWidth(name) + textWidth(msg) + textWidth(right);
+    const left: Segment[] = [seg(name, theme.statusKey), seg(follow, theme.statusKey), seg(msg, theme.statusBar)];
+    const used = textWidth(name) + textWidth(follow) + textWidth(msg) + textWidth(right);
     const gap = Math.max(0, cols - used);
     const segs = [...left, seg(' '.repeat(gap), theme.statusBar), seg(right, theme.statusBar)];
     // Never exceed the width, or the terminal scrolls.
     let out = renderSegments(segs);
-    if (used > cols) out = renderSegments([seg((name + msg + right).slice(0, cols), theme.statusBar)]);
+    if (used > cols) out = renderSegments([seg((name + follow + msg + right).slice(0, cols), theme.statusBar)]);
     return out;
   }
 }

@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of glow, with three things glow lacks: rendered mermaid diagrams (including C4 and state diagrams), code blocks that read as blocks, and live reload of the file on disk.
 
-Status: Phase 0 and Phase 1 implemented, 2026-09-30. Spike A (`spikes/kitty-scroll.mjs`) is written and waits for a manual run in Ghostty and herdr; record the result in `spikes/SPIKE-A.md`. Phases 2 and 3 are not started.
+Status: Phases 0, 1 and 2 implemented, 2026-09-30. Spike A (`spikes/kitty-scroll.mjs`) is written and waits for a manual run in Ghostty and herdr; record the result in `spikes/SPIKE-A.md`. Phase 3 (diagrams) is not started.
 
 ---
 
@@ -126,6 +126,8 @@ Exit: opens the example-project architecture file, the CommonMark spec, and your
 - Half-written files must never crash the viewer or blank the screen; the last good render stays until the new one succeeds.
 
 Exit: `scribe TODO.md` in one pane while an agent or editor writes the file in another; the view updates in place without losing position, and follows the end when asked.
+
+Implemented in `src/watch.ts` (chokidar with `atomic` rename handling, 50 ms debounce, an identical write is ignored, and an empty read gets one 150 ms retry so truncate-then-write editors never blank the screen) and `Viewer.update()`. `python3 test/tui-smoke.py` exercises the whole path in a pseudo-terminal: append while reading (position kept, `updated HH:MM:SS` shown), `F` (jumps to the end and keeps following), scroll up (follow paused), empty-then-rewrite.
 
 ### Phase 3: diagrams (large)
 
@@ -268,3 +270,5 @@ From `spikes/startup-bench.sh` and `python3 test/tui-smoke.py` on the architectu
 | First paint (parse + plain layout) | ~85–140 ms | < 200 ms |
 | Highlighted second paint | +150–230 ms after first paint (grammar compile for ts, mermaid, bash) | off the first paint |
 | Full re-layout, 10,000 lines | < 500 ms (asserted in `test/perf.test.ts`) | < 500 ms |
+
+The startup numbers were taken on a quiet machine. Under heavy load (load average above 20 from other processes) module loading alone took 150–250 ms, so re-run `spikes/startup-bench.sh` on an idle machine before drawing conclusions.

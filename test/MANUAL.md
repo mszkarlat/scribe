@@ -15,6 +15,14 @@ Build first: `npm run build`. Use `node bin/scribe.js FILE` or the linked `scrib
 - [ ] `q`, `Esc` and `Ctrl-C` all quit and restore the terminal (cursor visible, no mouse escape codes leaking, previous screen contents back).
 - [ ] Highlighted code blocks appear a moment after the first paint; the scroll position does not jump.
 
+## Live reload
+
+- [ ] Open a file, edit it in another pane: the view updates in place, `updated HH:MM:SS` appears in the status bar, the top line stays put.
+- [ ] Save from an editor that writes via rename (vim, VS Code) and from one that truncates in place: both reload, neither blanks the screen.
+- [ ] `F` shows `FOLLOW`, jumps to the end, and each later change stays at the end; `k` shows `follow paused`; `F` again resumes.
+- [ ] Delete the file while viewing: "file missing" message, last render stays; recreate it: it reloads.
+- [ ] `--no-watch` ignores edits until `r`.
+
 ## Environments
 
 - [ ] Bare Ghostty window.

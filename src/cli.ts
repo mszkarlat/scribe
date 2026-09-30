@@ -5,29 +5,32 @@ import { parseMarkdown, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
+import { watchFile } from './watch.js';
 
 const USAGE = `usage: scribe [options] FILE.md
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     do not enable mouse wheel scrolling
+  --no-watch     do not reload when the file changes on disk
   --color        keep ANSI colour when piping
   --no-color     strip colour (also honours $NO_COLOR)
   --timing       print startup timings to stderr on exit
   -v, --version  print the version
   -h, --help     show this help
 
-keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, r reload, ? help, q quit`;
+keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, F follow, r reload, ? help, q quit`;
 
 interface Args {
   file: string | null;
   width: number | null;
   mouse: boolean;
+  watch: boolean;
   color: boolean | null;
   timing: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { file: null, width: null, mouse: true, color: null, timing: false };
+  const a: Args = { file: null, width: null, mouse: true, watch: true, color: null, timing: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '-h' || arg === '--help') { console.log(USAGE); process.exit(0); }
@@ -38,6 +41,7 @@ function parseArgs(argv: string[]): Args {
     if (arg === '--width') { a.width = Number(argv[++i]); continue; }
     if (arg.startsWith('--width=')) { a.width = Number(arg.slice(8)); continue; }
     if (arg === '--no-mouse') { a.mouse = false; continue; }
+    if (arg === '--no-watch') { a.watch = false; continue; }
     if (arg === '--color') { a.color = true; continue; }
     if (arg === '--no-color') { a.color = false; continue; }
     if (arg === '--timing') { a.timing = true; continue; }
@@ -87,13 +91,29 @@ async function main(): Promise<void> {
   const done = viewer.run();
   mark('first paint');
 
-  // Second paint once the document's languages are loaded (highlighting lands after first paint).
-  await hlInit;
-  const loaded = await hl.ensure(langs());
-  if (loaded) { viewer.relayout(); viewer.paint(); }
+  // Highlight languages the document uses; re-paint if anything new was loaded.
+  const highlightPass = async () => {
+    await hlInit;
+    if (await hl.ensure(langs())) { viewer.relayout(); viewer.paint(); }
+  };
+  await highlightPass();
   mark('highlight paint');
 
+  // Live reload: a half-written file must never blank the screen, so parse failures keep the last render.
+  const watcher = args.watch
+    ? watchFile(path, {
+        onChange: (next) => {
+          try { tree = parseMarkdown(next); } catch { return; }
+          viewer.update(tree);
+          void highlightPass();
+        },
+        onMissing: () => viewer.notify('file missing, keeping last render'),
+      })
+    : null;
+  watcher?.prime(source);
+
   await done;
+  await watcher?.close();
   printTimings();
 }
 
