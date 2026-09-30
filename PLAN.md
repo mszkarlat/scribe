@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of glow, with three things glow lacks: rendered mermaid diagrams (including C4 and state diagrams), code blocks that read as blocks, and live reload of the file on disk.
 
-Status: Phases 0, 1 and 2 implemented, 2026-09-30. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. Phase 3 (diagrams) is not started.
+Status: all phases (0 to 3) implemented, 2026-09-30. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. What is left lives in `TODO.md`.
 
 ---
 
@@ -140,6 +140,13 @@ Implemented in `src/watch.ts` (chokidar with `atomic` rename handling, 50 ms deb
 - Live reload interacts here: a diagram whose source hasn't changed is not re-rendered; a fence that is mid-edit and fails to parse keeps its last good image.
 
 Exit: the example-project architecture file shows all three diagrams as images in Ghostty and (if Spike A passed) in a herdr pane, and shows the structured listing under `--no-images`.
+
+Implemented in `src/diagram/` and `src/term/caps.ts`. Notes from the build:
+- beautiful-mermaid decodes no entity codes (`#gt;` stays literal) and a `]` or `)` inside a label ends the node; the translator swaps those characters for `‹ ›`. It ignores `stroke-dasharray`, so external elements get a muted fill and stroke blended from the terminal's own colours instead of a dashed border.
+- Colours come from the terminal: the probe asks `OSC 10`/`OSC 11` for the foreground and background alongside the Kitty graphics query and `CSI 16 t`; a `DA1` request at the end marks when all replies are in, so a silent terminal costs only the 400 ms timeout. The probe runs after the first paint, so it never delays it.
+- Rendering runs in a worker thread (`src/diagram/worker.ts`); scrolling never stalls. Layout treats a diagram as `pending` (highlighted source shown) until the worker reports, then re-lays out and paints.
+- Images are sized to the diagram's natural width in CSS px, one px per terminal px, capped at the pane width, and rasterised at 2× the cell box for high-density displays. Images no longer referenced by the layout are deleted from the terminal; all are deleted on quit.
+- Deviation: a fence that fails to render mid-edit shows the text listing with the error, not its last good image. Keeping the last image would need a block identity that survives edits; recorded in `TODO.md`.
 
 ### After Phase 3
 

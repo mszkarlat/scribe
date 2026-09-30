@@ -35,7 +35,11 @@ export function renderCode(value: string, lang: string | null, width: number, hi
   if (lang && highlight) lines = highlight(code, lang);
   if (!lines) lines = source.map(l => [seg(l, PLAIN)]);
   if (value === '') lines = [];
+  return frameLines(lines, lang ? lang.trim() : '', width);
+}
 
+/** Put pre-styled lines in a rounded frame with a label; long lines wrap with a continuation marker. */
+export function frameLines(lines: Segment[][], label: string, width: number): Segment[][] {
   const inner = width - 4;
   if (inner < 4) {
     // Too narrow for a frame: plain wrapped text.
@@ -44,7 +48,6 @@ export function renderCode(value: string, lang: string | null, width: number, hi
 
   const frame = theme.codeFrame;
   const out: Segment[][] = [];
-  const label = lang ? lang.trim() : '';
   if (label && textWidth(label) + 4 <= inner) {
     out.push([seg('╭─ ', frame), seg(label, theme.codeLabel), seg(' ' + '─'.repeat(inner - textWidth(label) - 2) + '╮', frame)]);
   } else {

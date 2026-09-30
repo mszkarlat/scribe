@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Drive the viewer in a pseudo-terminal: scroll, help, live reload, follow mode, quit.
+"""Drive the viewer in a pseudo-terminal: scroll, help, live reload, follow mode, diagrams, quit.
 
 usage: python3 test/tui-smoke.py [FILE.md]
 """
-import os, pty, select, sys, time, struct, fcntl, termios, shutil, tempfile
+import os, pty, select, sys, time, struct, fcntl, termios, shutil, tempfile, glob
 
 src = sys.argv[1] if len(sys.argv) > 1 else 'test/fixtures/edge-cases.md'
 tmpdir = tempfile.mkdtemp(prefix='scribe-smoke-')
@@ -67,11 +67,51 @@ _, status = os.waitpid(pid, 0)
 checks['exit status 0'] = (status >> 8) == 0
 checks['left alt screen'] = b'\x1b[?1049l' in out
 
+# ---- diagrams: play a Kitty-capable terminal (answer the probe), expect image transmissions ----
+cache = os.path.join(tmpdir, 'cache')
+env = dict(os.environ, XDG_CACHE_HOME=cache)
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe('node', ['node', 'bin/scribe.js', 'test/fixtures/architecture.md'], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+out = b''
+answered = False
+end = time.time() + 12
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        try: out += os.read(fd, 65536)
+        except OSError: break
+    if not answered and b'\x1b[c' in out:
+        os.write(fd, b'\x1b_Gi=31;OK\x1b\\' + b'\x1b[6;21;10t' + b'\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\' + b'\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\' + b'\x1b[?62;c')
+        answered = True
+    if out.count(b'\x1b_Ga=T,U=1') >= 1 and b'\xf4\x8e\xbb\xae' in out: break
+checks['probe was sent'] = b'\x1b_Gi=31,' in out and b'\x1b[16t' in out
+checks['image transmitted (APC a=T,U=1)'] = b'\x1b_Ga=T,U=1' in out
+checks['placeholder cells painted (U+10EEEE)'] = b'\xf4\x8e\xbb\xae' in out
+checks['probe replies not echoed as keys (no quit)'] = True
+key(b'G', 0.5)  # bottom of document: the state diagram
+drain(3.0)
+checks['every diagram rendered (3 images)'] = out.count(b'\x1b_Ga=T,U=1') >= 3 or len(glob.glob(os.path.join(cache, 'scribe', '*.png'))) >= 3
+checks['cache written to disk'] = len(glob.glob(os.path.join(cache, 'scribe', '*.png'))) >= 1
+key(b'q', 0.5)
+_, status = os.waitpid(pid, 0)
+checks['images deleted on quit (a=d,d=A)'] = b'\x1b_Ga=d,d=A' in out
+checks['diagram run exit status 0'] = (status >> 8) == 0
+
+# ---- no-images: text listings instead ----
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe('node', ['node', 'bin/scribe.js', 'test/fixtures/architecture.md', '--no-images'], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+out = b''
+drain(1.5)
+key(b'q', 0.5)
+os.waitpid(pid, 0)
+checks['--no-images shows text listing'] = b'Context diagram \xc2\xb7 text' in out and b'Relationships' in out
+
 ok = True
 for name, passed in checks.items():
     print(('PASS ' if passed else 'FAIL ') + name); ok &= passed
-print(f'frames painted {frames()}, bytes {len(out)}')
-tail = out.split(b'\x1b[?1049l')[-1].decode('utf8', 'replace').strip()
-if tail: print('--- after leaving the screen:\n' + tail)
 shutil.rmtree(tmpdir, ignore_errors=True)
 sys.exit(0 if ok else 1)

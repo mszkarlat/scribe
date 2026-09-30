@@ -6,12 +6,16 @@ import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
 import { watchFile } from './watch.js';
+import { DiagramService } from './diagram/service.js';
+import { DiagramCache, cacheDir } from './diagram/cache.js';
 
 const USAGE = `usage: scribe [options] FILE.md
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     do not enable mouse wheel scrolling
   --no-watch     do not reload when the file changes on disk
+  --no-images    show mermaid diagrams as text listings instead of images
+  --no-cache     do not read or write the diagram cache in ~/.cache/scribe
   --color        keep ANSI colour when piping
   --no-color     strip colour (also honours $NO_COLOR)
   --timing       print startup timings to stderr on exit
@@ -25,12 +29,14 @@ interface Args {
   width: number | null;
   mouse: boolean;
   watch: boolean;
+  images: boolean;
+  cache: boolean;
   color: boolean | null;
   timing: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { file: null, width: null, mouse: true, watch: true, color: null, timing: false };
+  const a: Args = { file: null, width: null, mouse: true, watch: true, images: true, cache: true, color: null, timing: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '-h' || arg === '--help') { console.log(USAGE); process.exit(0); }
@@ -42,6 +48,8 @@ function parseArgs(argv: string[]): Args {
     if (arg.startsWith('--width=')) { a.width = Number(arg.slice(8)); continue; }
     if (arg === '--no-mouse') { a.mouse = false; continue; }
     if (arg === '--no-watch') { a.watch = false; continue; }
+    if (arg === '--no-images') { a.images = false; continue; }
+    if (arg === '--no-cache') { a.cache = false; continue; }
     if (arg === '--color') { a.color = true; continue; }
     if (arg === '--no-color') { a.color = false; continue; }
     if (arg === '--timing') { a.timing = true; continue; }
@@ -99,6 +107,23 @@ async function main(): Promise<void> {
   await highlightPass();
   mark('highlight paint');
 
+  // Diagrams: images when the terminal answered the Kitty graphics query, text listings otherwise.
+  const caps = await viewer.caps;
+  mark('caps probe');
+  let diagrams: DiagramService | null = null;
+  if (args.images && caps.graphics) {
+    diagrams = new DiagramService({
+      cellW: caps.cellW,
+      cellH: caps.cellH,
+      colors: { bg: caps.bg ?? '#0d1117', fg: caps.fg ?? '#e6edf3' },
+      onReady: () => { viewer.relayout(); viewer.paint(); },
+      cache: new DiagramCache(cacheDir(), args.cache),
+    });
+    viewer.setDiagrams(diagrams, 'source');
+  } else {
+    viewer.setDiagrams(null, 'listing');
+  }
+
   // Live reload: a half-written file must never blank the screen, so parse failures keep the last render.
   const watcher = args.watch
     ? watchFile(path, {
@@ -114,6 +139,8 @@ async function main(): Promise<void> {
 
   await done;
   await watcher?.close();
+  await diagrams?.close();
+  if (args.timing) console.error(`terminal: graphics=${caps.graphics} cell=${caps.cellW}x${caps.cellH} fg=${caps.fg} bg=${caps.bg}`);
   printTimings();
 }
 

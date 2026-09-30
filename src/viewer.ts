@@ -7,6 +7,9 @@ import { theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
 import { Screen } from './term/screen.js';
 import { decodeKeys, type Key } from './term/input.js';
+import { CapsProbe, type Caps } from './term/caps.js';
+import type { DiagramService } from './diagram/service.js';
+import { deleteAllSequence } from './diagram/kitty.js';
 
 export interface ViewerOptions {
   mouse: boolean;
@@ -37,6 +40,11 @@ export class Viewer {
   private readonly screen: Screen;
   private resolveDone: (() => void) | null = null;
   private tree: Root;
+  private diagrams: DiagramService | null = null;
+  private diagramText: 'source' | 'listing' = 'source';
+  private readonly probe = new CapsProbe();
+  /** Terminal capabilities, known shortly after `run()` (probe answered or timed out). */
+  readonly caps: Promise<Caps> = this.probe.done.then(() => this.probe.result);
 
   constructor(private readonly path: string, tree: Root, private readonly opts: ViewerOptions) {
     this.tree = tree;
@@ -47,9 +55,23 @@ export class Viewer {
   private get maxTop(): number { return Math.max(0, this.lines.length - this.bodyHeight); }
 
   /** Lay the document out for the current width. Keeps the reading position by source line. */
+  /** Turn on image rendering (after the capability probe) or choose the text form for fences. */
+  setDiagrams(service: DiagramService | null, text: 'source' | 'listing'): void {
+    this.diagrams = service;
+    this.diagramText = text;
+    this.relayout();
+    this.paint();
+  }
+
   relayout(): void {
     const anchor = this.anchorLine();
-    this.lines = layout(this.tree, { width: this.screen.cols, highlight: this.opts.highlight });
+    this.diagrams?.beginLayout();
+    this.lines = layout(this.tree, {
+      width: this.screen.cols,
+      highlight: this.opts.highlight,
+      diagram: this.diagrams ? (src, cols) => this.diagrams!.status(src, cols) : undefined,
+      diagramText: this.diagramText,
+    });
     if (anchor !== null) this.top = this.indexForSourceLine(anchor);
     this.top = Math.min(this.top, this.maxTop);
   }
@@ -103,7 +125,8 @@ export class Viewer {
     process.stdin.setRawMode?.(true);
     process.stdin.resume();
     process.stdin.setEncoding('utf8');
-    const onData = (chunk: string) => { for (const k of decodeKeys(chunk)) this.handle(k); };
+    this.screen.write(this.probe.query());
+    const onData = (raw: string) => { const chunk = this.probe.consume(raw); for (const k of decodeKeys(chunk)) this.handle(k); };
     const onResize = () => { this.relayout(); this.paint(); };
     process.stdin.on('data', onData);
     process.stdout.on('resize', onResize);
@@ -118,7 +141,7 @@ export class Viewer {
         process.off('SIGINT', onSignal);
         process.stdin.setRawMode?.(false);
         process.stdin.pause();
-        this.screen.leave();
+        this.screen.leave(this.diagrams ? deleteAllSequence : '');
         resolve();
       };
     });
@@ -185,7 +208,7 @@ export class Viewer {
     const h = this.bodyHeight;
     const body = this.lines.slice(this.top, this.top + h).map(l => l.text);
     if (this.helpOpen) this.overlayHelp(body);
-    this.screen.frame(body, this.statusBar());
+    this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
   }
 
   private overlayHelp(body: string[]): void {

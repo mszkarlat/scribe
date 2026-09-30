@@ -5,8 +5,11 @@ import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
 import { footnoteNumber, renderInline, type InlineContext } from './inline.js';
 import { hardWrap, wrapSegments } from './wrap.js';
-import { renderCode } from './code.js';
+import { frameLines, renderCode } from './code.js';
 import { renderTable } from './table.js';
+import { diagramListing } from '../diagram/fallback.js';
+import { idSgr, placeholderCells } from '../diagram/kitty.js';
+import type { DiagramStatus } from '../diagram/service.js';
 
 export type LineKind =
   | 'text' | 'heading' | 'code' | 'diagram' | 'table' | 'rule' | 'blank' | 'html' | 'frontmatter' | 'footnote';
@@ -30,6 +33,10 @@ export interface LayoutOptions {
   /** Left and right margin in cells (default 2). */
   margin?: number;
   highlight?: HighlightFn | undefined;
+  /** Image lookup for mermaid fences (sync; a miss returns `pending`). Absent: no images. */
+  diagram?: ((source: string, maxCols: number) => DiagramStatus) | undefined;
+  /** What to show for a mermaid fence that has no image: its source (default) or a text listing. */
+  diagramText?: 'source' | 'listing' | undefined;
 }
 
 interface SLine {
@@ -41,6 +48,8 @@ interface SLine {
 
 interface Ctx extends InlineContext {
   highlight: HighlightFn | undefined;
+  diagram: LayoutOptions['diagram'];
+  diagramText: 'source' | 'listing';
   nextBlock: number;
   listDepth: number;
   footnoteDefs: Map<string, FootnoteDefinition>;
@@ -59,6 +68,8 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
     definitions: new Map(),
     footnotes: new Map(),
     highlight: opts.highlight,
+    diagram: opts.diagram,
+    diagramText: opts.diagramText ?? 'source',
     nextBlock: 0,
     listDepth: 0,
     footnoteDefs: new Map(),
@@ -135,8 +146,8 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
 
     case 'code': {
       const lang = node.lang ?? null;
-      const kind: LineKind = lang && /^mermaid\b/i.test(lang) ? 'diagram' : 'code';
-      return leaf(renderCode(node.value, lang, width, ctx.highlight), kind, node, ctx);
+      if (lang && /^mermaid\b/i.test(lang)) return leaf(diagram(node.value, width, ctx), 'diagram', node, ctx);
+      return leaf(renderCode(node.value, lang, width, ctx.highlight), 'code', node, ctx);
     }
 
     case 'table':
@@ -162,6 +173,28 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
 }
 
 /** Prefix lines with a marker (first line) and indent (rest). Blank lines stay blank. */
+/** A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source. */
+function diagram(source: string, width: number, ctx: Ctx): Segment[][] {
+  const status = ctx.diagram?.(source, width);
+  if (status?.state === 'ready') {
+    const { imageId, cols, rows } = status.placement;
+    const style: Style = { fgSgr: idSgr(imageId) };
+    const lines: Segment[][] = [];
+    for (let r = 0; r < rows; r++) lines.push([seg(placeholderCells(r, cols), style)]);
+    return lines;
+  }
+  const wantListing = ctx.diagramText === 'listing' || status?.state === 'failed';
+  if (wantListing) {
+    const listing = diagramListing(source);
+    if (listing) {
+      const lines = listing.lines.slice();
+      if (status?.state === 'failed') lines.unshift([seg(`image failed: ${status.error}`, theme.url)], []);
+      return frameLines(lines, `${listing.title} · text`, width);
+    }
+  }
+  return renderCode(source, 'mermaid', width, ctx.highlight);
+}
+
 function prefixLines(lines: SLine[], first: Segment[], rest: Segment[]): SLine[] {
   return lines.map((l, i) => (i > 0 && !l.segs.length ? l : { ...l, segs: [...(i === 0 ? first : rest), ...l.segs] }));
 }

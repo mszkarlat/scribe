@@ -23,6 +23,16 @@ Build first: `npm run build`. Use `node bin/scribe.js FILE` or the linked `scrib
 - [ ] Delete the file while viewing: "file missing" message, last render stays; recreate it: it reloads.
 - [ ] `--no-watch` ignores edits until `r`.
 
+## Diagrams
+
+- [ ] `scribe test/fixtures/architecture.md` in Ghostty: the three mermaid fences show as images a moment after the first paint, sized to the pane, in the terminal's colours.
+- [ ] Same in a herdr pane with `kitty_graphics = true`; switch panes and back, the images are still there.
+- [ ] Scroll an image half off the top and the bottom: the visible part stays correct.
+- [ ] Resize the window narrower: the images shrink to fit after the re-layout.
+- [ ] `--no-images`: each fence becomes a framed text listing with a `· text` label.
+- [ ] Break a fence while viewing (delete a line mid-diagram): the listing with "image failed" appears, the rest of the document is unchanged; fix it: the image returns.
+- [ ] Second open of the same file is instant (cache under `~/.cache/scribe/`); `--no-cache` re-renders.
+
 ## Environments
 
 - [ ] Bare Ghostty window.

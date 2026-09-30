@@ -31,19 +31,22 @@ export class Screen {
     process.on('exit', this.restore);
   }
 
-  leave(): void {
+  /** Write raw output (queries, image transmissions) while active. */
+  write(s: string): void { this.out.write(s); }
+
+  leave(extra = ''): void {
     if (!this.active) return;
     this.active = false;
     process.off('exit', this.restore);
     // Synchronous write so the terminal is restored even on abrupt exit.
-    const seq = (this.opts.mouse ? MOUSE_OFF : '') + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;
+    const seq = extra + (this.opts.mouse ? MOUSE_OFF : '') + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;
     try { writeSync((this.out as unknown as { fd: number }).fd, seq); } catch { this.out.write(seq); }
   }
 
   /** Draw a full frame: `body` rows from the top, `status` on the last row. */
-  frame(body: readonly string[], status: string): void {
+  frame(body: readonly string[], status: string, prefix = ''): void {
     const rows = this.rows;
-    let buf = SYNC_ON + HOME;
+    let buf = SYNC_ON + prefix + HOME;
     for (let i = 0; i < rows - 1; i++) {
       buf += (body[i] ?? '') + CLEAR_EOL + '\r\n';
     }

@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import stringWidth from 'string-width';
+import { readFixture } from './helpers.js';
+import { detectDiagram } from '../src/diagram/detect.js';
+import { c4ToFlowchart, parseC4 } from '../src/diagram/c4.js';
+import { diagramListing } from '../src/diagram/fallback.js';
+import { inlineSvgVariables, svgSize } from '../src/diagram/svg.js';
+import { renderDiagram } from '../src/diagram/render.js';
+import { placeholderCells, transmitSequence, idSgr } from '../src/diagram/kitty.js';
+import { DiagramCache } from '../src/diagram/cache.js';
+import { CapsProbe } from '../src/term/caps.js';
+import { segmentsText, stripAnsi } from '../src/style/text.js';
+import { parseMarkdown } from '../src/document.js';
+import { layout } from '../src/layout/index.js';
+
+const fences = () => [...readFixture('architecture.md').matchAll(/```mermaid\n([\s\S]*?)```/g)].map(m => m[1]!);
+const [c4ctx, c4cont, state] = fences() as [string, string, string];
+
+describe('detectDiagram', () => {
+  it('identifies types, skipping comments and config blocks', () => {
+    expect(detectDiagram(c4ctx).type).toBe('c4');
+    expect(detectDiagram(c4cont).c4Kind).toBe('Container');
+    expect(detectDiagram(state).type).toBe('state');
+    expect(detectDiagram('%% comment\n\ngraph LR\n a-->b').type).toBe('flowchart');
+    expect(detectDiagram('---\nconfig: x\n---\nsequenceDiagram\n A->>B: hi').type).toBe('sequence');
+    expect(detectDiagram('pie\n "a": 1').type).toBe('unknown');
+  });
+});
+
+describe('C4 translator', () => {
+  it('keeps every element and relationship of the context diagram', () => {
+    const m = parseC4(c4ctx);
+    expect(m.elements.map(e => e.alias)).toEqual(['dev', 'swarm', 'claude', 'codex', 'agy', 'git']);
+    expect(m.elements.filter(e => e.external).length).toBe(4);
+    expect(m.rels.length).toBe(8);
+    expect(m.unknown).toEqual([]);
+    expect(c4ToFlowchart(m)).toMatchSnapshot();
+  });
+  it('nests boundaries as subgraphs and carries technology and descriptions', () => {
+    const m = parseC4(c4cont);
+    expect(m.boundaries.map(b => b.alias)).toEqual(['sa']);
+    expect(m.elements.filter(e => e.boundary === 'sa').length).toBe(6);
+    const fc = c4ToFlowchart(m);
+    expect(fc).toContain('subgraph sa[');
+    expect(fc).toContain('state[("');
+    expect(fc).not.toMatch(/\["[^"\n]*\][^"\n]*"\]/); // no stray ] inside a label
+    expect(fc).toMatchSnapshot();
+  });
+  it('handles Rel_Back, BiRel, named args and unknown macros without failing', () => {
+    const m = parseC4(`C4Context\n  Person(a, "A", $tags="x")\n  System_Ext(b, "B")\n  Rel_Back(a, b, "back")\n  BiRel(a, b, "both", "https")\n  Weird(a, b)\n  UpdateElementStyle(a, $bgColor="red")`);
+    expect(m.rels).toEqual([
+      { from: 'b', to: 'a', label: 'back', bidirectional: false },
+      { from: 'a', to: 'b', label: 'both', tech: 'https', bidirectional: true },
+    ]);
+    expect(m.unknown).toEqual(['Weird(a, b)']);
+    expect(c4ToFlowchart(m)).toContain('a <-->|both ‹https›| b');
+  });
+});
+
+describe('text listings', () => {
+  it('lists every state transition grouped by source state', () => {
+    const l = diagramListing(state)!;
+    const text = l.lines.map(segmentsText).join('\n');
+    expect(l.title).toBe('state diagram');
+    const transitions = (state.match(/-->/g) ?? []).length;
+    expect((text.match(/→/g) ?? []).length).toBe(transitions);
+    expect(text).toContain('gate_plan');
+    expect(text).toContain('human approves');
+    expect(text).not.toContain('_end');
+    expect(text).toMatchSnapshot();
+  });
+  it('lists C4 elements by boundary, then relationships, then unknown macros', () => {
+    const text = diagramListing(c4cont)!.lines.map(segmentsText).join('\n');
+    expect(text).toContain('example-project (TypeScript, one npm package)  [boundary]');
+    expect(text).toContain('  swarmd  (container, Node, long-lived)');
+    expect(text).toContain('Relationships');
+    expect(text).toMatchSnapshot();
+  });
+  it('lists flowchart nodes and edges, and sequence messages', () => {
+    const f = diagramListing('graph LR\n  a[Start] --> b{Choice}\n  b -->|yes| c\n  subgraph g[Group]\n    c\n  end')!;
+    expect(f.lines.map(segmentsText).join('\n')).toContain('a → b');
+    const s = diagramListing('sequenceDiagram\n  participant A as Alice\n  A->>B: hello\n  B-->>A: hi back')!;
+    const text = s.lines.map(segmentsText).join('\n');
+    expect(text).toContain('A  (Alice)');
+    expect(text).toContain('A → B  hello');
+    expect(text).toContain('B ⇢ A  hi back');
+  });
+  it('returns null for types without a listing', () => {
+    expect(diagramListing('pie\n "a": 1')).toBeNull();
+  });
+});
+
+describe('SVG inlining and rasterising', () => {
+  it('leaves no CSS variables or color-mix() behind and reads the viewBox', () => {
+    const svg = '<svg viewBox="0 0 120 80" style="--bg:#000;--fg:#fff"><style>:root{--line:color-mix(in srgb, var(--fg) 40%, var(--bg));}</style><rect fill="var(--bg)" stroke="var(--line)"/></svg>';
+    const out = inlineSvgVariables(svg);
+    expect(out).not.toContain('var(');
+    expect(out).not.toContain('color-mix(');
+    expect(out).toContain('stroke="#666666"');
+    expect(svgSize(svg)).toEqual({ width: 120, height: 80 });
+  });
+  it('renders each architecture diagram to a PNG sized for the pane', () => {
+    for (const src of [c4ctx, c4cont, state]) {
+      const r = renderDiagram({ source: src, colors: { bg: '#0d1117', fg: '#e6edf3' }, maxCols: 80, cellW: 10, cellH: 21 });
+      expect(r.cols).toBeLessThanOrEqual(80);
+      expect(r.rows).toBeGreaterThan(5);
+      expect(r.png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      expect(r.width).toBe(r.cols * 10 * 2);
+    }
+  });
+});
+
+describe('Kitty encoding', () => {
+  it('placeholder rows are exactly `cols` cells wide and carry no escapes', () => {
+    const row = placeholderCells(3, 40);
+    expect(stringWidth(row)).toBe(40);
+    expect(row).not.toContain('\x1b');
+    expect(idSgr(42)).toBe('38;5;42');
+    expect(idSgr(0x010203)).toBe('38;2;1;2;3');
+  });
+  it('chunks transmissions at 4096 bytes of base64 with m=1 continuations', () => {
+    const seq = transmitSequence(7, Buffer.alloc(10000, 1), 20, 5);
+    const chunks = seq.split('\x1b\\').filter(Boolean);
+    expect(chunks[0]).toMatch(/^\x1b_Ga=T,U=1,q=2,f=100,i=7,c=20,r=5,m=1;/);
+    expect(chunks[chunks.length - 1]).toMatch(/^\x1b_Gm=0;/);
+    expect(chunks.length).toBe(Math.ceil(Buffer.alloc(10000).toString('base64').length / 4096));
+  });
+  it('layout emits one placeholder line per image row with the image id as foreground', () => {
+    const tree = parseMarkdown('# T\n\n```mermaid\nstateDiagram-v2\n  A --> B\n```\n');
+    const lines = layout(tree, { width: 60, diagram: () => ({ state: 'ready', placement: { imageId: 42, cols: 20, rows: 3 } }) });
+    const rows = lines.filter(l => l.kind === 'diagram');
+    expect(rows.length).toBe(3);
+    expect(rows[0]!.text).toContain('\x1b[38;5;42m');
+    expect(rows[0]!.width).toBe(2 + 20);
+    expect(stripAnsi(rows[0]!.text)).toContain('\u{10EEEE}');
+  });
+  it('layout shows the listing when images are disabled and the source while pending', () => {
+    const tree = parseMarkdown('```mermaid\nstateDiagram-v2\n  A --> B: go\n```\n');
+    const listing = layout(tree, { width: 60, diagram: () => ({ state: 'disabled' }), diagramText: 'listing' });
+    expect(stripAnsi(listing.map(l => l.text).join('\n'))).toContain('state diagram · text');
+    const pending = layout(tree, { width: 60, diagram: () => ({ state: 'pending' }) });
+    expect(stripAnsi(pending.map(l => l.text).join('\n'))).toContain('A --> B: go');
+  });
+});
+
+describe('DiagramCache', () => {
+  it('round-trips through disk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
+    try {
+      const a = new DiagramCache(dir);
+      a.set('k', { png: Buffer.from('png-bytes'), cols: 3, rows: 2, width: 30, height: 20 });
+      const b = new DiagramCache(dir);
+      const hit = b.get('k')!;
+      expect(hit.cols).toBe(3);
+      expect(hit.png.toString()).toBe('png-bytes');
+      expect(new DiagramCache(dir, false).get('k')).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('CapsProbe', () => {
+  it('parses replies, strips them from input, and passes keys through', async () => {
+    const p = new CapsProbe(5000);
+    expect(p.consume('j')).toBe('j');
+    const rest = p.consume('\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\\x1b]11;rgb:1e1e/1e1e/2e2e\x07k\x1b[?62;c');
+    expect(rest).toBe('k');
+    await p.done;
+    expect(p.result).toEqual({ graphics: true, cellW: 10, cellH: 21, fg: '#cdd6f4', bg: '#1e1e2e' });
+  });
+  it('holds back a partial reply until the rest arrives', () => {
+    const p = new CapsProbe(5000);
+    expect(p.consume('\x1b[6;2')).toBe('');
+    expect(p.consume('1;10tq')).toBe('q');
+    expect(p.result.cellH).toBe(21);
+  });
+  it('times out to defaults', async () => {
+    const p = new CapsProbe(20);
+    await p.done;
+    expect(p.result.graphics).toBe(false);
+    expect(p.consume('\x1b_Gi=31;OK\x1b\\')).toBe('\x1b_Gi=31;OK\x1b\\');
+  });
+});

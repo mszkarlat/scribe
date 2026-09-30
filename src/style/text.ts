@@ -13,6 +13,8 @@ export interface Style {
   underline?: boolean;
   strike?: boolean;
   inverse?: boolean;
+  /** Raw SGR foreground parameters (e.g. '38;5;42'), used to carry a Kitty image id. */
+  fgSgr?: string;
 }
 
 export interface Segment {
@@ -37,12 +39,12 @@ export function sameStyle(a: Style, b: Style): boolean {
   return (
     a.fg === b.fg && a.bg === b.bg && !!a.bold === !!b.bold && !!a.dim === !!b.dim &&
     !!a.italic === !!b.italic && !!a.underline === !!b.underline && !!a.strike === !!b.strike &&
-    !!a.inverse === !!b.inverse
+    !!a.inverse === !!b.inverse && a.fgSgr === b.fgSgr
   );
 }
 
 function isPlain(s: Style): boolean {
-  return s.fg === undefined && s.bg === undefined && !s.bold && !s.dim && !s.italic && !s.underline && !s.strike && !s.inverse;
+  return s.fg === undefined && s.bg === undefined && s.fgSgr === undefined && !s.bold && !s.dim && !s.italic && !s.underline && !s.strike && !s.inverse;
 }
 
 /** SGR opening sequence for a style, or '' for plain. */
@@ -56,7 +58,9 @@ export function sgr(s: Style): string {
   if (s.strike) codes.push(9);
   if (s.fg !== undefined && s.fg >= 0) codes.push(s.fg < 8 ? 30 + s.fg : 90 + (s.fg - 8));
   if (s.bg !== undefined && s.bg >= 0) codes.push(s.bg < 8 ? 40 + s.bg : 100 + (s.bg - 8));
-  return codes.length ? `\x1b[${codes.join(';')}m` : '';
+  const params = codes.map(String);
+  if (s.fgSgr) params.push(s.fgSgr);
+  return params.length ? `\x1b[${params.join(';')}m` : '';
 }
 
 const RESET = '\x1b[0m';
