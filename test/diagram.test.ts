@@ -200,11 +200,34 @@ describe('CapsProbe', () => {
     expect(p.consume('1;10tq')).toBe('q');
     expect(p.result.cellH).toBe(21);
   });
-  it('times out to defaults and still strips late replies without holding keys back', async () => {
+  it('times out to defaults when the terminal never answers', async () => {
     const p = new CapsProbe(20);
+    p.query();
     await p.done;
-    expect(p.result.graphics).toBe(false);
+    expect(p.result).toEqual({ graphics: false, cellW: 8, cellH: 16, fg: null, bg: null });
+  });
+  it('still wins when the event loop was blocked past the timeout with replies waiting', async () => {
+    // What happened in a real terminal: a 440 ms synchronous highlight pass outlasted the 400 ms
+    // timer while the replies sat unread. Input queued for this loop turn must beat the timeout.
+    const p = new CapsProbe(20);
+    p.query();
+    setImmediate(() => p.consume('\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b[?62;c'));
+    const until = Date.now() + 60;
+    while (Date.now() < until) { /* block the loop past the timeout */ }
+    await p.done;
+    expect(p.result.graphics).toBe(true);
+    expect(p.result.cellW).toBe(10);
+  });
+  it('parses and strips late replies, reports the change, and never holds keys back', async () => {
+    const p = new CapsProbe(20);
+    p.query();
+    await p.done;
+    const late: boolean[] = [];
+    p.onLate = caps => late.push(caps.graphics);
     expect(p.consume('\x1b_Gi=31;OK\x1b\\j\x1b]11;rgb:0000/0000/0000\x1b\\')).toBe('j');
+    expect(p.result.graphics).toBe(true);
+    expect(p.result.bg).toBe('#000000');
+    expect(late).toEqual([true]);
     expect(p.consume('\x1b')).toBe('\x1b');
   });
 });

@@ -6,6 +6,7 @@ import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
 import { watchFile } from './watch.js';
+import type { Caps } from './term/caps.js';
 import { DiagramService } from './diagram/service.js';
 import { DiagramCache, cacheDir } from './diagram/cache.js';
 
@@ -99,30 +100,39 @@ async function main(): Promise<void> {
   const done = viewer.run();
   mark('first paint');
 
+  // Diagrams: images when the terminal answers the Kitty graphics query, text listings otherwise.
+  // Started before the highlight pass, whose synchronous grammar compile blocks the event loop.
+  let diagrams: DiagramService | null = null;
+  const applyCaps = (caps: Caps) => {
+    if (diagrams) return;
+    if (args.images && caps.graphics) {
+      diagrams = new DiagramService({
+        cellW: caps.cellW,
+        cellH: caps.cellH,
+        colors: { bg: caps.bg ?? '#0d1117', fg: caps.fg ?? '#e6edf3' },
+        onReady: () => { viewer.relayout(); viewer.paint(); },
+        cache: new DiagramCache(cacheDir(), args.cache),
+      });
+      viewer.setDiagrams(diagrams, 'source');
+    } else {
+      viewer.setDiagrams(null, 'listing');
+    }
+  };
+  viewer.onLateCaps(applyCaps);
+  const capsDone = viewer.caps.then(caps => { mark('caps probe'); applyCaps(caps); return caps; });
+
   // Highlight languages the document uses; re-paint if anything new was loaded.
   const highlightPass = async () => {
     await hlInit;
-    if (await hl.ensure(langs())) { viewer.relayout(); viewer.paint(); }
+    if (await hl.ensure(langs())) {
+      await new Promise(resolve => setImmediate(resolve)); // let pending input (probe replies, keys) through first
+      viewer.relayout();
+      viewer.paint();
+    }
   };
   await highlightPass();
   mark('highlight paint');
-
-  // Diagrams: images when the terminal answered the Kitty graphics query, text listings otherwise.
-  const caps = await viewer.caps;
-  mark('caps probe');
-  let diagrams: DiagramService | null = null;
-  if (args.images && caps.graphics) {
-    diagrams = new DiagramService({
-      cellW: caps.cellW,
-      cellH: caps.cellH,
-      colors: { bg: caps.bg ?? '#0d1117', fg: caps.fg ?? '#e6edf3' },
-      onReady: () => { viewer.relayout(); viewer.paint(); },
-      cache: new DiagramCache(cacheDir(), args.cache),
-    });
-    viewer.setDiagrams(diagrams, 'source');
-  } else {
-    viewer.setDiagrams(null, 'listing');
-  }
+  const caps = await capsDone;
 
   // Live reload: a half-written file must never blank the screen, so parse failures keep the last render.
   const watcher = args.watch
@@ -139,7 +149,7 @@ async function main(): Promise<void> {
 
   await done;
   await watcher?.close();
-  await diagrams?.close();
+  await (diagrams as DiagramService | null)?.close();
   if (args.timing) console.error(`terminal: graphics=${caps.graphics} cell=${caps.cellW}x${caps.cellH} fg=${caps.fg} bg=${caps.bg}`);
   printTimings();
 }

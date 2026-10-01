@@ -38,34 +38,63 @@ export class CapsProbe {
   private timer: NodeJS.Timeout | null = null;
   private resolveDone: (() => void) | null = null;
   readonly done: Promise<void>;
+  /** Called when a reply arrives after the probe already finished and changes the result. */
+  onLate: ((caps: Caps) => void) | null = null;
 
-  constructor(timeoutMs = 400) {
+  constructor(private readonly timeoutMs = 400) {
     this.done = new Promise(resolve => { this.resolveDone = resolve; });
-    this.timer = setTimeout(() => this.finish(), timeoutMs);
-    this.timer.unref?.();
   }
 
+  /** The query to write. The timeout starts now, not at construction. */
   query(): string {
+    if (!this.timer && !this.finished) {
+      this.timer = setTimeout(() => this.onTimeout(), this.timeoutMs);
+      this.timer.unref?.();
+    }
     return KITTY_QUERY + CELL_QUERY + FG_QUERY + BG_QUERY + DA1_QUERY;
   }
 
-  /** Strip replies out of an input chunk; returns what is left for key decoding. */
-  consume(chunk: string): string {
-    // After the timeout, late replies are still stripped (a slow link answers eventually) but
-    // nothing is held back, so a real Escape key is never delayed.
-    if (this.finished) return chunk.replace(REPLY, '');
-    this.buf += chunk;
-    let s = this.buf;
+  /**
+   * The timer fired. If the event loop was blocked (a long synchronous layout), replies may be
+   * sitting unread in the input queue: Node runs expired timers before it polls for input. So
+   * give the loop one full turn, plus a short grace, before giving up.
+   */
+  private onTimeout(): void {
+    setImmediate(() => {
+      if (this.finished) return;
+      this.timer = setTimeout(() => this.finish(), 30);
+      this.timer.unref?.();
+    });
+  }
+
+  /** Parse any complete replies in `s`, updating the result. Returns the text without them. */
+  private parse(s: string): { rest: string; da1: boolean } {
     s = s.replace(/\x1b_Gi=31;([^\x1b]*)\x1b\\/, (_, r: string) => { this.result.graphics = r.startsWith('OK'); return ''; });
     s = s.replace(/\x1b\[6;(\d+);(\d+)t/, (_, h: string, w: string) => { this.result.cellH = Number(h) || 16; this.result.cellW = Number(w) || 8; return ''; });
     s = s.replace(/\x1b\]10;([^\x07\x1b]*)(?:\x07|\x1b\\)/, (_, c: string) => { this.result.fg = xColor(c); return ''; });
     s = s.replace(/\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/, (_, c: string) => { this.result.bg = xColor(c); return ''; });
     let da1 = false;
     s = s.replace(/\x1b\[\?[\d;]*c/, () => { da1 = true; return ''; });
+    return { rest: s, da1 };
+  }
+
+  /** Strip replies out of an input chunk; returns what is left for key decoding. */
+  consume(chunk: string): string {
+    if (this.finished) {
+      // A slow link answers eventually. Still parse and strip, but hold nothing back, so a real
+      // Escape key is never delayed; tell the owner if the answer changes anything.
+      const before = JSON.stringify(this.result);
+      const { rest } = this.parse(chunk);
+      if (JSON.stringify(this.result) !== before) this.onLate?.(this.result);
+      return rest.replace(REPLY, '');
+    }
+    this.buf += chunk;
+    const parsed = this.parse(this.buf);
+    let s = parsed.rest;
     // Keep an unfinished escape sequence in the buffer; release everything else as keys.
     const tail = /\x1b(?:_G[^\x1b]*|\[[\d;?]*|\][^\x07\x1b]*)?$/.exec(s);
-    if (tail && !da1) { this.buf = tail[0]; s = s.slice(0, tail.index); } else this.buf = '';
-    if (da1) this.finish();
+    if (tail && !parsed.da1) { this.buf = tail[0]; s = s.slice(0, tail.index); } else this.buf = '';
+    if (parsed.da1) this.finish();
     return s;
   }
 

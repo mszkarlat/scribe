@@ -129,6 +129,29 @@ key(b'q', 0.5)
 os.waitpid(pid, 0)
 checks['nothing painted after leaving the screen'] = out.count(b'\x1b[?2026h') == out.split(b'\x1b[?1049l')[0].count(b'\x1b[?2026h')
 
+# ---- a slow terminal: replies arrive 700 ms after the query, long after the probe timed out ----
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe('node', ['node', 'bin/scribe.js', 'spikes/visual-check.md', '--no-cache'], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+out = b''
+answered = False
+asked_at = None
+end = time.time() + 15
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        try: out += os.read(fd, 65536)
+        except OSError: break
+    if asked_at is None and b'\x1b[c' in out: asked_at = time.time()
+    if not answered and asked_at and time.time() - asked_at > 0.7:
+        os.write(fd, kitty_reply(out) + b'\x1b[6;21;10t' + b'\x1b[?62;c'); answered = True
+    if b'\x1b_Ga=T,U=1' in out: break
+checks['late probe replies still enable images'] = b'\x1b_Ga=T,U=1' in out
+checks['late replies did not quit the viewer or leak as keys'] = b'\x1b[?1049l' not in out
+key(b'q', 0.5)
+os.waitpid(pid, 0)
+
 # ---- no-images: text listings instead ----
 pid, fd = pty.fork()
 if pid == 0:

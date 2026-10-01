@@ -59,6 +59,9 @@ export class Viewer {
   private get maxTop(): number { return Math.max(0, this.lines.length - this.bodyHeight); }
 
   /** Lay the document out for the current width. Keeps the reading position by source line. */
+  /** Be told when the terminal answers the probe after it already timed out. */
+  onLateCaps(cb: (caps: Caps) => void): void { this.probe.onLate = cb; }
+
   /** Turn on image rendering (after the capability probe) or choose the text form for fences. */
   setDiagrams(service: DiagramService | null, text: 'source' | 'listing'): void {
     this.diagrams = service;
