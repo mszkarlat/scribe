@@ -156,6 +156,10 @@ describe('Kitty encoding', () => {
     const tree = parseMarkdown('```mermaid\nstateDiagram-v2\n  A --> B: go\n```\n');
     const listing = layout(tree, { width: 60, diagram: () => ({ state: 'disabled' }), diagramText: 'listing' });
     expect(stripAnsi(listing.map(l => l.text).join('\n'))).toContain('state diagram · text');
+    const failed = layout(tree, { width: 60, diagram: () => ({ state: 'failed', error: 'boom' }) });
+    expect(stripAnsi(failed.map(l => l.text).join('\n'))).toContain('image failed: boom');
+    const noListing = layout(parseMarkdown('```mermaid\npie\n "a": 1\n```\n'), { width: 60, diagram: () => ({ state: 'failed', error: 'bad header' }) });
+    expect(stripAnsi(noListing.map(l => l.text).join('\n'))).toContain('image failed: bad header');
     const pending = layout(tree, { width: 60, diagram: () => ({ state: 'pending' }) });
     expect(stripAnsi(pending.map(l => l.text).join('\n'))).toContain('A --> B: go');
   });

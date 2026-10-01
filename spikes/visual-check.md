@@ -287,7 +287,7 @@ stateDiagram-v2
 
 ### 7.9 A fence that cannot render
 
-The renderer rejects a flowchart header without a direction. Expect a framed text listing titled `flowchart · text` with an `image failed:` line at the top, and the rest of the document unaffected.
+The renderer rejects a flowchart header without a direction. Expect a framed `mermaid` block with an `image failed:` line at the top, then the highlighted source, and the rest of the document unaffected.
 
 ```mermaid
 graph XY

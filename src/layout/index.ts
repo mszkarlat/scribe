@@ -194,6 +194,12 @@ function diagram(source: string, width: number, ctx: Ctx): Segment[][] {
       if (status?.state === 'failed') lines.unshift([seg(`image failed: ${status.error}`, theme.url)], []);
       return frameLines(lines, `${listing.title} · text`, width);
     }
+    if (status?.state === 'failed') {
+      // No listing for this type: the (highlighted) source, with the error on top so it is not lost.
+      const src = expandTabs(source);
+      const code = (ctx.highlight?.(src, 'mermaid')) ?? src.split('\n').map(l => [seg(l, PLAIN)]);
+      return frameLines([[seg(`image failed: ${status.error}`, theme.url)], [], ...code], 'mermaid', width);
+    }
   }
   return renderCode(source, 'mermaid', width, ctx.highlight);
 }
