@@ -181,6 +181,11 @@ describe('DiagramCache', () => {
 });
 
 describe('CapsProbe', () => {
+  it('asks for a reply: the graphics query must not carry a quiet flag', () => {
+    const graphics = /\x1b_G([^;]*);/.exec(new CapsProbe(10).query())![1]!;
+    expect(graphics).toContain('a=q');
+    expect(graphics).not.toMatch(/(^|,)q=/);
+  });
   it('parses replies, strips them from input, and passes keys through', async () => {
     const p = new CapsProbe(5000);
     expect(p.consume('j')).toBe('j');

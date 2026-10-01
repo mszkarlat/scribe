@@ -67,6 +67,13 @@ _, status = os.waitpid(pid, 0)
 checks['exit status 0'] = (status >> 8) == 0
 checks['left alt screen'] = b'\x1b[?1049l' in out
 
+import re
+def kitty_reply(seen):
+    """Answer the graphics query the way a real terminal does: a query with q=1 or q=2 gets no OK."""
+    m = re.search(rb'\x1b_G([^;]*);', seen)
+    if not m or re.search(rb'(^|,)q=[12]', m.group(1)): return b''
+    return b'\x1b_Gi=31;OK\x1b\\'
+
 # ---- diagrams: play a Kitty-capable terminal (answer the probe), expect image transmissions ----
 cache = os.path.join(tmpdir, 'cache')
 env = dict(os.environ, XDG_CACHE_HOME=cache)
@@ -83,7 +90,7 @@ while time.time() < end:
         try: out += os.read(fd, 65536)
         except OSError: break
     if not answered and b'\x1b[c' in out:
-        os.write(fd, b'\x1b_Gi=31;OK\x1b\\' + b'\x1b[6;21;10t' + b'\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\' + b'\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\' + b'\x1b[?62;c')
+        os.write(fd, kitty_reply(out) + b'\x1b[6;21;10t' + b'\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\' + b'\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\' + b'\x1b[?62;c')
         answered = True
     if out.count(b'\x1b_Ga=T,U=1') >= 1 and b'\xf4\x8e\xbb\xae' in out: break
 checks['probe was sent'] = b'\x1b_Gi=31,' in out and b'\x1b[16t' in out
@@ -115,7 +122,7 @@ while time.time() < end:
         try: out += os.read(fd, 65536)
         except OSError: break
     if not answered and b'\x1b[c' in out:
-        os.write(fd, b'\x1b_Gi=31;OK\x1b\\' + b'\x1b[6;21;10t' + b'\x1b[?62;c'); answered = True
+        os.write(fd, kitty_reply(out) + b'\x1b[6;21;10t' + b'\x1b[?62;c'); answered = True
     if b'\x1b_Ga=T,U=1' in out or b'image failed' in out: break
 checks['small diagram renders (worker copy, not transfer)'] = b'\x1b_Ga=T,U=1' in out and b'image failed' not in out
 key(b'q', 0.5)

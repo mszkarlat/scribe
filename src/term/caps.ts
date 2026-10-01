@@ -11,7 +11,8 @@ export interface Caps {
 
 export const DEFAULT_CAPS: Caps = { graphics: false, cellW: 8, cellH: 16, fg: null, bg: null };
 
-const KITTY_QUERY = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24,q=1;AAAA\x1b\\';
+// No `q` key here: q=1 or q=2 would tell the terminal to suppress the very OK reply we are waiting for.
+const KITTY_QUERY = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\';
 const CELL_QUERY = '\x1b[16t';
 const FG_QUERY = '\x1b]10;?\x1b\\';
 const BG_QUERY = '\x1b]11;?\x1b\\';
