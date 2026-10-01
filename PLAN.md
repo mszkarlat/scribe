@@ -146,6 +146,7 @@ Implemented in `src/diagram/` and `src/term/caps.ts`. Notes from the build:
 - Colours come from the terminal: the probe asks `OSC 10`/`OSC 11` for the foreground and background alongside the Kitty graphics query and `CSI 16 t`; a `DA1` request at the end marks when all replies are in, so a silent terminal costs only the 400 ms timeout. The probe runs after the first paint, so it never delays it.
 - Rendering runs in a worker thread (`src/diagram/worker.ts`); scrolling never stalls. Layout treats a diagram as `pending` (highlighted source shown) until the worker reports, then re-lays out and paints.
 - Images are sized to the diagram's natural width in CSS px, one px per terminal px, capped at the pane width, and rasterised at 2× the cell box for high-density displays. Images no longer referenced by the layout are deleted from the terminal; all are deleted on quit.
+- Confirmed in the real terminal on 2026-10-01: `scribe spikes/visual-check.md` shows the diagrams as images in a herdr pane. Two probe bugs had to be fixed first, both invisible to the simulated terminal of the time: the graphics query carried `q=1` (which suppresses the OK reply), and the probe's timer lost to the highlight pass blocking the event loop. The smoke test's fake terminal now honours quiet flags and has a slow-reply phase.
 - Deviation: a fence that fails to render mid-edit shows the text listing with the error, not its last good image. Keeping the last image would need a block identity that survives edits; recorded in `TODO.md`.
 
 ### After Phase 3
