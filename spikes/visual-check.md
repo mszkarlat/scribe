@@ -8,7 +8,7 @@ run: scribe spikes/visual-check.md
 
 Open this file with `scribe spikes/visual-check.md` and scroll through it. Every section says what you should see. Above this heading there should be a dimmed front-matter block with a `yaml front matter` label, and this H1 should be bold, coloured, with a rule under it.
 
-Keys to try while you are here. `Alt-j` (or `Option-j`) must do nothing, not quit. `Esc` quits. Open help with `?`, then press `Ctrl-C`: it must quit, not just close the box. Scroll fast with the mouse wheel: nothing should quit or print garbage. Resize the window: the text re-wraps and the same section stays at the top.
+Keys to try while you are here. `Alt-j` (or `Option-j`) must do nothing, not quit. `Esc` quits (when nothing is selected and no search is active; otherwise it clears those first). Open help with `?`, then press `Ctrl-C`: it must quit, not just close the box. Scroll fast with the mouse wheel: nothing should quit or print garbage. Resize the window: the text re-wraps and the same section stays at the top.
 
 ## 1. Headings
 
@@ -357,3 +357,50 @@ H --> E
 
 D --> I([End])
 ```
+
+## 12. Navigation
+
+Each feature below says how to try it here and what you should see.
+
+### 12.1 Select and copy with the mouse
+
+Drag across this sentence with the left button. The cells you cross turn inverse while you drag, and when you let go the status bar says `copied N characters` and the text is on the clipboard: paste it anywhere. A plain click (press and release without moving) clears the highlight and copies nothing. Double-click a word to copy just the word, triple-click to copy the whole line. Drag past the bottom of the window (onto the status bar) or the top row and hold still: the view keeps scrolling and the selection grows.
+
+Now select across the whole code block below, from its top border row to its bottom border row, and paste: you should get the two lines of code only, with no `│`, `╭`, `↳` or border characters, and the long line comes back as one line even though it is shown wrapped.
+
+```python
+def greet(name):  # a long line that soft-wraps in a normal pane: it must paste back as one single line of code
+    return f"hello {name}"
+```
+
+With `--no-mouse` the terminal keeps the mouse: dragging uses its own selection (and Shift-drag does so in most terminals even without the flag).
+
+### 12.2 Search
+
+Press `/`, type `needle` and press Enter. Every match in this document turns yellow and the current one green; the status bar shows `/needle 1/N`. Press `n` and `N` to step; past the last match the status says `search wrapped to the top`. While the prompt is open, typed letters go into the query (typing `q` does not quit). Search for `Needle` with a capital: only exact-case occurrences are found, such as the one in the line below and the one in this sentence, not `needle` or `NEEDLE` (smart case). Search for a word that is not in this file: the status says `no matches for "..."` with your word. `Esc` clears the highlights.
+
+A needle, a NEEDLE and a Needle.
+
+### 12.3 Outline and heading jumps
+
+Press `o`: a box lists every heading in this file, indented by level, with the section you are reading preselected. Move with `j`/`k` (the list scrolls when it is taller than the window), press Enter to jump, or `Esc` to close. `]` jumps to the next heading, `[` to the previous one.
+
+### 12.4 No-wrap mode and sideways scrolling
+
+Press `w`: the status bar shows `NOWRAP`. The code block and table below keep their natural width instead of wrapping; a `›` in the right margin says there is more to the right. Press `l` (or the right arrow) to scroll the topmost wide block on screen sideways; a `‹` appears on the left. `h` scrolls back. Each block keeps its own offset, so scrolling one does not move the other: scroll the code block, then put the table at the top of the screen and scroll it. A horizontal wheel (or trackpad swipe) scrolls the block under the pointer. Press `w` again to return to wrapping.
+
+```text
+0123456789 column ruler 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 0123456789 END
+```
+
+| id | description | owner | status | notes |
+|---|---|---|---|---|
+| 1 | a table wider than most panes, so no-wrap mode has something to scroll | someone@example.com | in progress | the last column is only visible after scrolling right |
+
+### 12.5 Follow a link
+
+Press `f`: the links on screen get numbers drawn over their first characters, and the status bar asks for one. Here is [an in-page link to the outline section](#123-outline-and-heading-jumps) and [an external link](https://example.com/scribe). Type the number of the in-page link: the view jumps to section 12.3. Press `f` again and type the external link's number: it opens in your browser. With more than nine links on screen the numbers have two digits (`01`, `02`, ...), so every number is complete without Enter. `Esc` cancels. With no links on screen, `f` says `no links on screen`.
+
+### 12.6 Remembered position
+
+Scroll to this section and quit with `q`. Run `scribe spikes/visual-check.md` again: it opens here, and the status bar says `back at line N, where you left off`. `scribe --no-restore spikes/visual-check.md` opens at the top and does not save its position. Positions are stored in `~/.local/state/scribe/positions.json` (or under `$XDG_STATE_HOME`).

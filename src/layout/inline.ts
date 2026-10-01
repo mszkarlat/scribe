@@ -90,14 +90,30 @@ function renderChildren(children: readonly PhrasingContent[], style: Style, ctx:
 
 function renderLink(children: readonly PhrasingContent[], url: string, style: Style, ctx: InlineContext, out: Segment[]): void {
   const start = out.length;
-  renderChildren(children, merge(style, theme.link), ctx, out);
+  const href = url ? { href: url } : {};
+  renderChildren(children, merge(style, { ...theme.link, ...href }), ctx, out);
   const label = out.slice(start).map(s => s.text).join('');
   const shown = url.replace(/^mailto:/, '');
   if (label.trim() === shown || label.trim() === url || !url) return; // autolink: text is the url
-  out.push(seg(` (${url})`, merge(style, theme.url)));
+  out.push(seg(` (${url})`, merge(style, { ...theme.url, ...href })));
 }
 
 function renderImage(alt: string, url: string, style: Style, out: Segment[]): void {
-  out.push(seg(`▣ ${alt || 'image'}`, merge(style, theme.image)));
-  if (url) out.push(seg(` (${url})`, merge(style, theme.url)));
+  const href = url ? { href: url } : {};
+  out.push(seg(`▣ ${alt || 'image'}`, merge(style, { ...theme.image, ...href })));
+  if (url) out.push(seg(` (${url})`, merge(style, { ...theme.url, ...href })));
+}
+
+/** The readable text of phrasing content: link text without its URL, image alt, code spans. */
+export function plainText(nodes: readonly PhrasingContent[]): string {
+  let out = '';
+  for (const n of nodes) {
+    const any = n as { type: string; value?: string; alt?: string | null; children?: PhrasingContent[] };
+    if (any.type === 'break') out += ' ';
+    else if (any.type === 'image' || any.type === 'imageReference') out += any.alt ?? '';
+    else if (any.type === 'footnoteReference' || any.type === 'html') continue;
+    else if (any.children) out += plainText(any.children);
+    else if (typeof any.value === 'string') out += any.value;
+  }
+  return sanitise(out).replace(/\s+/g, ' ').trim();
 }

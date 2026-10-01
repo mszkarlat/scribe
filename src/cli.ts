@@ -9,12 +9,14 @@ import { watchFile } from './watch.js';
 import type { Caps } from './term/caps.js';
 import { DiagramService } from './diagram/service.js';
 import { DiagramCache, cacheDir } from './diagram/cache.js';
+import { loadPosition, savePosition } from './nav/state.js';
 
 const USAGE = `usage: scribe [options] FILE.md
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
-  --no-mouse     do not enable mouse wheel scrolling
+  --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
   --no-watch     do not reload when the file changes on disk
+  --no-restore   do not reopen at, or remember, the last position in this file
   --no-images    show mermaid diagrams as text listings instead of images
   --no-cache     do not read or write the diagram cache in ~/.cache/scribe
   --color        keep ANSI colour when piping
@@ -23,13 +25,19 @@ const USAGE = `usage: scribe [options] FILE.md
   -v, --version  print the version
   -h, --help     show this help
 
-keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, F follow, r reload, ? help, q quit`;
+keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
+      o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
+      F follow mode, r reload, ? help, q quit; drag with the mouse to select and copy
+
+position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
+clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;
 
 interface Args {
   file: string | null;
   width: number | null;
   mouse: boolean;
   watch: boolean;
+  restore: boolean;
   images: boolean;
   cache: boolean;
   color: boolean | null;
@@ -37,7 +45,7 @@ interface Args {
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { file: null, width: null, mouse: true, watch: true, images: true, cache: true, color: null, timing: false };
+  const a: Args = { file: null, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '-h' || arg === '--help') { console.log(USAGE); process.exit(0); }
@@ -49,6 +57,7 @@ function parseArgs(argv: string[]): Args {
     if (arg.startsWith('--width=')) { a.width = Number(arg.slice(8)); continue; }
     if (arg === '--no-mouse') { a.mouse = false; continue; }
     if (arg === '--no-watch') { a.watch = false; continue; }
+    if (arg === '--no-restore') { a.restore = false; continue; }
     if (arg === '--no-images') { a.images = false; continue; }
     if (arg === '--no-cache') { a.cache = false; continue; }
     if (arg === '--color') { a.color = true; continue; }
@@ -96,9 +105,11 @@ async function main(): Promise<void> {
   }
 
   const reload = async () => { tree = parseMarkdown(await readFile(path, 'utf8')); return tree; };
-  const viewer = new Viewer(path, tree, { mouse: args.mouse, highlight: hl.highlight, reload });
+  const initialLine = args.restore ? loadPosition(path) : null;
+  const viewer = new Viewer(path, tree, { mouse: args.mouse, highlight: hl.highlight, reload, initialLine });
   const done = viewer.run();
   mark('first paint');
+  if (initialLine) viewer.notify(`back at line ${initialLine}, where you left off`);
 
   // Diagrams: images when the terminal answers the Kitty graphics query, text listings otherwise.
   // Started before the highlight pass, whose synchronous grammar compile blocks the event loop.
@@ -148,6 +159,8 @@ async function main(): Promise<void> {
   watcher?.prime(source);
 
   await done;
+  // Save before the slower closes below, so nothing can lose the position.
+  if (args.restore) savePosition(path, viewer.topSourceLine());
   await watcher?.close();
   await (diagrams as DiagramService | null)?.close();
   if (args.timing) console.error(`terminal: graphics=${caps.graphics} cell=${caps.cellW}x${caps.cellH} fg=${caps.fg} bg=${caps.bg}`);

@@ -7,7 +7,8 @@ import { wrapSegments } from './wrap.js';
 
 const MIN_COL = 3;
 
-export function renderTable(table: Table, width: number, ctx: InlineContext): Segment[][] {
+/** With `wrap` off the table keeps its natural column widths, however wide (the viewer clips it). */
+export function renderTable(table: Table, width: number, ctx: InlineContext, wrap = true): Segment[][] {
   const rows = table.children;
   if (!rows.length) return [];
   const cols = Math.max(...rows.map(r => r.children.length));
@@ -25,7 +26,7 @@ export function renderTable(table: Table, width: number, ctx: InlineContext): Se
   const chrome = cols + 1 + 2 * cols; // borders + one space padding each side
   const available = width - chrome;
   const widths = natural.slice();
-  if (available < cols * MIN_COL) return renderStacked(cells, width, ctx);
+  if (wrap && available < cols * MIN_COL) return renderStacked(cells, width, ctx);
   // Floor per column: its longest word, so words stay whole for as long as possible.
   const minWord = Array.from({ length: cols }, (_, ci) =>
     Math.max(MIN_COL, ...cells.map(r => Math.max(0, ...r[ci]!.flatMap(s => s.text.split(' ')).map(w => textWidth(w))))));
@@ -38,8 +39,10 @@ export function renderTable(table: Table, width: number, ctx: InlineContext): Se
       widths[idx]!--; total--;
     }
   };
-  shrink(ci => minWord[ci]!);
-  shrink(() => MIN_COL);
+  if (wrap) {
+    shrink(ci => minWord[ci]!);
+    shrink(() => MIN_COL);
+  }
 
   const border = theme.tableBorder;
   const hline = (l: string, m: string, r: string) => [seg(l + widths.map(w => '─'.repeat(w + 2)).join(m) + r, border)];

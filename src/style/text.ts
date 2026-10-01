@@ -15,6 +15,11 @@ export interface Style {
   inverse?: boolean;
   /** Raw SGR foreground parameters (e.g. '38;5;42'), used to carry a Kitty image id. */
   fgSgr?: string;
+  /**
+   * Link target. Not drawn: it rides on the style so it survives wrapping and truncation (which
+   * rebuild segments from text and style), and layout turns it into per-line link cell ranges.
+   */
+  href?: string;
 }
 
 export interface Segment {
@@ -178,4 +183,31 @@ export function expandTabs(s: string, size = 4): string {
     else { out += ch; col += textWidth(ch); }
   }
   return out;
+}
+
+/** Fit plain text into `width` cells, ending with '…' when it had to be cut. */
+export function fitText(s: string, width: number): string {
+  if (width <= 0) return '';
+  if (textWidth(s) <= width) return s;
+  let out = '';
+  let w = 0;
+  for (const g of graphemes(s)) {
+    if (w + g.w > width - 1) break;
+    out += g.g; w += g.w;
+  }
+  return out + '…';
+}
+
+/** Fit plain text into `width` cells keeping its end, starting with '…' when it had to be cut. */
+export function fitTail(s: string, width: number): string {
+  if (width <= 0) return '';
+  if (textWidth(s) <= width) return s;
+  const gs = graphemes(s);
+  let out = '';
+  let w = 0;
+  for (let i = gs.length - 1; i >= 0; i--) {
+    if (w + gs[i]!.w > width - 1) break;
+    out = gs[i]!.g + out; w += gs[i]!.w;
+  }
+  return '…' + out;
 }

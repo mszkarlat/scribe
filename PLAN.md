@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of glow, with three things glow lacks: rendered mermaid diagrams (including C4 and state diagrams), code blocks that read as blocks, and live reload of the file on disk.
 
-Status: all phases (0 to 3) implemented, 2026-09-30. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. What is left lives in `TODO.md`.
+Status: all phases (0 to 3) implemented, 2026-09-30; Phase 4 (navigation) implemented 2026-10-01. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. What is left lives in `TODO.md`.
 
 ---
 
@@ -22,7 +22,7 @@ These came out of research and the review questions. Change one by editing this 
 | D8 | **MVP first: `scribe FILE.md` that renders every markdown construct correctly.** | Diagrams and live reload follow in their own phases. Everything else lives in `TODO.md`. |
 | D9 | **Markdown parsing via `remark` (mdast) with GFM.** | CommonMark-compliant, well-tested, and a syntax tree is the natural input for a layout engine. Parse of your 79-block architecture file: 20 ms. |
 | D10 | **Syntax highlighting via `shiki` with the JavaScript regex engine, languages loaded on demand.** | TextMate grammars (editor-grade accuracy) without WASM. Import and init: 17 ms; first highlight of a language: ~100 ms, which happens after first paint. |
-| D11 | **Code blocks soft-wrap with a `↳` continuation marker.** Horizontal scroll stays in `TODO.md`. | Review answer, 2026-09-30: acceptable for v1. |
+| D11 | **Code blocks soft-wrap with a `↳` continuation marker by default.** Phase 4 adds an opt-in no-wrap mode (`w`) in which code blocks and tables keep their natural width and scroll sideways. | Review answer, 2026-09-30: acceptable for v1. Amended 2026-10-01: soft-wrap stays the default, horizontal scroll is a toggle. |
 | D12 | **Mermaid fences show highlighted source until Phase 3.** | Review answer: nothing is lost before diagrams land, and the mermaid grammar in shiki already makes the source readable. Lines from these fences carry `kind: 'diagram'` so Phase 3 can find them. |
 | D13 | **Theme uses the terminal's own 16 colours, not glow's 24-bit palette.** | Review answer: the reader should match whatever Ghostty theme is active. shiki's scope matching is kept by giving it a theme of sentinel colours that decode to palette indices (`src/highlight.ts`). A glow-style 24-bit theme is a `TODO.md` item. |
 
@@ -149,6 +149,22 @@ Implemented in `src/diagram/` and `src/term/caps.ts`. Notes from the build:
 - Confirmed in the real terminal on 2026-10-01: `scribe spikes/visual-check.md` shows the diagrams as images in a herdr pane. Two probe bugs had to be fixed first, both invisible to the simulated terminal of the time: the graphics query carried `q=1` (which suppresses the OK reply), and the probe's timer lost to the highlight pass blocking the event loop. The smoke test's fake terminal now honours quiet flags and has a slow-reply phase.
 - Deviation: a fence that fails to render mid-edit shows the text listing with the error, not its last good image. Keeping the last image would need a block identity that survives edits; recorded in `TODO.md`.
 
+### Phase 4: navigation (medium)
+
+The six navigation items from `TODO.md`. Design decisions and why:
+
+- **Pure pieces in `src/nav/`, wiring in the viewer.** Selection text, search, outline, link hints, row overlays, clipboard and saved positions are functions over `Line[]` with unit tests; `viewer.ts` holds the modes (`normal`, `help`, `search`, `outline`, `hints`) and routes keys and mouse events by mode, so an open prompt never triggers normal keys.
+- **The line model carries what navigation needs, instead of re-parsing ANSI.** `Line` gained optional `heading` (level and text taken from mdast, so a heading with a link does not list its URL), `links` (URL and cell range), `code` (the cell range of the code inside a frame, excluding the right padding) and `scrollFrom` (no-wrap only). Link targets ride on `Style.href`, because wrapping and truncation rebuild segments from text and style; `sameStyle` ignores it, so rendering and every snapshot are unchanged.
+- **One cell-accurate helper for all overlays** (`src/style/cells.ts`): a line is parsed into one entry per column (a wide character's second column is a filler), each remembering its active SGR. Restyling a range appends an overlay SGR on top of the existing style; slicing replaces a split wide character with a space. Search highlights, selection, hint labels and horizontal clipping all go through it, applied in document columns before clipping. Image placeholder rows are never touched (an overlay would break the colour that carries the image id).
+- **Selection** uses button-event tracking (`?1002h`, SGR). It is held as document positions (line index, cell column), so it survives scrolling. Dragging onto the top row or the status bar auto-scrolls on a 50 ms timer, because terminals only report motion. On release it is copied through OSC 52 and through `pbcopy` / `wl-copy` / `xclip`, since multiplexers often block OSC 52 (`SCRIBE_CLIPBOARD=osc52` turns the tool off; the smoke test uses that). Inside frames only the code range is copied, and `↳` continuation rows are re-joined, so a selection pastes as code. A plain click clears; double and triple clicks select a word and a line. A re-layout that changes the line count clears the selection, because its line indices would point at other text.
+- **Search** is smart-case substring matching over each line's visible text, in cells. It is recomputed in `relayout()`, so resize, reload, the highlight pass and diagrams arriving all refresh it. Case folding keeps string length so indices still map to cells. Matches do not span soft-wrapped lines (`TODO.md`).
+- **No-wrap is per block.** Code blocks and tables are laid out at natural width (no `truncateSegments`, no stacked table fallback, no frame narrowing), and the viewer clips them between `scrollFrom` (margin plus list or quote prefix, which stay put) and the right margin, where `‹` / `›` show that content continues. Offsets are kept per block, keyed by source line, because each wide block has its own overflow. `h` / `l` act on the topmost wide block on screen; a horizontal wheel acts on the block under the pointer. Wrap mode output is byte-identical to before.
+- **Hints** number distinct URLs on screen (one number per URL), zero-padded to a common length so a number is complete without Enter. `#anchor` links jump to the heading with that GitHub-style slug; relative paths resolve against the document's directory; everything goes to `open` / `xdg-open` as an argument, never through a shell. `f` was freed from its old undocumented page-down alias.
+- **Positions** go in `$XDG_STATE_HOME/scribe/positions.json`, one entry per absolute path, capped at 500 entries, written atomically (tmp file plus rename) right after the viewer closes and before the slower watcher and worker shutdown. Every error is swallowed. The top of the file is not stored. The read is synchronous and tiny, so the first paint already lands at the restored line.
+- **`Esc`** first clears a selection or search, and quits only when there is neither. This keeps "Esc to get rid of highlights" working without a second key.
+
+Deliberately left out (in `TODO.md`): matches across soft-wrapped lines, keyboard selection, keeping a selection through a re-layout, no-wrap for diagram listings and prose.
+
 ### After Phase 3
 
 Everything else is in `TODO.md`, in rough priority order.
@@ -178,6 +194,8 @@ scribe/
       caps.ts             # cell size, graphics probe
     viewer.ts
     watch.ts
+    nav/                  # Phase 4: select, search, outline, links, row, clipboard, state
+    style/cells.ts        # cell-accurate restyle / slice of rendered ANSI lines
     diagram/
       detect.ts
       c4.ts               # C4 → flowchart
@@ -211,9 +229,15 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | `F` | toggle follow mode (Phase 2) |
 | `r` | force reload |
 | `?` | help overlay |
-| `q` `Esc` `Ctrl-C` | quit |
+| `/` `n` `N` | search, next / previous match (Phase 4) |
+| `o` `[` `]` | outline, previous / next heading (Phase 4) |
+| `f` | link hints (Phase 4; `f` is no longer a page-down alias) |
+| `w` `h` `l` `←` `→` | no-wrap mode, sideways scroll (Phase 4) |
+| mouse drag | select and copy (Phase 4) |
+| `Esc` | clear selection or search, else quit |
+| `q` `Ctrl-C` | quit |
 
-Search, outline and diagram zoom keys are reserved in `TODO.md`.
+Diagram zoom keys are reserved in `TODO.md`.
 
 ---
 

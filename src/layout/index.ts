@@ -3,9 +3,9 @@ import type { Blockquote, Definition, FootnoteDefinition, List, ListItem, Paragr
 import { expandTabs, merge, renderSegments, sanitise, seg, segmentsWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
-import { footnoteNumber, renderInline, type InlineContext } from './inline.js';
+import { footnoteNumber, plainText, renderInline, type InlineContext } from './inline.js';
 import { hardWrap, wrapSegments } from './wrap.js';
-import { frameLines, renderCode } from './code.js';
+import { frameLines, renderCode, type CodeRow } from './code.js';
 import { renderTable } from './table.js';
 import { diagramListing } from '../diagram/fallback.js';
 import { idSgr, placeholderCells } from '../diagram/kitty.js';
@@ -24,7 +24,23 @@ export interface Line {
   /** Id shared by every line of one leaf block. */
   block: number;
   kind: LineKind;
+  /** On the first line of a heading: its level (1-6) and readable text (from the syntax tree). */
+  heading?: { level: number; text: string };
+  /** Links on this line: target and cell range [start, end), margin included. */
+  links?: LinkRange[];
+  /**
+   * On rows of framed blocks (code, diagram listings) that hold code: the cell range of the code
+   * itself, frame and right padding excluded. `cont` marks a soft-wrap continuation of the previous row.
+   */
+  code?: { start: number; end: number; cont: boolean };
+  /**
+   * No-wrap mode only, on code and table rows: the first cell that scrolls sideways. Cells before
+   * it (the margin, list and quote prefixes) stay put. Such rows may be wider than the layout width.
+   */
+  scrollFrom?: number;
 }
+
+export interface LinkRange { url: string; start: number; end: number }
 
 export interface LayoutOptions {
   width: number;
@@ -37,6 +53,8 @@ export interface LayoutOptions {
   diagram?: ((source: string, maxCols: number) => DiagramStatus) | undefined;
   /** What to show for a mermaid fence that has no image: its source (default) or a text listing. */
   diagramText?: 'source' | 'listing' | undefined;
+  /** Soft-wrap code blocks and fit tables to the width (default). Off: both keep their natural width. */
+  wrap?: boolean | undefined;
 }
 
 interface SLine {
@@ -44,12 +62,18 @@ interface SLine {
   kind: LineKind;
   block: number;
   source: [number, number] | null;
+  /** Width of the block's own segments (before list/quote prefixes are added in front). */
+  own?: number;
+  /** Code range relative to the block's own segments (see `Line.code`). */
+  code?: CodeRow['code'];
+  heading?: { level: number; text: string };
 }
 
 interface Ctx extends InlineContext {
   highlight: HighlightFn | undefined;
   diagram: LayoutOptions['diagram'];
   diagramText: 'source' | 'listing';
+  wrap: boolean;
   nextBlock: number;
   listDepth: number;
   footnoteDefs: Map<string, FootnoteDefinition>;
@@ -70,6 +94,7 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
     highlight: opts.highlight,
     diagram: opts.diagram,
     diagramText: opts.diagramText ?? 'source',
+    wrap: opts.wrap ?? true,
     nextBlock: 0,
     listDepth: 0,
     footnoteDefs: new Map(),
@@ -87,10 +112,37 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
   const pad = ' '.repeat(margin);
   const out: Line[] = [{ text: '', width: 0, source: null, block: -1, kind: 'blank' }];
   for (const l of lines) {
+    const total = segmentsWidth(l.segs);
+    // In no-wrap mode code and table rows keep their natural width; the viewer clips them.
+    const scrolls = !ctx.wrap && l.own !== undefined && (l.kind === 'code' || l.kind === 'table');
     // Absurd nesting can push a line past the width; never let that reach the terminal.
-    const segs = segmentsWidth(l.segs) > width ? truncateSegments(l.segs, width) : l.segs;
+    const segs = !scrolls && total > width ? truncateSegments(l.segs, width) : l.segs;
     const text = segs.length ? pad + renderSegments(segs, color) : '';
-    out.push({ text, width: segs.length ? margin + segmentsWidth(segs) : 0, source: l.source, block: l.block, kind: l.kind });
+    const line: Line = { text, width: segs.length ? margin + segmentsWidth(segs) : 0, source: l.source, block: l.block, kind: l.kind };
+    const prefix = margin + total - (l.own ?? total);
+    if (l.heading) line.heading = l.heading;
+    if (l.code) line.code = { start: prefix + l.code.start, end: Math.min(line.width, prefix + l.code.end), cont: l.code.cont };
+    if (scrolls) line.scrollFrom = prefix;
+    const links = linkRanges(segs, margin);
+    if (links.length) line.links = links;
+    out.push(line);
+  }
+  return out;
+}
+
+/** Cell ranges of segments carrying a link target; adjacent segments with one target merge. */
+function linkRanges(segs: readonly Segment[], margin: number): LinkRange[] {
+  const out: LinkRange[] = [];
+  let col = margin;
+  for (const s of segs) {
+    const w = textWidth(s.text);
+    const url = s.style.href;
+    if (url && w > 0) {
+      const last = out[out.length - 1];
+      if (last && last.url === url && last.end === col) last.end = col + w;
+      else out.push({ url, start: col, end: col + w });
+    }
+    col += w;
   }
   return out;
 }
@@ -121,6 +173,17 @@ function leaf(segsLines: Segment[][], kind: LineKind, node: Positioned, ctx: Ctx
   return segsLines.map(segs => ({ segs, kind, block, source }));
 }
 
+/** A framed block: rows keep their code range and own width, so prefixes added later can be measured. */
+function framedLeaf(rows: CodeRow[], kind: LineKind, node: Positioned, ctx: Ctx): SLine[] {
+  const block = ctx.nextBlock++;
+  const source = sourceOf(node);
+  return rows.map(r => {
+    const l: SLine = { segs: r.segs, kind, block, source, own: segmentsWidth(r.segs) };
+    if (r.code) l.code = r.code;
+    return l;
+  });
+}
+
 function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLine[] {
   switch (node.type) {
     case 'paragraph':
@@ -134,7 +197,9 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       const wrapped = wrapSegments(body, Math.max(1, width - marker.length));
       const lines = wrapped.map((l, i) => (i === 0 ? [seg(marker, theme.headingMarker), ...l] : [seg(' '.repeat(marker.length), PLAIN), ...l]));
       if (depth === 1) lines.push([seg('━'.repeat(Math.max(1, width)), theme.h1Rule)]);
-      return leaf(lines, 'heading', node, ctx);
+      const out = leaf(lines, 'heading', node, ctx);
+      out[0]!.heading = { level: depth, text: plainText(node.children) };
+      return out;
     }
 
     case 'thematicBreak':
@@ -148,12 +213,12 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
 
     case 'code': {
       const lang = node.lang ?? null;
-      if (lang && /^mermaid\b/i.test(lang)) return leaf(diagram(node.value, width, ctx), 'diagram', node, ctx);
-      return leaf(renderCode(node.value, lang, width, ctx.highlight), 'code', node, ctx);
+      if (lang && /^mermaid\b/i.test(lang)) return framedLeaf(diagram(node.value, width, ctx), 'diagram', node, ctx);
+      return framedLeaf(renderCode(node.value, lang, width, ctx.highlight, ctx.wrap), 'code', node, ctx);
     }
 
     case 'table':
-      return leaf(renderTable(node, width, ctx), 'table', node, ctx);
+      return leaf(renderTable(node, width, ctx, ctx.wrap), 'table', node, ctx).map(l => ({ ...l, own: segmentsWidth(l.segs) }));
 
     case 'html':
       return leaf(sanitise(node.value).split('\n').flatMap(l => hardWrap([seg(expandTabs(l), theme.html)], width)), 'html', node, ctx);
@@ -176,14 +241,14 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
 
 /** Prefix lines with a marker (first line) and indent (rest). Blank lines stay blank. */
 /** A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source. */
-function diagram(source: string, width: number, ctx: Ctx): Segment[][] {
+function diagram(source: string, width: number, ctx: Ctx): CodeRow[] {
   source = sanitise(source);
   const status = ctx.diagram?.(source, width);
   if (status?.state === 'ready') {
     const { imageId, cols, rows } = status.placement;
     const style: Style = { fgSgr: idSgr(imageId) };
-    const lines: Segment[][] = [];
-    for (let r = 0; r < rows; r++) lines.push([seg(placeholderCells(r, cols), style)]);
+    const lines: CodeRow[] = [];
+    for (let r = 0; r < rows; r++) lines.push({ segs: [seg(placeholderCells(r, cols), style)] });
     return lines;
   }
   const wantListing = ctx.diagramText === 'listing' || status?.state === 'failed';
@@ -270,6 +335,9 @@ function frontMatter(value: string, kind: string, width: number, node: Positione
   return leaf(lines, 'frontmatter', node, ctx);
 }
 
+/** Kinds that keep their own kind inside a footnote: selection, no-wrap and tests rely on them. */
+const FRAMED = new Set<LineKind>(['code', 'table', 'diagram']);
+
 function renderFootnotes(width: number, ctx: Ctx): SLine[] {
   if (!ctx.footnoteDefs.size) return [];
   // Referenced footnotes first in reference order, then unreferenced definitions.
@@ -282,7 +350,7 @@ function renderFootnotes(width: number, ctx: Ctx): SLine[] {
     const label = `[${n}] `;
     const inner = blocks(def.children, Math.max(1, width - label.length), ctx, true);
     const lines = inner.length ? inner : [{ segs: [], kind: 'footnote' as LineKind, block: ctx.nextBlock++, source: sourceOf(def) }];
-    out.push(...prefixLines(lines, [seg(label, theme.footnoteLabel)], [seg(' '.repeat(label.length), PLAIN)]).map(l => ({ ...l, kind: 'footnote' as LineKind })));
+    out.push(...prefixLines(lines, [seg(label, theme.footnoteLabel)], [seg(' '.repeat(label.length), PLAIN)]).map(l => (FRAMED.has(l.kind) ? l : { ...l, kind: 'footnote' as LineKind })));
   }
   return out;
 }

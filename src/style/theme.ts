@@ -39,6 +39,12 @@ export interface Theme {
   statusBar: Style;
   statusKey: Style;
   helpBox: Style;
+  selection: Style;
+  searchMatch: Style;
+  searchCurrent: Style;
+  hint: Style;
+  scrollMark: Style;
+  outlineSelected: Style;
 }
 
 export const theme: Theme = {
@@ -85,6 +91,12 @@ export const theme: Theme = {
   statusBar: { inverse: true },
   statusKey: { inverse: true, bold: true },
   helpBox: { fg: C.brightBlack },
+  selection: { inverse: true },
+  searchMatch: { fg: C.black, bg: C.yellow },
+  searchCurrent: { fg: C.black, bg: C.brightGreen, bold: true },
+  hint: { fg: C.black, bg: C.brightCyan, bold: true },
+  scrollMark: { fg: C.brightYellow, bold: true },
+  outlineSelected: { inverse: true, bold: true },
 };
 
 /** Colour for a highlighted token class (see highlight.ts). */
