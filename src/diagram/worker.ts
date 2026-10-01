@@ -10,10 +10,12 @@ export type WorkerReply =
 parentPort?.on('message', (job: WorkerJob) => {
   try {
     const r = renderDiagram(job.request);
-    const png = new Uint8Array(r.png.buffer, r.png.byteOffset, r.png.byteLength);
+    // A plain copy: small Buffers live in Node's shared pool, whose ArrayBuffer cannot be transferred.
+    const png = new Uint8Array(r.png);
     const reply: WorkerReply = { id: job.id, ok: true, png, cols: r.cols, rows: r.rows, width: r.width, height: r.height };
-    parentPort!.postMessage(reply, [png.buffer as ArrayBuffer]);
+    parentPort!.postMessage(reply);
   } catch (err) {
-    parentPort!.postMessage({ id: job.id, ok: false, error: (err as Error).message } satisfies WorkerReply);
+    const error = err instanceof Error ? err.message : String(err);
+    parentPort!.postMessage({ id: job.id, ok: false, error } satisfies WorkerReply);
   }
 });

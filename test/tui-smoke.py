@@ -99,6 +99,29 @@ _, status = os.waitpid(pid, 0)
 checks['images deleted on quit (a=d,d=A)'] = b'\x1b_Ga=d,d=A' in out
 checks['diagram run exit status 0'] = (status >> 8) == 0
 
+# ---- a tiny diagram (small PNG) must render too ----
+small = os.path.join(tmpdir, 'small.md')
+with open(small, 'w') as f: f.write('# Small\n\n```mermaid\ngraph TD\n  A --> B\n```\n')
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe('node', ['node', 'bin/scribe.js', small, '--no-cache'], env)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 100, 0, 0))
+out = b''
+answered = False
+end = time.time() + 12
+while time.time() < end:
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if r:
+        try: out += os.read(fd, 65536)
+        except OSError: break
+    if not answered and b'\x1b[c' in out:
+        os.write(fd, b'\x1b_Gi=31;OK\x1b\\' + b'\x1b[6;21;10t' + b'\x1b[?62;c'); answered = True
+    if b'\x1b_Ga=T,U=1' in out or b'image failed' in out: break
+checks['small diagram renders (worker copy, not transfer)'] = b'\x1b_Ga=T,U=1' in out and b'image failed' not in out
+key(b'q', 0.5)
+os.waitpid(pid, 0)
+checks['nothing painted after leaving the screen'] = out.count(b'\x1b[?2026h') == out.split(b'\x1b[?1049l')[0].count(b'\x1b[?2026h')
+
 # ---- no-images: text listings instead ----
 pid, fd = pty.fork()
 if pid == 0:

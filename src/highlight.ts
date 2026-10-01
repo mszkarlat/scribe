@@ -38,14 +38,8 @@ function rule(scope: string | string[], style: Style, fontStyle?: string) {
   return { scope, settings: { foreground: sentinel(style), ...(fontStyle ? { fontStyle } : {}) } };
 }
 
-const sentinelTheme: ThemeRegistrationRaw = {
-  name: THEME_NAME,
-  type: 'dark',
-  fg: sentinel(PLAIN),
-  bg: '#000000',
-  settings: [],
-  colors: { 'editor.foreground': sentinel(PLAIN), 'editor.background': '#000000' },
-  tokenColors: [
+// shiki reads the rules from `settings` when present and ignores `tokenColors`, so both carry them.
+const TOKEN_RULES = [
     rule(['comment', 'punctuation.definition.comment'], codeColors.comment),
     rule(['keyword', 'storage', 'storage.type', 'storage.modifier', 'variable.language', 'keyword.control'], codeColors.keyword),
     rule(['keyword.operator', 'keyword.operator.assignment', 'keyword.operator.arithmetic', 'keyword.operator.comparison', 'keyword.operator.logical'], codeColors.variable),
@@ -66,7 +60,16 @@ const sentinelTheme: ThemeRegistrationRaw = {
     rule(['markup.deleted'], codeColors.invalid),
     rule(['variable.parameter', 'variable.other', 'variable'], codeColors.variable),
     rule(['support.type.property-name', 'meta.object-literal.key', 'entity.name.tag.yaml'], codeColors.function),
-  ],
+];
+
+const sentinelTheme: ThemeRegistrationRaw = {
+  name: THEME_NAME,
+  type: 'dark',
+  fg: sentinel(PLAIN),
+  bg: '#000000',
+  settings: TOKEN_RULES,
+  tokenColors: TOKEN_RULES,
+  colors: { 'editor.foreground': sentinel(PLAIN), 'editor.background': '#000000' },
 };
 
 export type HighlightFn = (code: string, lang: string) => Segment[][] | null;

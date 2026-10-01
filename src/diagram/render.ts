@@ -2,7 +2,7 @@
 import { renderMermaidSVG } from 'beautiful-mermaid';
 import { detectDiagram } from './detect.js';
 import { c4ToFlowchart, parseC4 } from './c4.js';
-import { inlineSvgVariables, svgSize } from './svg.js';
+import { fitViewBoxAspect, inlineSvgVariables, svgSize } from './svg.js';
 import { fontFamily, rasterise } from './raster.js';
 import type { Rendered } from './cache.js';
 import { MAX_CELLS } from './kitty.js';
@@ -24,12 +24,19 @@ export function drawableSource(source: string, colors?: { bg: string; fg: string
 }
 
 export function renderDiagram(req: RenderRequest): Rendered {
-  const svg = inlineSvgVariables(renderMermaidSVG(drawableSource(req.source, req.colors), { ...req.colors, font: fontFamily() }));
+  let svg = inlineSvgVariables(renderMermaidSVG(drawableSource(req.source, req.colors), { ...req.colors, font: fontFamily() }));
   const natural = svgSize(svg);
   // Natural size in CSS px maps to cells at 1 px per px; shrink to the pane if wider.
-  const cols = Math.max(1, Math.min(req.maxCols, Math.ceil(natural.width / req.cellW)));
+  let cols = Math.max(1, Math.min(req.maxCols, Math.ceil(natural.width / req.cellW)));
+  let rows = Math.max(1, Math.ceil((natural.height * ((cols * req.cellW) / natural.width)) / req.cellH));
+  if (rows > MAX_CELLS) {
+    // Taller than the placeholder table allows: keep the aspect ratio by narrowing instead.
+    rows = MAX_CELLS;
+    cols = Math.max(1, Math.floor((rows * req.cellH * natural.width) / natural.height / req.cellW));
+  }
   const boxW = cols * req.cellW;
-  const rows = Math.min(MAX_CELLS, Math.max(1, Math.ceil((natural.height * (boxW / natural.width)) / req.cellH)));
+  // The terminal stretches the image to the cell box, so pad the drawing to the box's aspect ratio.
+  svg = fitViewBoxAspect(svg, boxW / (rows * req.cellH));
   // Render at 2× the cell box for crisp text on high-density displays.
   const r = rasterise(svg, boxW * 2);
   return { png: r.png, cols, rows, width: r.width, height: r.height };

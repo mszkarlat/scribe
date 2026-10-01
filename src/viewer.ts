@@ -6,7 +6,7 @@ import { renderSegments, seg, textWidth, type Segment } from './style/text.js';
 import { theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
 import { Screen } from './term/screen.js';
-import { decodeKeys, type Key } from './term/input.js';
+import { KeyDecoder, type Key } from './term/input.js';
 import { CapsProbe, type Caps } from './term/caps.js';
 import type { DiagramService } from './diagram/service.js';
 import { deleteAllSequence } from './diagram/kitty.js';
@@ -39,6 +39,10 @@ export class Viewer {
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
   private resolveDone: (() => void) | null = null;
+  private running = false;
+  private closed = false;
+  private readonly decoder = new KeyDecoder();
+  private escTimer: NodeJS.Timeout | null = null;
   private tree: Root;
   private diagrams: DiagramService | null = null;
   private diagramText: 'source' | 'listing' = 'source';
@@ -64,6 +68,7 @@ export class Viewer {
   }
 
   relayout(): void {
+    if (this.closed) return;
     const anchor = this.anchorLine();
     this.diagrams?.beginLayout();
     this.lines = layout(this.tree, {
@@ -119,6 +124,7 @@ export class Viewer {
 
   /** Enter the alternate screen, paint, and resolve when the user quits. */
   run(): Promise<void> {
+    this.running = true;
     this.screen.enter();
     this.relayout();
     this.paint();
@@ -126,7 +132,14 @@ export class Viewer {
     process.stdin.resume();
     process.stdin.setEncoding('utf8');
     this.screen.write(this.probe.query());
-    const onData = (raw: string) => { const chunk = this.probe.consume(raw); for (const k of decodeKeys(chunk)) this.handle(k); };
+    const onData = (raw: string) => {
+      const chunk = this.probe.consume(raw);
+      for (const k of this.decoder.feed(chunk)) this.handle(k);
+      if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
+      if (this.decoder.pending) {
+        this.escTimer = setTimeout(() => { this.escTimer = null; for (const k of this.decoder.flush()) this.handle(k); }, 50);
+      }
+    };
     const onResize = () => { this.relayout(); this.paint(); };
     process.stdin.on('data', onData);
     process.stdout.on('resize', onResize);
@@ -135,6 +148,9 @@ export class Viewer {
     process.on('SIGINT', onSignal);
     return new Promise<void>(resolve => {
       this.resolveDone = () => {
+        this.closed = true;
+        if (this.messageTimer) clearTimeout(this.messageTimer);
+        if (this.escTimer) clearTimeout(this.escTimer);
         process.stdin.off('data', onData);
         process.stdout.off('resize', onResize);
         process.off('SIGTERM', onSignal);
@@ -164,9 +180,10 @@ export class Viewer {
       this.scrollTo(this.top + (key.dir === 'down' ? 3 : -3));
       return;
     }
+    if (key.ctrl && key.name === 'c') return this.quit();
+    if (key.alt) return;
     if (this.helpOpen) { this.helpOpen = false; this.paint(); return; }
     const h = this.bodyHeight;
-    if (key.ctrl && key.name === 'c') return this.quit();
     switch (key.name) {
       case 'q': case 'escape': return this.quit();
       case 'j': case 'down': return this.scrollTo(this.top + 1);
@@ -196,6 +213,7 @@ export class Viewer {
   }
 
   notify(text: string, ms = 2000): void {
+    if (this.closed) return;
     this.message = { text, until: Date.now() + ms };
     if (this.messageTimer) clearTimeout(this.messageTimer);
     this.messageTimer = setTimeout(() => { this.message = null; this.paint(); }, ms);
@@ -204,7 +222,7 @@ export class Viewer {
   }
 
   paint(): void {
-    if (!this.resolveDone && !this.lines.length) return;
+    if (this.closed || !this.running) return;
     const h = this.bodyHeight;
     const body = this.lines.slice(this.top, this.top + h).map(l => l.text);
     if (this.helpOpen) this.overlayHelp(body);

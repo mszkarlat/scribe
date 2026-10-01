@@ -10,7 +10,7 @@ let processor: Processor<Root> | undefined;
 
 export function parseMarkdown(source: string): Root {
   processor ??= unified().use(remarkParse).use(remarkGfm).use(remarkFrontmatter, ['yaml', 'toml']) as unknown as Processor<Root>;
-  return processor.parse(source) as Root;
+  return processor.parse(source.replace(/\r\n?/g, '\n')) as Root;
 }
 
 export interface Document {

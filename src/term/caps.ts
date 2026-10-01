@@ -17,6 +17,8 @@ const FG_QUERY = '\x1b]10;?\x1b\\';
 const BG_QUERY = '\x1b]11;?\x1b\\';
 /** A DA1 request at the end: every terminal answers it, so its reply marks "all earlier answers are in". */
 const DA1_QUERY = '\x1b[c';
+/** Any complete reply to one of the queries above. */
+const REPLY = /\x1b_Gi=31;[^\x1b]*\x1b\\|\x1b\[6;\d+;\d+t|\x1b\](?:10|11);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?[\d;]*c/g;
 
 function xColor(spec: string): string | null {
   const m = /rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)/i.exec(spec);
@@ -48,7 +50,9 @@ export class CapsProbe {
 
   /** Strip replies out of an input chunk; returns what is left for key decoding. */
   consume(chunk: string): string {
-    if (this.finished) return chunk;
+    // After the timeout, late replies are still stripped (a slow link answers eventually) but
+    // nothing is held back, so a real Escape key is never delayed.
+    if (this.finished) return chunk.replace(REPLY, '');
     this.buf += chunk;
     let s = this.buf;
     s = s.replace(/\x1b_Gi=31;([^\x1b]*)\x1b\\/, (_, r: string) => { this.result.graphics = r.startsWith('OK'); return ''; });

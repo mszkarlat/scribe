@@ -1,6 +1,6 @@
 // Phrasing content (mdast) → styled segments.
 import type { Definition, PhrasingContent } from 'mdast';
-import { merge, seg, type Segment, type Style, PLAIN } from '../style/text.js';
+import { merge, sanitise, seg, type Segment, type Style, PLAIN } from '../style/text.js';
 import { theme } from '../style/theme.js';
 
 export interface InlineContext {
@@ -17,7 +17,7 @@ export function footnoteNumber(ctx: InlineContext, identifier: string): number {
 }
 
 function normaliseText(s: string): string {
-  return s.replace(/[ \t]*\n[ \t]*/g, ' ');
+  return sanitise(s).replace(/[ \t]*\n[ \t]*/g, ' ').replace(/\t/g, ' ');
 }
 
 export function renderInline(nodes: readonly PhrasingContent[], style: Style, ctx: InlineContext): Segment[] {
@@ -41,7 +41,7 @@ function renderNode(node: PhrasingContent, style: Style, ctx: InlineContext, out
       renderChildren(node.children, merge(style, theme.strike), ctx, out);
       return;
     case 'inlineCode':
-      out.push(seg(node.value, merge(style, theme.inlineCode)));
+      out.push(seg(sanitise(node.value).replace(/\t/g, ' '), merge(style, theme.inlineCode)));
       return;
     case 'break':
       out.push(seg('\n', PLAIN));

@@ -1,6 +1,6 @@
 // mdast → Line[]: the pre-rendered document the viewer scrolls through.
 import type { Blockquote, Definition, FootnoteDefinition, List, ListItem, Paragraph, Root, RootContent } from 'mdast';
-import { merge, renderSegments, seg, segmentsWidth, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
+import { expandTabs, merge, renderSegments, sanitise, seg, segmentsWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
 import { footnoteNumber, renderInline, type InlineContext } from './inline.js';
@@ -87,8 +87,10 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
   const pad = ' '.repeat(margin);
   const out: Line[] = [{ text: '', width: 0, source: null, block: -1, kind: 'blank' }];
   for (const l of lines) {
-    const text = l.segs.length ? pad + renderSegments(l.segs, color) : '';
-    out.push({ text, width: l.segs.length ? margin + segmentsWidth(l.segs) : 0, source: l.source, block: l.block, kind: l.kind });
+    // Absurd nesting can push a line past the width; never let that reach the terminal.
+    const segs = segmentsWidth(l.segs) > width ? truncateSegments(l.segs, width) : l.segs;
+    const text = segs.length ? pad + renderSegments(segs, color) : '';
+    out.push({ text, width: segs.length ? margin + segmentsWidth(segs) : 0, source: l.source, block: l.block, kind: l.kind });
   }
   return out;
 }
@@ -131,12 +133,12 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       const body = renderInline(node.children, style, ctx);
       const wrapped = wrapSegments(body, Math.max(1, width - marker.length));
       const lines = wrapped.map((l, i) => (i === 0 ? [seg(marker, theme.headingMarker), ...l] : [seg(' '.repeat(marker.length), PLAIN), ...l]));
-      if (depth === 1) lines.push([seg('━'.repeat(width), theme.h1Rule)]);
+      if (depth === 1) lines.push([seg('━'.repeat(Math.max(1, width)), theme.h1Rule)]);
       return leaf(lines, 'heading', node, ctx);
     }
 
     case 'thematicBreak':
-      return leaf([[seg('─'.repeat(width), theme.rule)]], 'rule', node, ctx);
+      return leaf([[seg('─'.repeat(Math.max(1, width)), theme.rule)]], 'rule', node, ctx);
 
     case 'blockquote':
       return blockquote(node, width, ctx);
@@ -154,7 +156,7 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       return leaf(renderTable(node, width, ctx), 'table', node, ctx);
 
     case 'html':
-      return leaf(node.value.split('\n').flatMap(l => hardWrap([seg(l, theme.html)], width)), 'html', node, ctx);
+      return leaf(sanitise(node.value).split('\n').flatMap(l => hardWrap([seg(expandTabs(l), theme.html)], width)), 'html', node, ctx);
 
     case 'definition':
       return [];
@@ -166,7 +168,7 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       const any = node as { type: string; value?: string; children?: RootContent[] };
       if (any.type === 'yaml' || any.type === 'toml') return frontMatter(any.value ?? '', any.type, width, node, ctx);
       if (any.children) return blocks(any.children, width, ctx, tight);
-      if (typeof any.value === 'string') return leaf(any.value.split('\n').flatMap(l => hardWrap([seg(l, PLAIN)], width)), 'text', node, ctx);
+      if (typeof any.value === 'string') return leaf(sanitise(any.value).split('\n').flatMap(l => hardWrap([seg(expandTabs(l), PLAIN)], width)), 'text', node, ctx);
       return [];
     }
   }
@@ -175,6 +177,7 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
 /** Prefix lines with a marker (first line) and indent (rest). Blank lines stay blank. */
 /** A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source. */
 function diagram(source: string, width: number, ctx: Ctx): Segment[][] {
+  source = sanitise(source);
   const status = ctx.diagram?.(source, width);
   if (status?.state === 'ready') {
     const { imageId, cols, rows } = status.placement;
@@ -218,7 +221,7 @@ function blockquote(node: Blockquote, width: number, ctx: Ctx): SLine[] {
       out.push({ segs: [seg(kind, theme.alert[kind]!)], kind: 'text', block: ctx.nextBlock++, source: sourceOf(first) });
     }
   }
-  const inner = blocks(children, width - 2, ctx, false);
+  const inner = blocks(children, Math.max(1, width - 2), ctx, false);
   out.push(...inner);
   const bar = [seg('▌ ', barStyle)];
   const bareBar = [seg('▌', barStyle)];
@@ -256,8 +259,8 @@ function frontMatter(value: string, kind: string, width: number, node: Positione
   const lines: Segment[][] = [];
   const label = ` ${kind} front matter `;
   lines.push([seg('┄'.repeat(2), theme.frontMatter), seg(label, theme.frontMatterLabel), seg('┄'.repeat(Math.max(0, width - textWidth(label) - 2)), theme.frontMatter)]);
-  for (const l of value.split('\n')) lines.push(...hardWrap([seg(l, theme.frontMatter)], width));
-  lines.push([seg('┄'.repeat(width), theme.frontMatter)]);
+  for (const l of sanitise(value).split('\n')) lines.push(...hardWrap([seg(expandTabs(l), theme.frontMatter)], width));
+  lines.push([seg('┄'.repeat(Math.max(1, width)), theme.frontMatter)]);
   return leaf(lines, 'frontmatter', node, ctx);
 }
 

@@ -74,6 +74,19 @@ export function inlineSvgVariables(svg: string): string {
   return out;
 }
 
+/** Extend the viewBox downwards so its aspect ratio equals `aspect` (width / height). */
+export function fitViewBoxAspect(svg: string, aspect: number): string {
+  const size = svgSize(svg);
+  const wantedH = size.width / aspect;
+  if (wantedH <= size.height + 0.01) return svg;
+  const vb = /viewBox="([^"]*)"/.exec(svg);
+  if (!vb) return svg;
+  const [x, y] = vb[1]!.split(/\s+/).map(Number);
+  let out = svg.replace(vb[0], `viewBox="${x ?? 0} ${y ?? 0} ${size.width} ${wantedH}"`);
+  out = out.replace(/(<svg[^>]*\s)height="[^"]*"/, `$1height="${wantedH}"`);
+  return out;
+}
+
 /** Natural size of the SVG in CSS px, from its viewBox. */
 export function svgSize(svg: string): { width: number; height: number } {
   const vb = /viewBox="([^"]*)"/.exec(svg)?.[1]?.split(/\s+/).map(Number);

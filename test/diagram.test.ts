@@ -49,6 +49,13 @@ describe('C4 translator', () => {
     expect(fc).not.toMatch(/\["[^"\n]*\][^"\n]*"\]/); // no stray ] inside a label
     expect(fc).toMatchSnapshot();
   });
+  it('reads named arguments and treats apostrophes as text', () => {
+    const m = parseC4(`C4Container\n  Person(a, "A", $descr="hello")\n  Container(b, "B", $techn="Go", $descr="d", $tags="x")\n  Person(c, "Bob's", "it's")\n  Rel(a, b, $label="uses", $techn="https")`);
+    expect(m.elements[0]!.desc).toBe('hello');
+    expect(m.elements[1]).toMatchObject({ tech: 'Go', desc: 'd' });
+    expect(m.elements[2]).toMatchObject({ label: "Bob's", desc: "it's" });
+    expect(m.rels[0]).toMatchObject({ label: 'uses', tech: 'https' });
+  });
   it('handles Rel_Back, BiRel, named args and unknown macros without failing', () => {
     const m = parseC4(`C4Context\n  Person(a, "A", $tags="x")\n  System_Ext(b, "B")\n  Rel_Back(a, b, "back")\n  BiRel(a, b, "both", "https")\n  Weird(a, b)\n  UpdateElementStyle(a, $bgColor="red")`);
     expect(m.rels).toEqual([
@@ -109,7 +116,15 @@ describe('SVG inlining and rasterising', () => {
       expect(r.rows).toBeGreaterThan(5);
       expect(r.png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
       expect(r.width).toBe(r.cols * 10 * 2);
+      // The terminal stretches the PNG to the cell box, so the PNG must already have the box's aspect ratio.
+      expect(Math.abs(r.width / r.height - (r.cols * 10) / (r.rows * 21))).toBeLessThan(0.01);
     }
+  });
+  it('keeps the aspect ratio of a diagram taller than the placeholder table by narrowing it', () => {
+    const tall = 'sequenceDiagram\n' + Array.from({ length: 400 }, (_, i) => `  A->>B: m${i}`).join('\n');
+    const r = renderDiagram({ source: tall, colors: { bg: '#0d1117', fg: '#e6edf3' }, maxCols: 80, cellW: 10, cellH: 21 });
+    expect(r.rows).toBe(297);
+    expect(Math.abs(r.width / r.height - (r.cols * 10) / (r.rows * 21))).toBeLessThan(0.01);
   });
 });
 
@@ -176,10 +191,11 @@ describe('CapsProbe', () => {
     expect(p.consume('1;10tq')).toBe('q');
     expect(p.result.cellH).toBe(21);
   });
-  it('times out to defaults', async () => {
+  it('times out to defaults and still strips late replies without holding keys back', async () => {
     const p = new CapsProbe(20);
     await p.done;
     expect(p.result.graphics).toBe(false);
-    expect(p.consume('\x1b_Gi=31;OK\x1b\\')).toBe('\x1b_Gi=31;OK\x1b\\');
+    expect(p.consume('\x1b_Gi=31;OK\x1b\\j\x1b]11;rgb:0000/0000/0000\x1b\\')).toBe('j');
+    expect(p.consume('\x1b')).toBe('\x1b');
   });
 });

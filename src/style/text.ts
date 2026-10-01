@@ -144,6 +144,30 @@ export function padRight(segs: Segment[], width: number, style: Style = PLAIN): 
   return [...segs, seg(' '.repeat(width - w), style)];
 }
 
+/** Remove control characters a document must not be able to send to the terminal (keeps \n and \t). */
+export function sanitise(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return /[\x00-\x08\x0b-\x1f\x7f]/.test(s) ? s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '') : s;
+}
+
+/** Cut segments to at most `width` cells (a last-resort guard; layout should never need it). */
+export function truncateSegments(segs: readonly Segment[], width: number): Segment[] {
+  const out: Segment[] = [];
+  let w = 0;
+  for (const s of segs) {
+    const sw = textWidth(s.text);
+    if (w + sw <= width) { out.push(s); w += sw; continue; }
+    let cur = '';
+    for (const g of graphemes(s.text)) {
+      if (w + g.w > width) break;
+      cur += g.g; w += g.w;
+    }
+    if (cur) out.push(seg(cur, s.style));
+    break;
+  }
+  return out;
+}
+
 /** Expand tabs to the next multiple of `size`. */
 export function expandTabs(s: string, size = 4): string {
   if (!s.includes('\t')) return s;

@@ -1,5 +1,5 @@
 // Framed code blocks with a language label and soft-wrapped long lines.
-import { expandTabs, padRight, seg, textWidth, type Segment, graphemes, PLAIN } from '../style/text.js';
+import { expandTabs, padRight, sanitise, seg, textWidth, type Segment, graphemes, PLAIN } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
 
@@ -29,7 +29,7 @@ function splitLine(segs: readonly Segment[], first: number, rest: number): Segme
 }
 
 export function renderCode(value: string, lang: string | null, width: number, highlight: HighlightFn | undefined): Segment[][] {
-  const source = value.split('\n').map(l => expandTabs(l));
+  const source = sanitise(value).split('\n').map(l => expandTabs(l));
   const code = source.join('\n');
   let lines: Segment[][] | null = null;
   if (lang && highlight) lines = highlight(code, lang);
@@ -49,7 +49,7 @@ export function frameLines(lines: Segment[][], label: string, width: number): Se
   const frame = theme.codeFrame;
   const out: Segment[][] = [];
   if (label && textWidth(label) + 4 <= inner) {
-    out.push([seg('╭─ ', frame), seg(label, theme.codeLabel), seg(' ' + '─'.repeat(inner - textWidth(label) - 2) + '╮', frame)]);
+    out.push([seg('╭─ ', frame), seg(label, theme.codeLabel), seg(' ' + '─'.repeat(inner - textWidth(label) - 1) + '╮', frame)]);
   } else {
     out.push([seg('╭' + '─'.repeat(inner + 2) + '╮', frame)]);
   }

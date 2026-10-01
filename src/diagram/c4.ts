@@ -28,22 +28,31 @@ export interface C4Model {
   unknown: string[];
 }
 
-/** Split macro arguments on top-level commas, honouring quotes; strips quotes and `$named=` args. */
-function splitArgs(raw: string): string[] {
-  const out: string[] = [];
+interface Args { positional: string[]; named: Record<string, string> }
+
+/** Split macro arguments on top-level commas. Only `"` quotes; `$name=value` args are collected by name. */
+function splitArgs(raw: string): Args {
+  const parts: string[] = [];
   let cur = '';
-  let quote: string | null = null;
+  let quoted = false;
   let depth = 0;
   for (const ch of raw) {
-    if (quote) { if (ch === quote) quote = null; else cur += ch; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (quoted) { if (ch === '"') quoted = false; else cur += ch; continue; }
+    if (ch === '"') { quoted = true; continue; }
     if (ch === '(') depth++;
     if (ch === ')') depth--;
-    if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; continue; }
+    if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
     cur += ch;
   }
-  out.push(cur.trim());
-  return out.filter(a => !a.startsWith('$'));
+  parts.push(cur);
+  const args: Args = { positional: [], named: {} };
+  for (const p of parts) {
+    const t = p.trim();
+    const named = /^\$(\w+)\s*=\s*(.*)$/.exec(t);
+    if (named) args.named[named[1]!] = named[2]!.replace(/^"|"$/g, '');
+    else args.positional.push(t);
+  }
+  return args;
 }
 
 const ELEMENT: Record<string, [C4Kind, C4Shape]> = {
@@ -72,21 +81,24 @@ export function parseC4(source: string): C4Model {
     const m = /^(\w+)\s*\((.*)\)\s*(\{)?\s*$/.exec(line);
     if (!m) { model.unknown.push(line); continue; }
     const name = m[1]!;
-    const args = splitArgs(m[2]!);
+    const { positional: args, named } = splitArgs(m[2]!);
     const opens = !!m[3];
     const base = name.replace(/_Ext$/, '');
     const external = name.endsWith('_Ext');
     const boundary = stack[stack.length - 1];
     if (ELEMENT[base]) {
       const [kind, shape] = ELEMENT[base]!;
-      const el: C4Element = { alias: args[0] ?? `el${model.elements.length}`, label: args[1] ?? args[0] ?? '', kind, shape, external };
-      if (kind === 'person' || kind === 'system') { if (args[2]) el.desc = args[2]; }
-      else { if (args[2]) el.tech = args[2]; if (args[3]) el.desc = args[3]; }
+      const el: C4Element = { alias: args[0] ?? `el${model.elements.length}`, label: args[1] ?? named['label'] ?? args[0] ?? '', kind, shape, external };
+      const tech = kind === 'person' || kind === 'system' ? named['techn'] : (args[2] ?? named['techn']);
+      const desc = kind === 'person' || kind === 'system' ? (args[2] ?? named['descr']) : (args[3] ?? named['descr']);
+      if (tech) el.tech = tech;
+      if (desc) el.desc = desc;
       if (boundary) el.boundary = boundary;
       model.elements.push(el);
     } else if (BOUNDARY.has(name)) {
-      const b: C4Boundary = { alias: args[0] ?? `b${model.boundaries.length}`, label: args[1] ?? args[0] ?? '' };
-      if (args[2]) b.type = args[2];
+      const b: C4Boundary = { alias: args[0] ?? `b${model.boundaries.length}`, label: args[1] ?? named['label'] ?? args[0] ?? '' };
+      const type = args[2] ?? named['type'];
+      if (type) b.type = type;
       if (boundary) b.parent = boundary;
       model.boundaries.push(b);
       if (opens) stack.push(b.alias); else pending = b.alias;
@@ -94,8 +106,10 @@ export function parseC4(source: string): C4Model {
       const a = name === 'RelIndex' ? args.slice(1) : args;
       const back = /_Back/.test(name);
       const rel: C4Rel = { from: back ? a[1]! : a[0]!, to: back ? a[0]! : a[1]!, bidirectional: name.startsWith('BiRel') };
-      if (a[2]) rel.label = a[2];
-      if (a[3]) rel.tech = a[3];
+      const label = a[2] ?? named['label'];
+      const tech = a[3] ?? named['techn'];
+      if (label) rel.label = label;
+      if (tech) rel.tech = tech;
       if (rel.from && rel.to) model.rels.push(rel);
     } else if (!IGNORED.test(name)) {
       model.unknown.push(line);
