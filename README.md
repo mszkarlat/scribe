@@ -40,6 +40,7 @@ npm run dev -- FILE.md   # run from source with tsx
 python3 test/tui-smoke.py            # drives the viewer in a pseudo-terminal
 sh spikes/startup-bench.sh           # Spike B: time to first paint
 node spikes/kitty-scroll.mjs         # Spike A: images in Ghostty / herdr (run by hand)
+scribe spikes/visual-check.md        # one document that shows every rendering case, with what to expect
 ```
 
 Layout: `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).

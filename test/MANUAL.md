@@ -4,6 +4,8 @@ Run before tagging a release. Automated tests cover layout; this covers terminal
 
 Build first: `npm run build`. Use `node bin/scribe.js FILE` or the linked `scribe` command.
 
+The quickest pass is `scribe spikes/visual-check.md`: one document that exercises every case below, each section stating what you should see.
+
 ## Viewer
 
 - [ ] `scribe test/fixtures/architecture.md` opens in the alternate screen, cursor hidden, status bar on the last row.
