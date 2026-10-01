@@ -24,12 +24,12 @@ Each level has a dimmed `#` marker showing its depth. A heading long enough to w
 
 ## 2. Inline styles
 
-Plain, *emphasis*, **strong**, ***both***, ~~strikethrough~~, `inline code`, a [link with text](https://example.com/some/path) followed by its dimmed URL, an autolink <https://example.com> shown once, and a footnote reference[^note]. Inline <span>html</span> is dimmed. Hard break here  
+Plain, _emphasis_, **strong**, **_both_**, ~~strikethrough~~, `inline code`, a [link with text](https://example.com/some/path) followed by its dimmed URL, an autolink <https://example.com> shown once, and a footnote reference[^note]. Inline <span>html</span> is dimmed. Hard break here  
 then the next line. A very long word, Pneumonoultramicroscopicsilicovolcanoconiosis_followed_by_more_characters_than_any_pane_is_wide, is hard-broken by grapheme rather than overflowing.
 
 Wide characters: 日本語のテキストと絵文字 🎉 👍🏽 and combining marks: é café. Lines containing these must still end at the right margin, not past it.
 
-Tabs in prose	become	single spaces. A tab in `inline	code` too.
+Tabs in prose become single spaces. A tab in `inline	code` too.
 
 ![alt text for an image](https://example.com/picture.png)
 
@@ -45,7 +45,7 @@ Tabs in prose	become	single spaces. A tab in `inline	code` too.
 1. ordered one
 2. ordered two
    with a lazy continuation line
-10. ordered ten, so the markers are right-aligned
+3. ordered ten, so the markers are right-aligned
 
 3) a list starting at three
 
@@ -59,7 +59,7 @@ Tabs in prose	become	single spaces. A tab in `inline	code` too.
 
 > A quote with a bar on the left.
 >
-> > A nested quote, with *styled* text.
+> > A nested quote, with _styled_ text.
 
 > [!NOTE]
 > A note alert: blue title, blue bar.
@@ -72,6 +72,7 @@ Tabs in prose	become	single spaces. A tab in `inline	code` too.
 
 > [!WARNING]
 > A warning with **bold** text and a list:
+>
 > - one
 > - two
 
@@ -86,16 +87,16 @@ Thirty nested quotes. Before the fix this threw at 19 levels. Now it renders bar
 
 ## 5. Tables
 
-| Left | Center | Right |
-|:-----|:------:|------:|
-| a | b | c |
+| Left                     |  Center  |    Right |
+| :----------------------- | :------: | -------: |
+| a                        |    b     |        c |
 | longer cell content here | 中文字符 | 👍 emoji |
 
 Column widths follow the content. The wide table below shrinks its widest columns first, keeping words whole for as long as it can:
 
 | A very wide table with many columns | second | third column | fourth | fifth column is here | sixth |
-|---|---|---|---|---|---|
-| 1 | 2 | 3 | 4 | 5 | 6 |
+| ----------------------------------- | ------ | ------------ | ------ | -------------------- | ----- |
+| 1                                   | 2      | 3            | 4      | 5                    | 6     |
 
 Shrink the window to under 30 columns: the table becomes stacked `header: value` lines instead of a frame.
 
@@ -336,3 +337,23 @@ The status bar shows `updated HH:MM:SS` and your position does not move. Press `
 The footnote referenced in section 2 is listed below the rule at the very end.
 
 [^note]: This footnote text is long enough to wrap in a narrow pane, and its continuation lines are indented under the number.
+
+## 11. Mermaid
+
+```mermaid
+flowchart TD
+A([Start]) --> B[Check User Authentication]
+B --> C{Is Logged In?}
+
+C -- Yes --> D[Load Dashboard]
+C -- No --> E[Redirect to Login Page]
+
+E --> F[User Submits Credentials]
+F --> G{Valid Credentials?}
+
+G -- Yes --> D
+G -- No --> H[Show Error Message]
+H --> E
+
+D --> I([End])
+```
