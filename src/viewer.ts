@@ -1,5 +1,6 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
-import { basename } from 'node:path';
+import { basename, resolve as resolvePath } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, PLAIN, renderSegments, seg, textWidth, type Segment } from './style/text.js';
@@ -16,16 +17,33 @@ import { findMatches, firstFrom, matchStatus, type Match } from './nav/search.js
 import { currentHeading, headingCount, headings, nextHeading, prevHeading, slug, type Heading } from './nav/outline.js';
 import { assignHints, hintCount, hintPrompt, openExternal, resolveTarget, type Hint } from './nav/links.js';
 import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
+import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
 import { copyWithTool, osc52 } from './nav/clipboard.js';
+import { editorCommand, editOutcome, runEditor, sourceLineAt, sourceLineFrom, type EditorExit } from './nav/editor.js';
+import { anchorAt, topFor } from './nav/anchor.js';
+import type { SavedPosition } from './nav/state.js';
+import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
+import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
   mouse: boolean;
   highlight?: HighlightFn | undefined;
-  /** Called on `r`: must return a freshly parsed tree. */
-  reload?: () => Promise<Root>;
-  /** Source line to open at (remembered position). */
-  initialLine?: number | null | undefined;
+  /** Called on `r`: must return the file's contents and their freshly parsed tree. */
+  reload?: () => Promise<{ tree: Root; source: string }>;
+  /** The source the first tree was parsed from: changes are diffed against it (default ''). */
+  source?: string;
+  /** Position to open at (remembered position). */
+  initial?: SavedPosition | null | undefined;
+  /**
+   * Called on `e` after the editor exits, with the file's new contents: must return the parsed
+   * tree (and is where the caller re-primes the watcher and runs the highlight pass). Throwing
+   * keeps the last render.
+   */
+  edited?: (source: string) => Root;
 }
+
+/** Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do. */
+export const ESC_HINT = 'press q to quit';
 
 const HELP: [string, string][] = [
   ['j k ↓ ↑', 'scroll one line'],
@@ -33,18 +51,21 @@ const HELP: [string, string][] = [
   ['space b PgDn PgUp', 'page down / up'],
   ['g G Home End', 'top / bottom'],
   ['/ n N', 'search; next / previous match'],
-  ['o', 'outline: jump to a heading'],
-  ['[ ]', 'previous / next heading'],
+  ['1-999', 'during a search: type a match\'s number to jump'],
+  ['o [ ]', 'outline; previous / next heading'],
   ['f', 'number the links on screen, type one to open it'],
   ['mouse drag', 'select text, copied on release'],
   ['double / triple click', 'select a word / a line'],
   ['w', 'no-wrap: code and tables keep their width'],
-  ['h l ← →', 'no-wrap: scroll the topmost wide block on'],
-  ['', 'screen sideways (or wheel left/right on it)'],
+  ['h l ← →', 'no-wrap: scroll the topmost wide block sideways'],
   ['F', 'follow mode: jump to the end on every change'],
+  ['C', 'jump mode: scroll to the change on every change'],
+  ['{ }', 'previous / next change (marked in the margin)'],
+  ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
   ['r', 'reload the file'],
   ['?', 'toggle this help'],
-  ['Esc', 'clear selection or search, else quit'],
+  ['Esc', 'cancel a number, clear selection or search, then'],
+  ['', 'change marks; close a prompt or box (never quits)'],
   ['q Ctrl-C', 'quit'],
 ];
 
@@ -58,18 +79,28 @@ const MULTI_CLICK_MS = 400;
 
 type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints';
 
+/** HH:MM:SS, local time. */
+function clock(now = new Date()): string {
+  return [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+}
+
 export class Viewer {
   private lines: Line[] = [];
   private top = 0;
   private mode: Mode = 'normal';
   /** 'off' | 'on' | 'paused' (paused: user scrolled up; F resumes). */
   private follow: 'off' | 'on' | 'paused' = 'off';
-  private message: { text: string; until: number } | null = null;
+  /** A status message; a function is fitted to the cells left free when the status bar is drawn. */
+  private message: { text: string | ((width: number) => string); until: number } | null = null;
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
   private resolveDone: (() => void) | null = null;
   private running = false;
   private closed = false;
+  /** The terminal is handed to the editor (`e`): nothing may be written or handled until it returns. */
+  private suspended = false;
+  /** Exact source line of the most recent mouse press, for `e`. */
+  private clickSource: number | null = null;
   private readonly decoder = new KeyDecoder();
   private escTimer: NodeJS.Timeout | null = null;
   private tree: Root;
@@ -91,6 +122,8 @@ export class Viewer {
   // Search.
   private prompt = '';
   private search: { query: string; matches: Match[]; byLine: Map<number, number[]>; current: number } | null = null;
+  /** Digits of a search-result number typed so far (normal mode, search active). */
+  private numberTyped = '';
 
   // Outline.
   private outline: { items: Heading[]; sel: number; scroll: number } | null = null;
@@ -98,6 +131,22 @@ export class Viewer {
   // Link hints.
   private hints: Hint[] = [];
   private hintTyped = '';
+  /** The view (`viewKey()`) the hints were numbered for: any change re-numbers or closes them. */
+  private hintsFor = '';
+  /** Bumped on every layout, so anything computed for an older layout can tell it is stale. */
+  private layoutGen = 0;
+
+  // Change markers. `source` is what is on screen; every content change is diffed against it.
+  private source: string;
+  /** Jump-to-change mode (`C`); mutually exclusive with follow mode. */
+  private jump = false;
+  /** Hunks of the last content change, in source lines: markers are recomputed from them on every layout. */
+  private changes: Hunk[] | null = null;
+  private marks: ChangeMarks | null = null;
+  /** Index into `marks.targets` of the change `{` / `}` last went to (-1: none yet). */
+  private changeCurrent = -1;
+  /** Why there are no markers, for `{` / `}`. */
+  private noMarks: NoMarks = 'unchanged';
 
   // No-wrap mode: per-block horizontal offsets, and how far each block can scroll.
   private wrap = true;
@@ -106,6 +155,7 @@ export class Viewer {
 
   constructor(private readonly path: string, tree: Root, private readonly opts: ViewerOptions) {
     this.tree = tree;
+    this.source = opts.source ?? '';
     this.screen = new Screen(process.stdout, { mouse: opts.mouse });
   }
 
@@ -123,10 +173,17 @@ export class Viewer {
     this.paint();
   }
 
-  /** Lay the document out for the current width. Keeps the reading position by source line. */
-  relayout(): void {
-    if (this.closed) return;
-    const anchor = this.anchorLine();
+  /**
+   * Lay the document out for the current width. Keeps the same content at the top (`nav/anchor.ts`:
+   * the exact code line, or the row inside any other block), then, in follow mode, pins to the end.
+   * Everything that depends on the line indices or on `top` is refreshed after that, in this order.
+   * `mapLine` translates an old source line to the new file after a content change, so an edit
+   * above the screen does not shift what is at the top.
+   */
+  relayout(mapLine?: (line: number) => number): void {
+    if (this.closed || this.suspended) return;
+    const found = anchorAt(this.lines, this.top);
+    const anchor = found && mapLine ? { ...found, line: mapLine(found.line) } : found;
     const before = { count: this.lines.length, cols: this.layoutCols };
     this.diagrams?.beginLayout();
     this.layoutCols = this.screen.cols;
@@ -137,8 +194,13 @@ export class Viewer {
       diagramText: this.diagramText,
       wrap: this.wrap,
     });
-    if (anchor !== null) this.top = this.indexForSourceLine(anchor);
-    this.top = Math.min(this.top, this.maxTop);
+    this.layoutGen++;
+    if (anchor) this.top = topFor(this.lines, anchor);
+    this.top = Math.max(0, Math.min(this.top, this.maxTop));
+    // Follow mode stays at the end through every re-layout: file change, diagram, highlight, resize, r, w.
+    if (this.follow === 'on') this.top = this.maxTop;
+    // Markers are kept in source lines and mapped onto the new rows.
+    this.marks = this.changes ? changeMarks(this.lines, this.changes) : null;
     this.computeOverflow();
     // A selection is held by line index: keep it only if the lines it points at did not move.
     if (this.lines.length !== before.count || this.layoutCols !== before.cols) this.clearSelection();
@@ -146,63 +208,142 @@ export class Viewer {
     // Overlays point at line indices: refresh them rather than closing them under the reader.
     if (this.mode === 'outline' && this.outline) {
       const items = headings(this.lines);
-      if (items.length) this.outline = { items, sel: Math.min(this.outline.sel, items.length - 1), scroll: this.outline.scroll };
-      else this.mode = 'normal';
+      if (items.length) {
+        // Keep the same heading selected (by text and level, the nearest such), not the same index:
+        // a heading added above would otherwise move the selection to its neighbour.
+        const old = this.outline.items[this.outline.sel];
+        let sel = Math.min(this.outline.sel, items.length - 1);
+        let best = Infinity;
+        items.forEach((h, k) => {
+          if (old && h.text === old.text && h.level === old.level && Math.abs(k - this.outline!.sel) < best) { best = Math.abs(k - this.outline!.sel); sel = k; }
+        });
+        this.outline = { items, sel, scroll: this.outline.scroll };
+      } else this.mode = 'normal';
     }
-    if (this.mode === 'hints') {
-      this.hints = this.hintsOnScreen();
-      if (!this.hints.length) this.mode = 'normal';
-      else if (this.hintTyped.length >= this.hints[0]!.label.length) this.hintTyped = '';
-    }
+    this.syncHints();
   }
   private layoutCols = 0;
 
   setTree(tree: Root): void {
     this.tree = tree;
+    this.clickSource = null;
     this.clearSelection();
     this.relayout();
     this.paint();
   }
 
-  /** The file changed on disk: re-render, keep the position (or follow the end), and say so. */
-  update(tree: Root): void {
-    this.tree = tree;
-    this.clearSelection();
-    this.relayout();
-    if (this.follow === 'on') this.top = this.maxTop;
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
-    const ss = String(now.getSeconds()).padStart(2, '0');
-    this.notify(`updated ${hh}:${mm}:${ss}`, 3000);
+  /**
+   * The file changed on disk: re-render, keep the position (or follow the end, or in jump mode go
+   * to the change), mark what changed, and say so.
+   */
+  update(tree: Root, source: string): void {
+    // While the editor runs, its own saves land here: `e` re-reads the file when it returns.
+    if (this.suspended || this.closed) return;
+    const busy = this.interacting(); // before takeContent, which ends a drag
+    const hunks = this.takeContent(tree, source);
+    if (hunks.length && !busy) this.jumpToChange();
+    const time = clock();
+    this.notifyChange(`updated ${time}`, 'updated', hunks, 3000);
   }
 
-  /** The source line at the top of the screen, for remembering the position; null at the very top. */
-  topSourceLine(): number | null {
-    return this.top === 0 ? null : this.anchorLine();
+  /**
+   * Show new content: diff it against what is on screen, re-lay out with the reading anchor
+   * carried across the edit (pinned to the end in follow mode), and replace the markers. Identical
+   * content (no line differs) leaves the markers alone. Returns the hunks ([] for no change).
+   */
+  private takeContent(tree: Root, source: string): Hunk[] {
+    const { hunks } = diffLines(this.source, source);
+    this.tree = tree;
+    this.source = source;
+    this.clearSelection();
+    if (!hunks.length) { this.relayout(); return hunks; }
+    this.clickSource = null; // a line number from the old content may now point at other text
+    this.changes = hunks;
+    this.changeCurrent = -1;
+    this.relayout(line => mapOldLine(hunks, line)); // before hints and search are refreshed
+    if (!this.marks?.targets.length) this.noMarks = 'nothing-shown';
+    return hunks;
   }
+
+  /** A prompt, an overlay, link hints, a partly typed number or a mouse drag is in progress. */
+  private interacting(): boolean {
+    return this.mode !== 'normal' || !!this.numberTyped || this.dragging;
+  }
+
+  /**
+   * Jump mode: bring the first change into view, a third of the way down as a search jump does,
+   * unless part of it is already on screen. The caller skips it during an interaction
+   * (`interacting()`, checked before the new content ends a drag): the markers still update.
+   */
+  private jumpToChange(): void {
+    if (!this.jump || !this.marks?.targets.length || this.interacting()) return;
+    this.changeCurrent = 0;
+    this.revealTarget(0);
+  }
+
+  /** Scroll so change `index` is on screen (a third of the way down), unless some of it already is. */
+  private revealTarget(index: number): void {
+    const t = this.marks?.targets[index];
+    if (!t) return;
+    const h = this.bodyHeight;
+    if (t.last < this.top || t.first >= this.top + h) {
+      this.top = Math.max(0, Math.min(this.maxTop, t.first - Math.floor(h / 3)));
+      if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
+    }
+  }
+
+  /** The status message for a content change, worded from the hunks and fitted when drawn. */
+  private notifyChange(lead: string, short: string, hunks: Hunk[], ms: number): void {
+    const summary = hunks.length ? summarize(hunks) : null;
+    this.notify((w: number) => changeStatus({
+      lead, short, summary,
+      // Worked out at each frame: once the change is scrolled into view, "below" goes away.
+      where: summary && this.marks ? whereOf(this.marks.targets, this.top, this.bodyHeight) : '',
+    }, w), ms);
+  }
+
+  private clearChanges(): void {
+    this.changes = null;
+    this.marks = null;
+    this.changeCurrent = -1;
+    this.noMarks = 'cleared';
+  }
+
+  /** `{` / `}`: go to the previous / next change, wrapping around. */
+  private stepChange(dir: 1 | -1): void {
+    const targets = this.marks?.targets ?? [];
+    if (!targets.length) return this.notify(noMarksMessage(this.noMarks));
+    const r = stepTarget(targets, this.changeCurrent, this.top, this.bodyHeight, dir)!;
+    this.changeCurrent = r.index;
+    this.revealTarget(r.index);
+    this.notify(stepMessage(r.index, targets.length, r.wrapped, dir));
+  }
+
+  /** What is at the top of the screen, for remembering the position; null at the very top. */
+  topPosition(): SavedPosition | null {
+    if (this.top === 0) return null;
+    const a = anchorAt(this.lines, this.top);
+    return a ? { line: a.line, row: a.row, rows: a.rows } : null;
+  }
+
+  /** True once the viewer has quit. */
+  get isClosed(): boolean { return this.closed; }
 
   private toggleFollow(): void {
     if (this.follow === 'on') { this.follow = 'off'; this.notify('follow off'); return; }
     this.follow = 'on';
     this.top = this.maxTop;
+    // The reload behaviours are exclusive: following the end turns jump-to-change off.
+    if (this.jump) { this.jump = false; this.notify('follow on, jump to change off'); return; }
     this.notify('follow on');
   }
 
-  private anchorLine(): number | null {
-    for (let i = this.top; i < this.lines.length; i++) {
-      const s = this.lines[i]!.source;
-      if (s) return s[0];
-    }
-    return null;
-  }
-
-  private indexForSourceLine(line: number): number {
-    for (let i = 0; i < this.lines.length; i++) {
-      const s = this.lines[i]!.source;
-      if (s && s[0] >= line) return i;
-    }
-    return this.maxTop;
+  /** `C`: jump-to-change mode on or off; turning it on turns follow mode off. */
+  private toggleJump(): void {
+    if (this.jump) { this.jump = false; this.notify('jump to change off'); return; }
+    this.jump = true;
+    if (this.follow !== 'off') { this.follow = 'off'; this.notify('jump to change on, follow off'); return; }
+    this.notify('jump to change on');
   }
 
   /** Enter the alternate screen, paint, and resolve when the user quits. */
@@ -210,36 +351,26 @@ export class Viewer {
     this.running = true;
     this.screen.enter();
     this.relayout();
-    if (this.opts.initialLine) this.top = Math.min(this.maxTop, this.indexForSourceLine(this.opts.initialLine));
+    if (this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
     process.stdin.setRawMode?.(true);
     process.stdin.resume();
     process.stdin.setEncoding('utf8');
     this.screen.write(this.probe.query());
-    const onData = (raw: string) => {
-      const chunk = this.probe.consume(raw);
-      for (const k of this.decoder.feed(chunk)) this.handle(k);
-      if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
-      if (this.decoder.pending) {
-        this.escTimer = setTimeout(() => { this.escTimer = null; for (const k of this.decoder.flush()) this.handle(k); }, 50);
-      }
-    };
-    const onResize = () => { this.relayout(); this.paint(); };
-    process.stdin.on('data', onData);
-    process.stdout.on('resize', onResize);
-    const onSignal = () => this.quit();
-    process.on('SIGTERM', onSignal);
-    process.on('SIGINT', onSignal);
+    process.stdin.on('data', this.onData);
+    process.stdout.on('resize', this.onResize);
+    process.on('SIGTERM', this.onSigterm);
+    process.on('SIGINT', this.onSigint);
     return new Promise<void>(resolve => {
       this.resolveDone = () => {
         this.closed = true;
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
         this.stopEdgeScroll();
-        process.stdin.off('data', onData);
-        process.stdout.off('resize', onResize);
-        process.off('SIGTERM', onSignal);
-        process.off('SIGINT', onSignal);
+        process.stdin.off('data', this.onData);
+        process.stdout.off('resize', this.onResize);
+        process.off('SIGTERM', this.onSigterm);
+        process.off('SIGINT', this.onSigint);
         process.stdin.setRawMode?.(false);
         process.stdin.pause();
         this.screen.leave(this.diagrams ? deleteAllSequence : '');
@@ -247,6 +378,43 @@ export class Viewer {
       };
     });
   }
+
+  private readonly onData = (raw: string): void => {
+    this.take(this.decoder.feed(raw));
+    this.scheduleExpiry();
+  };
+
+  /** Decoded input: terminal replies go to the probe (never typed), everything else is handled. */
+  private take(keys: Key[]): void {
+    for (const k of keys) {
+      if (k.kind === 'reply') this.probe.reply(k.seq);
+      else this.handle(k);
+    }
+  }
+
+  /**
+   * Resolve a held sequence when its wait is over (a lone ESC: Escape after 50 ms; anything else
+   * dropped whole after 500 ms). When the timer fires, input that queued up while the event loop
+   * was blocked is still unread (Node runs timers before it polls), so give the loop one turn
+   * first: the rest of a split sequence then arrives before the decision.
+   */
+  private scheduleExpiry(): void {
+    if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
+    const wait = this.decoder.nextExpiry();
+    if (wait === null) return;
+    this.escTimer = setTimeout(() => {
+      this.escTimer = null;
+      setImmediate(() => {
+        if (this.closed || this.suspended) return;
+        this.take(this.decoder.expire());
+        this.scheduleExpiry();
+      });
+    }, wait);
+  }
+  private readonly onResize = (): void => { this.relayout(); this.paint(); };
+  private readonly onSigterm = (): void => this.quit();
+  /** Ctrl-C typed in the editor reaches the whole foreground group, scribe included: ignore it then. */
+  private readonly onSigint = (): void => { if (!this.suspended) this.quit(); };
 
   quit(): void {
     this.resolveDone?.();
@@ -259,7 +427,9 @@ export class Viewer {
     this.paint();
   }
 
-  private handle(key: Key): void {
+  private handle(key: Exclude<Key, { kind: 'reply' }>): void {
+    // Keys after `e` in the same input chunk must not act (or paint) while the editor starts.
+    if (this.suspended) return;
     if (key.kind === 'wheel') return this.onWheel(key);
     if (key.kind === 'mouse') return this.onMouse(key);
     if (key.ctrl && key.name === 'c') return this.quit();
@@ -270,13 +440,24 @@ export class Viewer {
       case 'hints': return this.hintKey(key);
       case 'normal': break;
     }
-    if (key.alt) return;
+    const digit = /^[0-9]$/.test(key.name) && !key.alt && !key.ctrl;
+    if (this.numberTyped && !digit) {
+      // A partly typed number: Esc cancels only the number; any other key cancels it and then acts.
+      this.numberTyped = '';
+      // `e` while typing a number only cancels it: the editor never starts from a half-typed number.
+      if (key.name === 'escape' || key.name === 'e') return this.paint();
+    }
+    if (digit) return this.numberKey(key.name);
+    // Alt and Ctrl plus a letter are not the plain letter (Ctrl-Q must not quit, Ctrl-F not open hints).
+    if (key.alt || key.ctrl) return;
     const h = this.bodyHeight;
     switch (key.name) {
       case 'q': return this.quit();
       case 'escape':
-        if (this.selection || this.search) { this.clearSelection(); this.search = null; return this.paint(); }
-        return this.quit();
+        if (this.selection || this.search) { this.clearSelection(); this.clearSearch(); return this.paint(); }
+        if (this.changes) { this.clearChanges(); return this.paint(); }
+        // Esc only dismisses; with nothing left to dismiss it says how to quit instead.
+        return this.notify(ESC_HINT);
       case 'j': case 'down': return this.scrollTo(this.top + 1);
       case 'k': case 'up': return this.scrollTo(this.top - 1);
       case 'd': return this.scrollTo(this.top + Math.floor(h / 2));
@@ -285,10 +466,14 @@ export class Viewer {
       case 'b': case 'pgup': return this.scrollTo(this.top - h);
       case 'g': case 'home': return this.scrollTo(0);
       case 'G': case 'end': return this.scrollTo(this.maxTop);
-      case '?': this.mode = 'help'; return this.paint();
+      case '?': this.setMode('help'); return this.paint();
       case 'F': return this.toggleFollow();
+      case 'C': return this.toggleJump();
+      case '}': return this.stepChange(1);
+      case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
-      case '/': this.mode = 'search'; this.prompt = ''; return this.paint();
+      case 'e': if (!key.ctrl) void this.edit(); return;
+      case '/': this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
       case 'N': return this.step(-1);
       case 'o': return this.openOutline();
@@ -304,26 +489,111 @@ export class Viewer {
   private async reload(): Promise<void> {
     if (!this.opts.reload) return;
     try {
-      const tree = await this.opts.reload();
-      this.tree = tree;
-      this.clearSelection();
-      this.relayout();
-      this.notify('reloaded');
+      const { tree, source } = await this.opts.reload();
+      if (this.closed || this.suspended) return;
+      const busy = this.interacting();
+      const hunks = this.takeContent(tree, source);
+      if (hunks.length && !busy) this.jumpToChange();
+      this.notifyChange('reloaded', 'reloaded', hunks, 3000);
     } catch (err) {
       this.notify(`reload failed: ${(err as Error).message}`);
     }
+  }
+
+  // ---- editing hand-off ----
+
+  /** The line `e` opens at: the last click if that line is still on screen, else the top line. */
+  private editLine(): number {
+    const end = Math.min(this.lines.length, this.top + this.bodyHeight);
+    if (this.clickSource !== null) {
+      for (let i = this.top; i < end; i++) if (sourceLineAt(this.lines, i) === this.clickSource) return this.clickSource;
+    }
+    return sourceLineFrom(this.lines, this.top);
+  }
+
+  /**
+   * `e`: hand the terminal to the editor, then take it back, re-read the file and keep the
+   * reading position. Every exit path ends with the viewer drawn and reading keys again.
+   */
+  private async edit(): Promise<void> {
+    if (this.suspended || this.closed || !this.running) return;
+    this.suspended = true; // synchronously: the rest of this input chunk is dropped
+    const line = this.editLine();
+    const cmd = editorCommand(process.env, resolvePath(this.path), line);
+    let before: string | null = null;
+    let exit: EditorExit = { code: null, signal: null, error: null };
+    let source: string | null = null;
+    let handed = false;
+    try {
+      try { before = await readFile(this.path, 'utf8'); } catch { /* compared as changed if it appears */ }
+      // Probe replies typed into the editor would be garbage: let the probe finish (or time out) first.
+      await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
+      if (this.closed) return;
+      this.handOver();
+      handed = true;
+      await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
+      exit = await runEditor(cmd);
+      try { source = await readFile(this.path, 'utf8'); } catch { source = null; }
+    } catch (err) {
+      exit = { code: null, signal: null, error: (err as Error).message };
+    } finally {
+      if (!this.closed) {
+        if (handed) this.takeBack();
+        this.suspended = false;
+      }
+    }
+    if (this.closed) return;
+    const changed = source !== null && source !== before;
+    let parseError = '';
+    let hunks: Hunk[] | null = null;
+    if (source !== null && this.opts.edited) {
+      // Diffed against what was on screen (saves seen by the watcher meanwhile were not shown), so
+      // the changes are marked. Coming back never jumps: the reader returns to where they were.
+      try { hunks = this.takeContent(this.opts.edited(source), source); } catch (err) { parseError = (err as Error).message; }
+    }
+    if (!hunks) {
+      if (changed) this.clickSource = null;
+      this.clearSelection();
+      this.relayout(); // keeps the content at the top (or the end in follow mode), as for a file change
+    }
+    if (parseError) return this.notify(`could not parse the edited file, keeping last render: ${parseError}`, 4000);
+    const outcome = editOutcome(cmd, exit, changed, handed && source === null);
+    if (hunks?.length) return this.notifyChange(outcome, outcome, hunks, 4000);
+    this.notify(outcome, 4000);
+  }
+
+  /** Give the terminal to a child: normal screen, cursor, no mouse, cooked mode, stdin not read. */
+  private handOver(): void {
+    if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
+    this.decoder.flush(); // a half-received sequence is dropped, not replayed later
+    this.clearSelection();
+    process.stdin.off('data', this.onData);
+    this.screen.leave(this.diagrams ? deleteAllSequence : '');
+    process.stdin.setRawMode?.(false);
+    process.stdin.pause();
+  }
+
+  /** Take the terminal back: alternate screen, mouse (unless --no-mouse), raw mode, input. */
+  private takeBack(): void {
+    this.screen.enter();
+    process.stdin.setRawMode?.(true);
+    process.stdin.on('data', this.onData);
+    process.stdin.resume();
+    // The images were deleted on the way out (and the editor may have cleared them): send them again.
+    this.diagrams?.forgetTransmissions();
   }
 
   // ---- mouse: wheel and selection ----
 
   private onWheel(key: Key & { kind: 'wheel' }): void {
     if (this.mode === 'help' || this.mode === 'outline') return;
-    if (this.mode === 'hints') this.mode = 'normal'; // the numbered links would scroll away
+    const hinting = this.mode === 'hints';
+    if (hinting) this.mode = 'normal'; // the numbered links would scroll away
     if (key.dir === 'left' || key.dir === 'right') {
       const i = this.top + key.y - 1;
       const line = this.lines[i];
-      if (this.wrap || !line || line.scrollFrom === undefined) return;
-      this.hscrollBlock(line, key.dir === 'right' ? WHEEL_HSTEP : -WHEEL_HSTEP);
+      if (!this.wrap && line && line.scrollFrom !== undefined) this.hscrollBlock(line, key.dir === 'right' ? WHEEL_HSTEP : -WHEEL_HSTEP);
+      if (hinting) this.paint(); // the labels go now, not on the next frame
       return;
     }
     this.scrollTo(this.top + (key.dir === 'down' ? 3 : -3));
@@ -347,9 +617,12 @@ export class Viewer {
   }
 
   private onMouse(key: Key & { kind: 'mouse' }): void {
-    if (this.mode !== 'normal' || key.button !== 0) return;
+    if (key.button !== 0) return;
     const row = key.y - 1;
     const col = key.x - 1;
+    // A release always ends a drag, in any mode. (Entering another mode already cancelled it.)
+    if (key.action === 'release') return this.release();
+    if (this.mode !== 'normal') return;
     this.lastPointer = { row, col };
     if (key.action === 'press') {
       if (row >= this.bodyHeight) return; // the status bar
@@ -360,6 +633,7 @@ export class Viewer {
       const repeat = now - c.time < MULTI_CLICK_MS && c.line === pos.line && Math.abs(c.col - pos.col) <= 1;
       const count = repeat ? (c.count % 3) + 1 : 1;
       this.lastClick = { time: now, line: pos.line, col: pos.col, count };
+      this.clickSource = sourceLineAt(this.lines, pos.line);
       const line = this.lines[pos.line]!;
       this.selection = { anchor: pos, head: pos };
       this.dragged = false;
@@ -384,15 +658,27 @@ export class Viewer {
       }
       return this.paint();
     }
-    // release
+  }
+
+  private release(): void {
+    if (!this.dragging) return;
     this.dragging = false;
     this.stopEdgeScroll();
-    if (this.dragged) {
+    if (this.dragged && this.selection && this.mode === 'normal') {
       this.copySelection();
     } else {
       this.clearSelection(); // a plain click: clear, copy nothing
       this.paint();
     }
+  }
+
+  /**
+   * Switch modes. Any mode other than normal ends a drag in progress: the auto-scroll stops, the
+   * selection is cleared and nothing is copied (the release that follows finds no drag).
+   */
+  private setMode(mode: Mode): void {
+    if (mode !== 'normal' && this.dragging) this.clearSelection();
+    this.mode = mode;
   }
 
   private extendTo(row: number, col: number): void {
@@ -407,7 +693,7 @@ export class Viewer {
   private startEdgeScroll(dir: number): void {
     this.edgeDir = dir;
     const tick = () => {
-      if (this.closed || !this.dragging) return this.stopEdgeScroll();
+      if (this.closed || !this.dragging || this.mode !== 'normal') return this.stopEdgeScroll();
       const next = Math.max(0, Math.min(this.maxTop, this.top + dir));
       if (next === this.top) return;
       this.top = next;
@@ -448,10 +734,10 @@ export class Viewer {
     if (key.name === 'enter') {
       this.mode = 'normal';
       const q = this.prompt;
-      if (!q) { this.search = null; return this.paint(); }
+      if (!q) { this.clearSearch(); return this.paint(); }
       this.setMatches(q, true);
       if (!this.search!.matches.length) {
-        this.search = null;
+        this.clearSearch();
         return this.notify(matchStatus(q, 0, 0));
       }
       return this.reveal();
@@ -477,7 +763,29 @@ export class Viewer {
       const prev = matches[this.search.current];
       if (prev && prev.line >= this.top && prev.line < this.top + this.bodyHeight) current = this.search.current;
     }
+    // A partly typed number is kept only while the labels keep their width.
+    if (labelWidth(matches.length) !== labelWidth(this.search?.matches.length ?? 0) || this.numberTyped.length >= labelWidth(matches.length)) {
+      this.numberTyped = '';
+    }
     this.search = { query, matches, byLine, current };
+  }
+
+  private clearSearch(): void {
+    this.search = null;
+    this.numberTyped = '';
+  }
+
+  /** A digit in normal mode: type a search-result number; the jump happens on its last digit. */
+  private numberKey(d: string): void {
+    const s = this.search;
+    if (!s || !s.matches.length) return;
+    const r = feedDigit(this.numberTyped, d, s.matches.length);
+    switch (r.kind) {
+      case 'ignored': this.numberTyped = ''; return this.notify('use n / N to step');
+      case 'pending': this.numberTyped = r.typed; return this.paint();
+      case 'missing': this.numberTyped = ''; return this.notify(missingMessage(r.typed, s.matches.length));
+      case 'jump': this.numberTyped = ''; s.current = r.index; return this.reveal();
+    }
   }
 
   private step(dir: 1 | -1): void {
@@ -520,7 +828,7 @@ export class Viewer {
     const items = headings(this.lines);
     if (!items.length) return this.notify('no headings in this document');
     this.outline = { items, sel: Math.max(0, currentHeading(items, this.readingTop())), scroll: 0 };
-    this.mode = 'outline';
+    this.setMode('outline');
     this.paint();
   }
 
@@ -570,8 +878,31 @@ export class Viewer {
     if (!hints.length) return this.notify('no links on screen');
     this.hints = hints;
     this.hintTyped = '';
-    this.mode = 'hints';
+    this.hintsFor = this.viewKey();
+    this.setMode('hints');
     this.paint();
+  }
+
+  /** What the hint numbers depend on: the top row, the layout, and the sideways offsets. */
+  private viewKey(): string {
+    return `${this.top}|${this.layoutGen}|${this.wrap}|${[...this.hoff].join(';')}`;
+  }
+
+  /**
+   * Hint mode only: if the view changed since the links were numbered (follow mode moved the top,
+   * a re-layout, a sideways scroll), number the links now on screen, or close hint mode when there
+   * are none. A partly typed number is dropped if the numbers changed. Called before every frame
+   * and before a typed number is resolved, so a number never opens a link that is not on screen.
+   */
+  private syncHints(): void {
+    if (this.mode !== 'hints') return;
+    const key = this.viewKey();
+    if (key === this.hintsFor) return;
+    const was = this.hints.map(h => `${h.label}${h.url}`).join('\n');
+    this.hints = this.hintsOnScreen();
+    this.hintsFor = key;
+    if (!this.hints.length) { this.mode = 'normal'; this.hintTyped = ''; return; }
+    if (this.hints.map(h => `${h.label}${h.url}`).join('\n') !== was || this.hintTyped.length >= this.hints[0]!.label.length) this.hintTyped = '';
   }
 
   private hintsOnScreen(): Hint[] {
@@ -579,6 +910,8 @@ export class Viewer {
   }
 
   private hintKey(key: Key & { kind: 'key' }): void {
+    this.syncHints();
+    if (this.mode !== 'hints') return this.paint();
     if (key.name === 'backspace' && this.hintTyped) { this.hintTyped = this.hintTyped.slice(0, -1); return this.paint(); }
     if (!/^[0-9]$/.test(key.name) || key.alt || key.ctrl) { this.mode = 'normal'; return this.paint(); }
     this.hintTyped += key.name;
@@ -660,7 +993,7 @@ export class Viewer {
 
   // ---- drawing ----
 
-  notify(text: string, ms = 2000): void {
+  notify(text: string | ((width: number) => string), ms = 2000): void {
     if (this.closed) return;
     this.message = { text, until: Date.now() + ms };
     if (this.messageTimer) clearTimeout(this.messageTimer);
@@ -670,7 +1003,9 @@ export class Viewer {
   }
 
   paint(): void {
-    if (this.closed || !this.running) return;
+    // The suspended check comes before `pendingSequences()`, which marks images as sent.
+    if (this.closed || !this.running || this.suspended) return;
+    this.syncHints();
     const h = this.bodyHeight;
     const body: string[] = [];
     for (let r = 0; r < h; r++) {
@@ -701,11 +1036,30 @@ export class Viewer {
       }
     }
     const hints = this.mode === 'hints' ? this.hints.filter(h => h.line === i).map(h => ({ start: h.start, label: h.label })) : [];
+    // Layering, bottom to top: match, current match, selection, then numbers, which sit in the
+    // cells just before their match and never on one (a number inside the selection takes the
+    // selected label style). Link-hint mode hides the numbers: one set at a time.
+    let labels: { start: number; label: string }[] = [];
+    let selected: [number, number] | null = null;
+    if (s && this.mode !== 'hints') {
+      const onLine = (s.byLine.get(i) ?? []).map(mi => ({ index: mi, start: s.matches[mi]!.start, end: s.matches[mi]!.end }));
+      labels = placeLabels(onLine, s.matches.length, (a, b) => {
+        for (let c = a; c < b; c++) if (!this.cellVisible(line, c)) return false;
+        return true;
+      });
+      if (labels.length && this.selection) selected = lineRange(this.selection, i);
+    }
     const scrolls = !this.wrap && line.scrollFrom !== undefined;
+    const mark = this.marks?.rows.get(i);
     return renderRow(line, {
+      gutter: mark ? { glyph: markGlyph(mark), style: mark === 'change' ? theme.changeMark : theme.deleteMark } : null,
       marks,
       hints,
       hintStyle: theme.hint,
+      labels,
+      labelStyle: theme.matchLabel,
+      labelSelectedStyle: theme.matchLabelSelected,
+      selected,
       ...(scrolls ? { hscroll: { offset: this.offsetOf(line), cols: this.screen.cols, margin: MARGIN, markStyle: theme.scrollMark } } : {}),
     });
   }
@@ -771,16 +1125,21 @@ export class Viewer {
     }
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);
     const name = ` ${basename(this.path)} `;
-    let msgText = this.message && this.message.until > Date.now() ? this.message.text : '';
-    if (this.mode === 'hints') msgText = hintPrompt(hintCount(this.hints), this.hintTyped);
-    const msg = msgText ? ` ${msgText} ` : '';
     const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
+    const jump = this.jump ? ' JUMP ' : '';
     const nowrap = this.wrap ? '' : ' NOWRAP ';
     const s = this.search;
-    const found = s ? ` /${fitText(s.query, 20)} ${s.matches.length ? matchStatus(s.query, s.matches.length, s.current) : 'no matches'} ` : '';
+    const tooMany = s ? numberingStatus(s.matches.length) : '';
+    const found = s ? ` /${fitText(s.query, 20)} ${s.matches.length ? matchStatus(s.query, s.matches.length, s.current) : 'no matches'}${tooMany ? `, ${tooMany}` : ''} ` : '';
     const right = ` ${pct}%  ?:help  q:quit `;
-    const left: Segment[] = [seg(name, theme.statusKey), seg(follow, theme.statusKey), seg(nowrap, theme.statusKey), seg(found, theme.statusKey), seg(msg, theme.statusBar)];
-    const used = textWidth(name) + textWidth(follow) + textWidth(nowrap) + textWidth(found) + textWidth(msg) + textWidth(right);
+    const fixed = textWidth(name) + textWidth(follow) + textWidth(jump) + textWidth(nowrap) + textWidth(found) + textWidth(right);
+    const live = this.message && this.message.until > Date.now() ? this.message.text : '';
+    let msgText = typeof live === 'function' ? live(Math.max(0, cols - fixed - 2)) : live;
+    if (this.mode === 'hints') msgText = hintPrompt(hintCount(this.hints), this.hintTyped);
+    else if (this.numberTyped && this.search) msgText = typingPrompt(this.numberTyped, this.search.matches.length);
+    const msg = msgText ? ` ${msgText} ` : '';
+    const left: Segment[] = [seg(name, theme.statusKey), seg(follow, theme.statusKey), seg(jump, theme.statusKey), seg(nowrap, theme.statusKey), seg(found, theme.statusKey), seg(msg, theme.statusBar)];
+    const used = fixed + textWidth(msg);
     const gap = Math.max(0, cols - used);
     const segs = [...left, seg(' '.repeat(gap), theme.statusBar), seg(right, theme.statusBar)];
     // Never exceed the width, or the terminal scrolls. Cut by cells, never inside a character.

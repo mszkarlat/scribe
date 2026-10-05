@@ -1,5 +1,8 @@
 // Terminal capability probe: Kitty graphics, cell size in px, foreground and background colours.
-// The viewer writes `query()`, feeds every stdin chunk through `consume()`, and reads `result`.
+// The viewer writes `query()`, hands every `reply` item from the key decoder to `reply()`, and
+// reads `result`. The decoder recognises terminal replies (whole or split across chunks) and never
+// types them, so the probe holds no input of its own: a key pressed during the probe goes straight
+// to the decoder and is delivered as usual.
 
 export interface Caps {
   graphics: boolean;
@@ -18,8 +21,8 @@ const FG_QUERY = '\x1b]10;?\x1b\\';
 const BG_QUERY = '\x1b]11;?\x1b\\';
 /** A DA1 request at the end: every terminal answers it, so its reply marks "all earlier answers are in". */
 const DA1_QUERY = '\x1b[c';
-/** Any complete reply to one of the queries above. */
-const REPLY = /\x1b_Gi=31;[^\x1b]*\x1b\\|\x1b\[6;\d+;\d+t|\x1b\](?:10|11);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?[\d;]*c/g;
+/** Late replies without a DA1 after them are reported this long after the last one (ms). */
+export const LATE_SETTLE_MS = 120;
 
 function xColor(spec: string): string | null {
   const m = /rgb:([0-9a-f]+)\/([0-9a-f]+)\/([0-9a-f]+)/i.exec(spec);
@@ -33,13 +36,19 @@ function xColor(spec: string): string | null {
 
 export class CapsProbe {
   readonly result: Caps = { ...DEFAULT_CAPS };
-  private buf = '';
   private finished = false;
   private timer: NodeJS.Timeout | null = null;
   private resolveDone: (() => void) | null = null;
   readonly done: Promise<void>;
-  /** Called when a reply arrives after the probe already finished and changes the result. */
+  /**
+   * Called once when replies that arrive after the probe already finished change the result: on
+   * the late DA1 (the terminal's "all answers are in"), or `LATE_SETTLE_MS` after the last change
+   * for a terminal that never sends DA1. Never per reply: the graphics answer comes first, and
+   * acting on it alone would size images for the default cell size and colours.
+   */
   onLate: ((caps: Caps) => void) | null = null;
+  private lateDirty = false;
+  private lateTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly timeoutMs = 400) {
     this.done = new Promise(resolve => { this.resolveDone = resolve; });
@@ -67,35 +76,38 @@ export class CapsProbe {
     });
   }
 
-  /** Parse any complete replies in `s`, updating the result. Returns the text without them. */
-  private parse(s: string): { rest: string; da1: boolean } {
-    s = s.replace(/\x1b_Gi=31;([^\x1b]*)\x1b\\/, (_, r: string) => { this.result.graphics = r.startsWith('OK'); return ''; });
-    s = s.replace(/\x1b\[6;(\d+);(\d+)t/, (_, h: string, w: string) => { this.result.cellH = Number(h) || 16; this.result.cellW = Number(w) || 8; return ''; });
-    s = s.replace(/\x1b\]10;([^\x07\x1b]*)(?:\x07|\x1b\\)/, (_, c: string) => { this.result.fg = xColor(c); return ''; });
-    s = s.replace(/\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/, (_, c: string) => { this.result.bg = xColor(c); return ''; });
+  /**
+   * One complete terminal reply (an APC, OSC or CSI sequence from the key decoder). Updates the
+   * result if it answers one of the queries; DA1 ends the probe. After the probe finished, a
+   * reply that changes the result is reported through `onLate`. Returns whether it was ours.
+   */
+  reply(seq: string): boolean {
+    const before = JSON.stringify(this.result);
+    let m: RegExpExecArray | null;
+    let ours = true;
     let da1 = false;
-    s = s.replace(/\x1b\[\?[\d;]*c/, () => { da1 = true; return ''; });
-    return { rest: s, da1 };
+    if ((m = /^\x1b_Gi=31;([^\x1b\x07]*)(?:\x1b\\|\x07)$/.exec(seq))) this.result.graphics = m[1]!.startsWith('OK');
+    else if ((m = /^\x1b\[6;(\d+);(\d+)t$/.exec(seq))) { this.result.cellH = Number(m[1]) || 16; this.result.cellW = Number(m[2]) || 8; }
+    else if ((m = /^\x1b\](10|11);([^\x07\x1b]*)(?:\x07|\x1b\\)$/.exec(seq))) this.result[m[1] === '10' ? 'fg' : 'bg'] = xColor(m[2]!);
+    else if (/^\x1b\[\?[\d;]*c$/.test(seq)) da1 = true;
+    else ours = false;
+    if (this.finished) {
+      if (JSON.stringify(this.result) !== before) {
+        this.lateDirty = true;
+        if (this.lateTimer) clearTimeout(this.lateTimer);
+        this.lateTimer = setTimeout(() => this.fireLate(), LATE_SETTLE_MS);
+        this.lateTimer.unref?.();
+      }
+      if (da1) this.fireLate();
+    } else if (da1) this.finish();
+    return ours;
   }
 
-  /** Strip replies out of an input chunk; returns what is left for key decoding. */
-  consume(chunk: string): string {
-    if (this.finished) {
-      // A slow link answers eventually. Still parse and strip, but hold nothing back, so a real
-      // Escape key is never delayed; tell the owner if the answer changes anything.
-      const before = JSON.stringify(this.result);
-      const { rest } = this.parse(chunk);
-      if (JSON.stringify(this.result) !== before) this.onLate?.(this.result);
-      return rest.replace(REPLY, '');
-    }
-    this.buf += chunk;
-    const parsed = this.parse(this.buf);
-    let s = parsed.rest;
-    // Keep an unfinished escape sequence in the buffer; release everything else as keys.
-    const tail = /\x1b(?:_G[^\x1b]*|\[[\d;?]*|\][^\x07\x1b]*)?$/.exec(s);
-    if (tail && !parsed.da1) { this.buf = tail[0]; s = s.slice(0, tail.index); } else this.buf = '';
-    if (parsed.da1) this.finish();
-    return s;
+  private fireLate(): void {
+    if (this.lateTimer) { clearTimeout(this.lateTimer); this.lateTimer = null; }
+    if (!this.lateDirty) return;
+    this.lateDirty = false;
+    this.onLate?.(this.result);
   }
 
   private finish(): void {

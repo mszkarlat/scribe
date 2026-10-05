@@ -5,72 +5,26 @@ import { parseMarkdown, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
-import { watchFile } from './watch.js';
+import { watchFile, type Watcher } from './watch.js';
 import type { Caps } from './term/caps.js';
 import { DiagramService } from './diagram/service.js';
 import { DiagramCache, cacheDir } from './diagram/cache.js';
-import { loadPosition, savePosition } from './nav/state.js';
+import { loadSavedPosition, savePosition } from './nav/state.js';
+import { parseArgs, USAGE, type Args } from './args.js';
 
-const USAGE = `usage: scribe [options] FILE.md
-
-  --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
-  --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
-  --no-watch     do not reload when the file changes on disk
-  --no-restore   do not reopen at, or remember, the last position in this file
-  --no-images    show mermaid diagrams as text listings instead of images
-  --no-cache     do not read or write the diagram cache in ~/.cache/scribe
-  --color        keep ANSI colour when piping
-  --no-color     strip colour (also honours $NO_COLOR)
-  --timing       print startup timings to stderr on exit
-  -v, --version  print the version
-  -h, --help     show this help
-
-keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
-      o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
-      F follow mode, r reload, ? help, q quit; drag with the mouse to select and copy
-
-position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
-clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;
-
-interface Args {
-  file: string | null;
-  width: number | null;
-  mouse: boolean;
-  watch: boolean;
-  restore: boolean;
-  images: boolean;
-  cache: boolean;
-  color: boolean | null;
-  timing: boolean;
-}
-
-function parseArgs(argv: string[]): Args {
-  const a: Args = { file: null, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === '-h' || arg === '--help') { console.log(USAGE); process.exit(0); }
-    if (arg === '-v' || arg === '--version') {
-      const pkg = createRequire(import.meta.url)('../../package.json') as { version: string };
-      console.log(`scribe ${pkg.version}`); process.exit(0);
-    }
-    if (arg === '--width') { a.width = Number(argv[++i]); continue; }
-    if (arg.startsWith('--width=')) { a.width = Number(arg.slice(8)); continue; }
-    if (arg === '--no-mouse') { a.mouse = false; continue; }
-    if (arg === '--no-watch') { a.watch = false; continue; }
-    if (arg === '--no-restore') { a.restore = false; continue; }
-    if (arg === '--no-images') { a.images = false; continue; }
-    if (arg === '--no-cache') { a.cache = false; continue; }
-    if (arg === '--color') { a.color = true; continue; }
-    if (arg === '--no-color') { a.color = false; continue; }
-    if (arg === '--timing') { a.timing = true; continue; }
-    if (arg.startsWith('-') && arg !== '-') { console.error(`unknown option: ${arg}\n\n${USAGE}`); process.exit(2); }
-    a.file = arg;
+function parseArgsOrExit(argv: string[]): Args {
+  const r = parseArgs(argv);
+  if (r.kind === 'help') { console.log(USAGE); process.exit(0); }
+  if (r.kind === 'version') {
+    const pkg = createRequire(import.meta.url)('../../package.json') as { version: string };
+    console.log(`scribe ${pkg.version}`); process.exit(0);
   }
-  return a;
+  if (r.kind === 'error') { console.error(`${r.message}\n\n${USAGE}`); process.exit(2); }
+  return r.args;
 }
 
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseArgsOrExit(process.argv.slice(2));
   if (!args.file) { console.error(USAGE); process.exit(2); }
   const path = args.file;
   const times: [string, number][] = [];
@@ -104,18 +58,43 @@ async function main(): Promise<void> {
     return;
   }
 
-  const reload = async () => { tree = parseMarkdown(await readFile(path, 'utf8')); return tree; };
-  const initialLine = args.restore ? loadPosition(path) : null;
-  const viewer = new Viewer(path, tree, { mouse: args.mouse, highlight: hl.highlight, reload, initialLine });
+  // Declared before the viewer starts: `e` and `r` can be pressed before the watcher exists.
+  let watcher: Watcher | null = null;
+  let shown = source;
+  // `r`: re-read and parse, tell the watcher (so the same content is not reported again as
+  // "updated"), and load any new fence languages. Called only on a key press, so `highlightPass`
+  // below is defined by then.
+  const reload = async () => {
+    const next = await readFile(path, 'utf8');
+    tree = parseMarkdown(next);
+    shown = next;
+    watcher?.prime(next);
+    void highlightPass();
+    return { tree, source: next };
+  };
+  // After the editor exits: parse what it wrote, tell the watcher (so the change is not reported a
+  // second time as "updated"), and load any new fence languages. Called only on a key press, so
+  // `highlightPass` below is defined by then.
+  const edited = (next: string) => {
+    const t = parseMarkdown(next);
+    tree = t;
+    shown = next;
+    watcher?.prime(next);
+    void highlightPass();
+    return t;
+  };
+  const initial = args.restore ? loadSavedPosition(path) : null;
+  const viewer = new Viewer(path, tree, { mouse: args.mouse, highlight: hl.highlight, reload, initial, edited, source });
   const done = viewer.run();
   mark('first paint');
-  if (initialLine) viewer.notify(`back at line ${initialLine}, where you left off`);
+  if (initial) viewer.notify(`back at line ${initial.line}, where you left off`);
 
   // Diagrams: images when the terminal answers the Kitty graphics query, text listings otherwise.
   // Started before the highlight pass, whose synchronous grammar compile blocks the event loop.
   let diagrams: DiagramService | null = null;
   const applyCaps = (caps: Caps) => {
-    if (diagrams) return;
+    // After quit nothing new may start: a worker would keep the process alive.
+    if (diagrams || viewer.isClosed) return;
     if (args.images && caps.graphics) {
       diagrams = new DiagramService({
         cellW: caps.cellW,
@@ -141,29 +120,37 @@ async function main(): Promise<void> {
       viewer.paint();
     }
   };
-  await highlightPass();
-  mark('highlight paint');
-  const caps = await capsDone;
+  // Every await before `done` races it: a quit during startup (q, Ctrl-C, SIGINT, SIGTERM)
+  // goes straight to the save below. The probe's timers are unref'd and stdin is paused on quit,
+  // so awaiting the probe alone could let the event loop empty and Node exit without saving.
+  const quit = done.then(() => null);
+  if (await Promise.race([highlightPass().then(() => true), quit])) mark('highlight paint');
+  const caps = await Promise.race([capsDone, quit]);
 
   // Live reload: a half-written file must never blank the screen, so parse failures keep the last render.
-  const watcher = args.watch
+  watcher = args.watch && !viewer.isClosed
     ? watchFile(path, {
         onChange: (next) => {
           try { tree = parseMarkdown(next); } catch { return; }
-          viewer.update(tree);
+          shown = next;
+          viewer.update(tree, next);
           void highlightPass();
         },
         onMissing: () => viewer.notify('file missing, keeping last render'),
       })
     : null;
-  watcher?.prime(source);
+  watcher?.prime(shown);
 
   await done;
   // Save before the slower closes below, so nothing can lose the position.
-  if (args.restore) savePosition(path, viewer.topSourceLine());
+  if (args.restore) savePosition(path, viewer.topPosition());
   await watcher?.close();
   await (diagrams as DiagramService | null)?.close();
-  if (args.timing) console.error(`terminal: graphics=${caps.graphics} cell=${caps.cellW}x${caps.cellH} fg=${caps.fg} bg=${caps.bg}`);
+  if (args.timing) {
+    console.error(caps
+      ? `terminal: graphics=${caps.graphics} cell=${caps.cellW}x${caps.cellH} fg=${caps.fg} bg=${caps.bg}`
+      : 'terminal: quit before the capability probe finished');
+  }
   printTimings();
 }
 

@@ -1,4 +1,5 @@
 // Link hints: number the links on screen; resolve what a link points at.
+import { realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import type { Line } from '../layout/index.js';
 
@@ -44,8 +45,41 @@ export type Target =
 
 /** Schemes handed to the desktop. Anything else (file:, app-specific schemes) is refused. */
 const OPEN_SCHEMES = new Set(['http', 'https', 'mailto']);
-/** Local files are opened only when they are documents or images, never apps or scripts. */
-const OPEN_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'html', 'htm', 'json', 'yaml', 'yml', 'toml', 'csv']);
+/**
+ * Local files are opened only when they are documents or images, never apps or scripts. Web pages
+ * and SVG are left out (opened from `file://` they run the author's JavaScript in the browser), and
+ * so is CSV (it opens in a spreadsheet, where a cell can be a formula).
+ */
+const OPEN_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'txt', 'pdf', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'json', 'yaml', 'yml', 'toml']);
+/** Refusal reasons for types a reader might expect to open. */
+const REFUSED_TYPES: Record<string, string> = {
+  html: 'web pages can run scripts', htm: 'web pages can run scripts', xhtml: 'web pages can run scripts',
+  svg: 'SVG files can run scripts', csv: 'spreadsheet files are not opened (formulas)', tsv: 'spreadsheet files are not opened (formulas)',
+};
+
+/** The filesystem calls `resolveTarget` makes; injectable for tests. */
+export interface TargetFs {
+  /** The canonical path with every symlink resolved; throws when it does not exist. */
+  realpath(path: string): string;
+  /** Whether the path (already real) is a regular file: not a directory, bundle or device. */
+  isFile(path: string): boolean;
+}
+
+const nodeFs: TargetFs = {
+  realpath: (p) => realpathSync.native(p),
+  isFile: (p) => statSync(p).isFile(),
+};
+
+function extOf(path: string): string | null {
+  return /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? null;
+}
+
+/** Why a path with this extension is not opened, or null when it may be. */
+function typeRefusal(path: string): string | null {
+  const ext = extOf(path);
+  if (ext && OPEN_EXTENSIONS.has(ext)) return null;
+  return (ext && REFUSED_TYPES[ext]) ?? 'only documents and images are opened';
+}
 
 function decode(s: string): string {
   try { return decodeURIComponent(s); } catch { return s; }
@@ -55,8 +89,13 @@ function decode(s: string): string {
  * What a link opens: an in-page heading, a web or mail URL, or a document relative to the file.
  * A markdown file can come from anywhere, so one keystroke must never launch an app or a script:
  * other schemes and other file types are refused, and the viewer says so.
+ *
+ * A local target is checked twice, because `open` follows symlinks and opens a directory or an app
+ * bundle (a directory) whatever its name: the link's own name must have an allowed extension, and
+ * so must its real path (every symlink resolved), which must exist and be a regular file. The real
+ * path is what gets opened.
  */
-export function resolveTarget(url: string, docPath: string): Target {
+export function resolveTarget(url: string, docPath: string, fs: TargetFs = nodeFs): Target {
   if (url.startsWith('#')) return { kind: 'anchor', id: decode(url.slice(1)) };
   if (url.startsWith('//')) return { kind: 'open', target: 'https:' + url };
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
@@ -65,9 +104,15 @@ export function resolveTarget(url: string, docPath: string): Target {
     return { kind: 'refused', target: url, reason: `${scheme}: links are not opened` };
   }
   const target = resolve(dirname(resolve(docPath)), decode(url.replace(/[?#].*$/, '')));
-  const ext = /\.([a-z0-9]+)$/i.exec(target)?.[1]?.toLowerCase();
-  if (!ext || !OPEN_EXTENSIONS.has(ext)) return { kind: 'refused', target, reason: 'only documents and images are opened' };
-  return { kind: 'open', target };
+  const named = typeRefusal(target);
+  if (named) return { kind: 'refused', target, reason: named };
+  let real: string;
+  try { real = fs.realpath(target); } catch { return { kind: 'refused', target, reason: 'target does not exist' }; }
+  let file = false;
+  try { file = fs.isFile(real); } catch { return { kind: 'refused', target, reason: 'target does not exist' }; }
+  if (!file) return { kind: 'refused', target, reason: 'not a regular file' };
+  if (typeRefusal(real)) return { kind: 'refused', target, reason: 'symlink to a file type that is not opened' };
+  return { kind: 'open', target: real };
 }
 
 /** Hand a URL or path to the desktop: `open` on macOS, `xdg-open` elsewhere. Never through a shell. */

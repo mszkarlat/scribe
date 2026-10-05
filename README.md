@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of [glow](https://github.com/charmbracelet/glow), with three things glow lacks: rendered mermaid diagrams, code blocks that read as blocks, and live reload of the file on disk. Colours come from your terminal's own palette, so it matches any Ghostty theme.
 
-Status: the reader, live reload with follow mode, mermaid diagrams as images, and navigation (mouse selection with copy, search, outline, link hints, no-wrap mode, remembered position) are implemented. What is left is in `TODO.md`.
+Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in `TODO.md`; parked ideas and known limitations are in `BACKLOG.md`.
 
 ## Use
 
@@ -21,27 +21,33 @@ scribe FILE.md | less -R    # or pipe: prints plain text when stdout is not a te
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
 | `/` `n` `N` | search (smart case: a capital letter makes it case-sensitive); next, previous match |
+| `1`-`999` | while a search is active every match shows its number just before it (the match stays readable); type it to jump there (`7`, `07` or `007`, as drawn: no Enter). With 1,000 or more matches there are no numbers |
 | `o` | outline: list the headings, Enter jumps to one |
 | `[` `]` | previous, next heading |
-| `f` | number the links on screen; type a number to open it (in-page links jump) |
+| `f` | number the links on screen; type a number to open it (in-page links jump). Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML) and really are such a file: symlinks are resolved and checked, directories, app bundles and missing files are refused with the reason. HTML, SVG and CSV are not opened (they can run scripts or formulas) |
 | `w` | no-wrap mode: code blocks and tables keep their width instead of wrapping |
 | `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block on screen sideways |
 | mouse drag | select text; it is copied to the clipboard on release. Double-click: word, triple-click: line |
-| `F` | follow mode: jump to the end on every change; scrolling up pauses it |
+| `F` | follow mode: jump to the end on every change; scrolling up pauses it. Turns `C` off |
+| `C` | jump-to-change mode (badge `JUMP`): on every change, scroll to the first changed place unless part of it is already on screen. Turns `F` off |
+| `{` `}` | previous, next changed place (wraps around), in any mode, while change markers are shown |
+| `e` | edit the file in `$VISUAL` / `$EDITOR` (default `vi`) at the line being read (the last clicked line if it is on screen, else the top line); back in scribe on exit, reloaded, at the same place |
 | `r` | reload the file now |
 | `?` | help |
-| `Esc` | clear the selection or search; with neither, quit |
+| `Esc` | cancel a partly typed match number; else clear the selection or search; else clear the change markers; also closes the help, the outline, link hints and the `/` prompt. It never quits: with nothing to dismiss it shows `press q to quit` |
 | `q` `Ctrl-C` | quit |
 
-The file is watched: edits from an editor or an agent show up in place with an `updated HH:MM:SS` marker, and your position is kept.
+The file is watched: edits from an editor or an agent show up in place with an `updated HH:MM:SS` marker, and your position is kept: the same code line stays at the top, or the same row inside a paragraph, table or diagram (the same, too, after a resize, `w`, a reload or a diagram arriving). In follow mode every re-layout keeps the end in view.
 
-Mermaid fences (flowcharts, state, sequence, class, ER, and C4 context/container/component diagrams) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere, or with `--no-images`, they become a structured text listing: transitions grouped by state, elements grouped by boundary, one line per message. Rendered images are cached under `~/.cache/scribe/`.
+Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched get a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`C`) scrolls to them on every change.
+
+Mermaid fences (flowcharts, state, sequence, class, ER, and C4 context/container/component diagrams) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere, or with `--no-images`, they become a structured text listing: transitions grouped by state, elements grouped by boundary, one line per message. Rendered images are cached under `$XDG_CACHE_HOME/scribe/`, which defaults to `~/.cache/scribe/`.
 
 Copying uses OSC 52 and also `pbcopy` (macOS) or `wl-copy` / `xclip` (Linux) when present, because multiplexers often block OSC 52. Set `SCRIBE_CLIPBOARD=osc52` to use OSC 52 only. Selecting inside a code block copies the code without its frame. Each wide block keeps its own sideways offset in no-wrap mode; a horizontal wheel scrolls the block under the pointer.
 
-scribe reopens each file where you left it: the top line is stored per absolute path in `$XDG_STATE_HOME/scribe/positions.json` (default `~/.local/state/scribe/`).
+scribe reopens each file where you left it, with the same precision (the exact code line, or the row inside a block, scaled if the window width changed): it is stored per absolute path in `$XDG_STATE_HOME/scribe/positions.json` (default `~/.local/state/scribe/`), also when you quit straight after starting.
 
-Options: `--width N` (piped output), `--no-mouse` (leave the mouse to the terminal: its own selection, no wheel scrolling), `--no-watch`, `--no-restore` (do not reopen at or save the position), `--no-images`, `--no-cache`, `--color` / `--no-color`, `--timing`.
+Options: `--width N` (piped output), `--no-mouse` (leave the mouse to the terminal: its own selection, no wheel scrolling), `--no-watch`, `--no-restore` (do not reopen at or save the position), `--no-images`, `--no-cache`, `--color` / `--no-color`, `--timing`. `--` ends the options (for a file named `-x.md`). A bad `--width` value, an unknown option or a second file name is an error (exit status 2).
 
 ## Develop
 
@@ -55,4 +61,4 @@ node spikes/kitty-scroll.mjs         # Spike A: images in Ghostty / herdr (run b
 scribe spikes/visual-check.md        # one document that shows every rendering case, with what to expect
 ```
 
-Layout: `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).
+Layout: `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).

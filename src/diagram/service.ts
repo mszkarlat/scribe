@@ -79,6 +79,15 @@ export class DiagramService {
     return out;
   }
 
+  /**
+   * The terminal lost its images (the viewer deleted them before handing the terminal to an
+   * editor, which may also have cleared them): transmit every image again before the next frame.
+   */
+  forgetTransmissions(): void {
+    for (const e of this.entries.values()) e.transmitted = false;
+    this.sentIds.clear();
+  }
+
   /** Free every image in the terminal and stop the worker. */
   async close(): Promise<string> {
     await this.worker?.terminate();

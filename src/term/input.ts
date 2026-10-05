@@ -5,24 +5,48 @@ export type Key =
   | { kind: 'key'; name: string; ctrl?: boolean; alt?: boolean }
   | ({ kind: 'wheel'; dir: 'up' | 'down' | 'left' | 'right'; x: number; y: number } & Mods)
   /** Button press, drag (motion with a button held, `?1002h`) or release. x and y are 1-based cells. */
-  | ({ kind: 'mouse'; action: 'press' | 'drag' | 'release'; button: number; x: number; y: number } & Mods);
+  | ({ kind: 'mouse'; action: 'press' | 'drag' | 'release'; button: number; x: number; y: number } & Mods)
+  /**
+   * Something the terminal sent that is not a key: a complete APC, OSC, DCS, PM or SOS string, or
+   * a CSI sequence that names no key (cursor and cell-size reports, device attributes). Never typed;
+   * the capability probe reads its replies from these.
+   */
+  | { kind: 'reply'; seq: string };
 
 const CSI_KEYS: Record<string, string> = {
   A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end',
   '1~': 'home', '4~': 'end', '7~': 'home', '8~': 'end', '5~': 'pgup', '6~': 'pgdn', '3~': 'delete',
 };
 
+/** How long a lone ESC waits for the rest of a sequence before it counts as the Escape key (ms). */
+export const ESC_WAIT_MS = 50;
 /**
- * Stateful decoder: an escape sequence split across chunks is held until the rest arrives
- * (or `flush()` after a short timeout turns a lone ESC into the Escape key).
+ * How long any other unfinished sequence (a partial CSI, mouse report or terminal string) is held,
+ * counted from its first byte (ms). Past that it is dropped whole: never typed.
+ */
+export const SEQ_WAIT_MS = 500;
+/** A terminal string longer than this is not a reply we wait for: it is dropped. */
+const MAX_HELD = 4096;
+
+/** ESC + one of these opens a string (APC, OSC, DCS, PM, SOS) ended by BEL or ESC \\. */
+const STRING_INTRO = new Set(['_', ']', 'P', '^', 'X']);
+
+/**
+ * Stateful decoder. An escape sequence split across chunks is held until the rest arrives.
+ * `expire(now)` resolves what is held once its wait is over: a buffer that is exactly a lone ESC
+ * becomes Escape after `ESC_WAIT_MS`; anything else is dropped whole after `SEQ_WAIT_MS`.
+ * Terminal replies (strings, unknown CSI) come out as `reply` items, never as keys, whole or split.
  */
 export class KeyDecoder {
   private buf = '';
+  /** When the sequence now held began (the clock of `feed`). */
+  private since = 0;
 
   /** True when the buffer holds an incomplete escape sequence. */
   get pending(): boolean { return this.buf.length > 0; }
 
-  feed(chunk: string): Key[] {
+  feed(chunk: string, now = Date.now()): Key[] {
+    const had = this.buf.length > 0;
     this.buf += chunk;
     const keys: Key[] = [];
     let i = 0;
@@ -35,13 +59,39 @@ export class KeyDecoder {
         continue;
       }
       const next = s[i + 1];
-      if (next === undefined) break; // lone ESC: wait for more (or a flush)
+      if (next === undefined) break; // lone ESC: wait for more (or expire)
       if (next === '\x1b') { keys.push({ kind: 'key', name: 'escape' }); i++; continue; }
+      if (STRING_INTRO.has(next)) {
+        // A terminal string: up to BEL or ST (ESC \\). ESC followed by anything else cancels the
+        // string (it is dropped) and starts a new sequence there.
+        let j = i + 2;
+        let end = -1;
+        let cancelled = false;
+        while (j < s.length) {
+          const c = s[j]!;
+          if (c === '\x07') { end = j + 1; break; }
+          if (c === '\x1b') {
+            if (j + 1 >= s.length) break; // ESC at the end: maybe the start of ST
+            if (s[j + 1] === '\\') { end = j + 2; break; }
+            cancelled = true; break;
+          }
+          j++;
+        }
+        if (cancelled) { i = j; continue; }
+        if (end < 0) {
+          if (s.length - i > MAX_HELD) { i = s.length; break; } // runaway: drop it
+          break; // incomplete: wait
+        }
+        keys.push({ kind: 'reply', seq: s.slice(i, end) });
+        i = end;
+        continue;
+      }
       if (next === '[' || next === 'O') {
         let j = i + 2;
         while (j < s.length && !(s.charCodeAt(j) >= 0x40 && s.charCodeAt(j) <= 0x7e)) j++;
         if (j >= s.length) break; // incomplete sequence: wait
         const body = s.slice(i + 2, j + 1);
+        const whole = s.slice(i, j + 1);
         i = j + 1;
         const mouse = /^<(\d+);(\d+);(\d+)([Mm])$/.exec(body);
         if (mouse) {
@@ -50,7 +100,7 @@ export class KeyDecoder {
           continue;
         }
         const name = CSI_KEYS[body] ?? CSI_KEYS[body.replace(/^1;\d+/, '')] ?? CSI_KEYS[body.replace(/;\d+~$/, '~')];
-        if (name) keys.push({ kind: 'key', name });
+        keys.push(name ? { kind: 'key', name } : { kind: 'reply', seq: whole });
         continue;
       }
       // ESC + another character: an Alt-modified key. Reported with `alt` so it is never mistaken for Escape.
@@ -59,10 +109,27 @@ export class KeyDecoder {
       i += 2;
     }
     this.buf = s.slice(i);
+    // The wait is measured from the first byte of the sequence now held: a continuing sequence
+    // keeps its start time, a new one (or one after decoded input) starts the clock again.
+    if (this.buf && (!had || i > 0)) this.since = now;
     return keys;
   }
 
-  /** Resolve what is still buffered: a lone ESC becomes Escape; anything else is dropped. */
+  /** Milliseconds from `now` until `expire` would act on what is held; null when nothing is. */
+  nextExpiry(now = Date.now()): number | null {
+    if (!this.buf) return null;
+    const wait = this.buf === '\x1b' ? ESC_WAIT_MS : SEQ_WAIT_MS;
+    return Math.max(0, this.since + wait - now);
+  }
+
+  /** Resolve what is held if its wait is over: a lone ESC becomes Escape; anything else is dropped. */
+  expire(now = Date.now()): Key[] {
+    const left = this.nextExpiry(now);
+    if (left === null || left > 0) return [];
+    return this.flush();
+  }
+
+  /** Resolve what is buffered now: a lone ESC becomes Escape; anything else is dropped. */
   flush(): Key[] {
     const was = this.buf;
     this.buf = '';

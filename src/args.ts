@@ -1,0 +1,93 @@
+// Command-line arguments: parsed into a result, never exiting, so the rules have unit tests.
+export const USAGE = `usage: scribe [options] FILE.md
+
+  --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
+  --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
+  --no-watch     do not reload when the file changes on disk
+  --no-restore   do not reopen at, or remember, the last position in this file
+  --no-images    show mermaid diagrams as text listings instead of images
+  --no-cache     do not read or write the diagram cache ($XDG_CACHE_HOME/scribe, default ~/.cache/scribe)
+  --color        keep ANSI colour when piping
+  --no-color     strip colour (also honours $NO_COLOR)
+  --timing       print startup timings to stderr on exit
+  --             end of options (for a file name that starts with -)
+  -v, --version  print the version
+  -h, --help     show this help
+
+keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
+      o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
+      F follow mode, C jump-to-change mode, { / } previous/next change, e edit in $VISUAL /
+      $EDITOR (default vi) at the line being read, r reload, ? help, q quit; drag with the mouse
+      to select and copy. Lines changed on disk are marked in the left margin until Esc
+
+position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
+clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;
+
+export interface Args {
+  file: string | null;
+  width: number | null;
+  mouse: boolean;
+  watch: boolean;
+  restore: boolean;
+  images: boolean;
+  cache: boolean;
+  color: boolean | null;
+  timing: boolean;
+}
+
+export type Parsed =
+  | { kind: 'run'; args: Args }
+  | { kind: 'help' }
+  | { kind: 'version' }
+  /** A usage error: print `message` to stderr and exit with status 2. */
+  | { kind: 'error'; message: string };
+
+/** A width is a positive integer; anything else (missing, empty, `abc`, `0`, `2.5`) is an error. */
+function width(value: string | undefined): number | string {
+  if (value === undefined) return 'option --width needs a value (a positive whole number of columns)';
+  if (!/^[1-9][0-9]*$/.test(value)) return `invalid --width value "${value}": expected a positive whole number of columns`;
+  return Number(value);
+}
+
+/**
+ * Parse argv (without node and the script). `--` ends the options: what follows is the file, even
+ * if it starts with `-`. One file only: a second one is an error rather than silently replacing
+ * the first. A missing file is left to the caller (it prints the usage).
+ */
+export function parseArgs(argv: readonly string[]): Parsed {
+  const a: Args = { file: null, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
+  let options = true;
+  const setFile = (f: string): string | null => {
+    if (a.file !== null) return `only one file can be shown (got "${a.file}" and "${f}")`;
+    a.file = f;
+    return null;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (!options || arg === '-' || !arg.startsWith('-')) {
+      const err = setFile(arg);
+      if (err) return { kind: 'error', message: err };
+      continue;
+    }
+    if (arg === '--') { options = false; continue; }
+    if (arg === '-h' || arg === '--help') return { kind: 'help' };
+    if (arg === '-v' || arg === '--version') return { kind: 'version' };
+    if (arg === '--width' || arg.startsWith('--width=')) {
+      const value = arg === '--width' ? argv[++i] : arg.slice('--width='.length);
+      const w = width(value);
+      if (typeof w === 'string') return { kind: 'error', message: w };
+      a.width = w;
+      continue;
+    }
+    if (arg === '--no-mouse') { a.mouse = false; continue; }
+    if (arg === '--no-watch') { a.watch = false; continue; }
+    if (arg === '--no-restore') { a.restore = false; continue; }
+    if (arg === '--no-images') { a.images = false; continue; }
+    if (arg === '--no-cache') { a.cache = false; continue; }
+    if (arg === '--color') { a.color = true; continue; }
+    if (arg === '--no-color') { a.color = false; continue; }
+    if (arg === '--timing') { a.timing = true; continue; }
+    return { kind: 'error', message: `unknown option: ${arg}` };
+  }
+  return { kind: 'run', args: a };
+}

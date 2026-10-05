@@ -12,6 +12,17 @@ import { renderDiagram } from '../src/diagram/render.js';
 import { placeholderCells, transmitSequence, idSgr } from '../src/diagram/kitty.js';
 import { DiagramCache } from '../src/diagram/cache.js';
 import { CapsProbe } from '../src/term/caps.js';
+import { KeyDecoder } from '../src/term/input.js';
+
+/** Run a chunk through the decoder as the viewer does: replies to the probe, keys typed (as text). */
+function typedThrough(p: CapsProbe, d: KeyDecoder, chunk: string): string {
+  let typed = '';
+  for (const k of d.feed(chunk)) {
+    if (k.kind === 'reply') p.reply(k.seq);
+    else if (k.kind === 'key') typed += k.name;
+  }
+  return typed;
+}
 import { segmentsText, stripAnsi } from '../src/style/text.js';
 import { parseMarkdown } from '../src/document.js';
 import { layout } from '../src/layout/index.js';
@@ -186,18 +197,20 @@ describe('CapsProbe', () => {
     expect(graphics).toContain('a=q');
     expect(graphics).not.toMatch(/(^|,)q=/);
   });
+  // Since 2026-10-02 the key decoder separates replies from keys; the probe parses what it is handed.
   it('parses replies, strips them from input, and passes keys through', async () => {
     const p = new CapsProbe(5000);
-    expect(p.consume('j')).toBe('j');
-    const rest = p.consume('\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\\x1b]11;rgb:1e1e/1e1e/2e2e\x07k\x1b[?62;c');
-    expect(rest).toBe('k');
+    const d = new KeyDecoder();
+    expect(typedThrough(p, d, 'j')).toBe('j');
+    expect(typedThrough(p, d, '\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b]10;rgb:cdcd/d6d6/f4f4\x1b\\\x1b]11;rgb:1e1e/1e1e/2e2e\x07k\x1b[?62;c')).toBe('k');
     await p.done;
     expect(p.result).toEqual({ graphics: true, cellW: 10, cellH: 21, fg: '#cdd6f4', bg: '#1e1e2e' });
   });
   it('holds back a partial reply until the rest arrives', () => {
     const p = new CapsProbe(5000);
-    expect(p.consume('\x1b[6;2')).toBe('');
-    expect(p.consume('1;10tq')).toBe('q');
+    const d = new KeyDecoder();
+    expect(typedThrough(p, d, '\x1b[6;2')).toBe('');
+    expect(typedThrough(p, d, '1;10tq')).toBe('q');
     expect(p.result.cellH).toBe(21);
   });
   it('times out to defaults when the terminal never answers', async () => {
@@ -211,7 +224,7 @@ describe('CapsProbe', () => {
     // timer while the replies sat unread. Input queued for this loop turn must beat the timeout.
     const p = new CapsProbe(20);
     p.query();
-    setImmediate(() => p.consume('\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b[?62;c'));
+    setImmediate(() => typedThrough(p, new KeyDecoder(), '\x1b_Gi=31;OK\x1b\\\x1b[6;21;10t\x1b[?62;c'));
     const until = Date.now() + 60;
     while (Date.now() < until) { /* block the loop past the timeout */ }
     await p.done;
@@ -224,10 +237,14 @@ describe('CapsProbe', () => {
     await p.done;
     const late: boolean[] = [];
     p.onLate = caps => late.push(caps.graphics);
-    expect(p.consume('\x1b_Gi=31;OK\x1b\\j\x1b]11;rgb:0000/0000/0000\x1b\\')).toBe('j');
+    const d = new KeyDecoder();
+    expect(typedThrough(p, d, '\x1b_Gi=31;OK\x1b\\j\x1b]11;rgb:0000/0000/0000\x1b\\')).toBe('j');
     expect(p.result.graphics).toBe(true);
     expect(p.result.bg).toBe('#000000');
+    await new Promise(r => setTimeout(r, 200)); // no DA1 after them: reported once they settle
     expect(late).toEqual([true]);
-    expect(p.consume('\x1b')).toBe('\x1b');
+    // A lone ESC is the decoder's to resolve (Escape after its short wait); the probe never holds it.
+    expect(typedThrough(p, d, '\x1b')).toBe('');
+    expect(d.flush()).toEqual([{ kind: 'key', name: 'escape' }]);
   });
 });

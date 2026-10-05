@@ -8,7 +8,7 @@ run: scribe spikes/visual-check.md
 
 Open this file with `scribe spikes/visual-check.md` and scroll through it. Every section says what you should see. Above this heading there should be a dimmed front-matter block with a `yaml front matter` label, and this H1 should be bold, coloured, with a rule under it.
 
-Keys to try while you are here. `Alt-j` (or `Option-j`) must do nothing, not quit. `Esc` quits (when nothing is selected and no search is active; otherwise it clears those first). Open help with `?`, then press `Ctrl-C`: it must quit, not just close the box. Scroll fast with the mouse wheel: nothing should quit or print garbage. Resize the window: the text re-wraps and the same section stays at the top.
+Keys to try while you are here. `Alt-j` (or `Option-j`) must do nothing, not quit. `Esc` never quits: it clears a selection or search, or closes a box or prompt, and with nothing left to dismiss the status bar says `press q to quit` while the reader stays open. Quit with `q` or `Ctrl-C`. Open help with `?`, then press `Ctrl-C`: it must quit, not just close the box. Scroll fast with the mouse wheel: nothing should quit or print garbage. Resize the window: the text re-wraps and the same section stays at the top.
 
 ## 1. Headings
 
@@ -332,6 +332,27 @@ echo "Appended at $(date +%T)" >> spikes/visual-check.md
 
 The status bar shows `updated HH:MM:SS` and your position does not move. Press `F`, append again: the view jumps to the end and stays there. Press `k`: the badge reads `follow paused`. Save the file from an editor that writes via rename (vim, VS Code): same result, no blank screen. Remember to remove the appended lines afterwards, or `git checkout spikes/visual-check.md`.
 
+### 9.1 Change markers and jump to change
+
+Every change is compared line by line with what was on screen, and the rows it touched are marked in the first column of the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (a red `▁` on the last row when the end of the file was deleted). The first load shows no markers. Stay at the top of this file and run these one at a time from another pane (macOS `sed`; on Linux write `sed -i` without the `''`):
+
+```bash
+# 1. change one line in the middle (section 12.2): the view does not move
+sed -i '' 's/^A needle, a NEEDLE and a Needle\.$/A needle, a NEEDLE and a Needle, EDITED./' spikes/visual-check.md
+# 2. change one code line (the python block in section 6)
+sed -i '' 's/Docstring is a string, so green\./Docstring EDITED, still green./' spikes/visual-check.md
+# 3. delete one line (the "A thematic break:" paragraph in section 8)
+sed -i '' '/^A thematic break:$/d' spikes/visual-check.md
+```
+
+What to expect:
+
+1. The status reads `updated HH:MM:SS, 1 line changed below` and the top of the screen does not move. Press `}`: the status says `change 1/1` and the view scrolls so the `A needle, a NEEDLE and a Needle, EDITED.` paragraph sits a third of the way down, with a green `▎` in column 0 and its text untouched.
+2. Only the docstring line of the python block is marked, not the whole block. The first marker from step 1 is gone: markers always show the difference from the last content shown.
+3. The status says `1 line removed`. The paragraph is gone, and the row just below the gap (the thematic break's `─` rule) carries a red `▔`.
+
+Press `C`: the status bar shows `JUMP`. Run the first command again with another word (for example `s/EDITED\./EDITED TWICE./`): this time the view scrolls to the change by itself. Edit a line that is already on screen: the view does not move. Press `F`: `FOLLOW` replaces `JUMP` (only one of the two is ever on). Press `Esc` with markers shown: they disappear and scribe stays open; `}` then says the marks were cleared. Undo everything with `git checkout spikes/visual-check.md`.
+
 ## 10. Footnote
 
 The footnote referenced in section 2 is listed below the rule at the very end.
@@ -381,6 +402,10 @@ Press `/`, type `needle` and press Enter. Every match in this document turns yel
 
 A needle, a NEEDLE and a Needle.
 
+### 12.2a Numbered search results
+
+While a search is active, every match also carries its number in black on bright magenta, drawn in the cells just before it, never over it (so `needle` reads `01needle` or `1needle`, with the number in place of the space before the word; a match at the start of a line takes its number in the left margin). The number is the match's place in the document, the same as the `/needle N/M` counter, and stays the same while you scroll. Search for `needle` again: the numbers have as many digits as the count has (fewer than 10 matches: one digit; 10 to 99: two, `01`, `02`, ...; 100 to 999: three). Type a number: as soon as its last digit is typed the view jumps to that match, even one far off screen, and the counter shows it. After the first of two digits the status bar shows `go to match 1_`; press `Esc` there and only the number is cancelled (the highlights stay); a second `Esc` clears the search. Type a number larger than the count: the status says `no match N, there are M` with the real numbers. A one-letter match is numbered too: search for `x` and every `x` that has room before it carries a two-digit number; type `05` and the view jumps to the fifth `x`, with `5/N` in the counter. Where two matches touch, only the first is numbered (the second's number would sit on the first), but the second can still be jumped to by its number. Search for `e`: well over 1,000 matches, so no numbers are drawn and the status says how many and that they are too many to number; `n` still steps. Select a numbered match with the mouse: the number stays inverse like the rest of the selection, and the paste has the original letters.
+
 ### 12.3 Outline and heading jumps
 
 Press `o`: a box lists every heading in this file, indented by level, with the section you are reading preselected. Move with `j`/`k` (the list scrolls when it is taller than the window), press Enter to jump, or `Esc` to close. `]` jumps to the next heading, `[` to the previous one.
@@ -399,8 +424,12 @@ Press `w`: the status bar shows `NOWRAP`. The code block and table below keep th
 
 ### 12.5 Follow a link
 
-Press `f`: the links on screen get numbers drawn over their first characters, and the status bar asks for one. Here is [an in-page link to the outline section](#123-outline-and-heading-jumps) and [an external link](https://example.com/scribe). Type the number of the in-page link: the view jumps to section 12.3. Press `f` again and type the external link's number: it opens in your browser. With more than nine links on screen the numbers have two digits (`01`, `02`, ...), so every number is complete without Enter. `Esc` cancels. With no links on screen, `f` says `no links on screen`.
+Press `f`: the links on screen get numbers drawn over their first characters, and the status bar asks for one. Here is [an in-page link to the outline section](#123-outline-and-heading-jumps) and [an external link](https://example.com/scribe). Type the number of the in-page link: the view jumps to section 12.3. Press `f` again and type the external link's number: it opens in your browser. With more than nine links on screen the numbers have two digits (`01`, `02`, ...), so every number is complete without Enter. `Esc` cancels. With no links on screen, `f` says `no links on screen`. Local files open only when they are documents or images that really exist as regular files: [a missing file](no-such-file-here.md) says `not opened (target does not exist)`, and [a web page](page.html) is refused because web pages can run scripts (SVG and CSV likewise).
 
 ### 12.6 Remembered position
 
-Scroll to this section and quit with `q`. Run `scribe spikes/visual-check.md` again: it opens here, and the status bar says `back at line N, where you left off`. `scribe --no-restore spikes/visual-check.md` opens at the top and does not save its position. Positions are stored in `~/.local/state/scribe/positions.json` (or under `$XDG_STATE_HOME`).
+Scroll to this section and quit with `q`. Run `scribe spikes/visual-check.md` again: it opens here, and the status bar says `back at line N, where you left off`. The position is exact: scroll so that a middle line of a long code block is at the top, quit, reopen, and that same code line is at the top; inside a long paragraph the same row is. `scribe --no-restore spikes/visual-check.md` opens at the top and does not save its position. Positions are stored in `~/.local/state/scribe/positions.json` (or under `$XDG_STATE_HOME`).
+
+### 12.7 Edit this file (`e`)
+
+Scroll so that a line in the middle of the TypeScript block in section 6 is the top line on screen, then press `e`. scribe hands the terminal to `$VISUAL`, or `$EDITOR`, or `vi`, opened on exactly that code line of this file. Inside a code block the line is exact; in a paragraph it is the paragraph's first line. Clicking a line first makes `e` open at that line instead, as long as it is still on screen. In the editor, change a word in this paragraph and save and quit. scribe comes back at the same place with the change rendered and `edited` in the status bar. Quit without saving and it says `no changes`. Diagrams come back as images. Try `EDITOR=nosuchcmd scribe spikes/visual-check.md` and press `e`: you get `editor not found: "nosuchcmd"` and the viewer keeps working. VS Code, Sublime, Zed and helix get `FILE:LINE` (with `--wait` where needed), everything else gets `+LINE FILE`.

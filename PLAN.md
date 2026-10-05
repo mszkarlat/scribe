@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of glow, with three things glow lacks: rendered mermaid diagrams (including C4 and state diagrams), code blocks that read as blocks, and live reload of the file on disk.
 
-Status: all phases (0 to 3) implemented, 2026-09-30; Phase 4 (navigation) implemented 2026-10-01. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. What is left lives in `TODO.md`.
+Status: all phases (0 to 3) implemented, 2026-09-30; Phase 4 (navigation) implemented 2026-10-01; Phase 5 (editing handoff, `e`) implemented 2026-10-01; Phase 6 (change markers and jump to change, `C` `{` `}`) implemented 2026-10-01. Spike A passed in a herdr pane (graphics query OK, cell size 10×21 px, image scrolls with text); see `spikes/SPIKE-A.md`. What is planned next is in `TODO.md`; parked ideas and known limitations are in `BACKLOG.md`.
 
 ---
 
@@ -17,7 +17,7 @@ These came out of research and the review questions. Change one by editing this 
 | D3 | **Diagrams are images first, structured text second.** | Text-art renderers were tested on the example-project architecture file: one silently dropped 8 of 17 state transitions, the other produced 152-column spaghetti. Images through the Kitty graphics protocol render correctly. The fallback is an always-correct listing (states and labelled transitions), never tangled box art. |
 | D4 | **`beautiful-mermaid` renders diagrams in-process; C4 is translated to a flowchart first.** | Measured on your file: state diagram source to PNG in ~170 ms, C4 container in ~56 ms, all edges present. The library has no C4 support, but a C4-to-flowchart translation rendered cleaner than official mermaid's own C4 output. |
 | D5 | **Images use Kitty Unicode placeholders.** | Placeholder cells are ordinary text to the viewer, so images scroll with the document and survive partial visibility. Ghostty supports them; herdr passes them through only with its experimental `kitty_graphics = true`, which you will enable. |
-| D6 | **Live reload keeps your reading position; `F` toggles follow mode.** | Default is "stay put, show an updated marker". Follow mode jumps to the end on every change, like `tail -f`. |
+| D6 | **Live reload keeps your reading position; `F` toggles follow mode.** | Default is "stay put, show an updated marker". Follow mode jumps to the end on every change, like `tail -f`. Amended 2026-10-01 (Phase 6): a third behaviour, `C` jump to change, mutually exclusive with `F`; in every mode the changed rows are marked in the left margin until the next change or `Esc`. |
 | D7 | **Code blocks are framed boxes with a language label.** | The one code-block complaint was that blocks don't stand out. |
 | D8 | **MVP first: `scribe FILE.md` that renders every markdown construct correctly.** | Diagrams and live reload follow in their own phases. Everything else lives in `TODO.md`. |
 | D9 | **Markdown parsing via `remark` (mdast) with GFM.** | CommonMark-compliant, well-tested, and a syntax tree is the natural input for a layout engine. Parse of your 79-block architecture file: 20 ms. |
@@ -25,6 +25,7 @@ These came out of research and the review questions. Change one by editing this 
 | D11 | **Code blocks soft-wrap with a `↳` continuation marker by default.** Phase 4 adds an opt-in no-wrap mode (`w`) in which code blocks and tables keep their natural width and scroll sideways. | Review answer, 2026-09-30: acceptable for v1. Amended 2026-10-01: soft-wrap stays the default, horizontal scroll is a toggle. |
 | D12 | **Mermaid fences show highlighted source until Phase 3.** | Review answer: nothing is lost before diagrams land, and the mermaid grammar in shiki already makes the source readable. Lines from these fences carry `kind: 'diagram'` so Phase 3 can find them. |
 | D13 | **Theme uses the terminal's own 16 colours, not glow's 24-bit palette.** | Review answer: the reader should match whatever Ghostty theme is active. shiki's scope matching is kept by giving it a theme of sentinel colours that decode to palette indices (`src/highlight.ts`). A glow-style 24-bit theme is a `TODO.md` item. |
+| D14 | **Quitting is `q` or `Ctrl-C` only; `Esc` never quits.** `Esc` with nothing to dismiss leaves the reader open and shows `press q to quit`. SIGINT and SIGTERM still quit. | Owner's decision, 2026-10-02. `Esc` is the universal "dismiss" key and now does only that, so an extra press never closes the reader by surprise. It also removes the double-`Esc` hazard of a future built-in edit mode (`Esc` `Esc` would have left edit mode and then quit). |
 
 ---
 
@@ -55,7 +56,7 @@ Everything is one process. The only I/O is the file, the terminal, and a render 
 | `cli` | Argument parsing. If stdout is not a TTY, print the rendered document and exit (pipe-friendly, like `glow -p` off). |
 | `document` | Read the file, parse with remark + GFM into mdast. Tolerant of half-written files (an unclosed fence parses as a code block to EOF). |
 | `layout` | Walk mdast, produce `Line[]`. Each line is a styled string plus metadata: source line range, block id, kind. Handles width, wrapping, indentation, nested lists, tables, quotes, framed code. |
-| `style` | Theme: colours and decorations per element. One dark theme to start, modelled on glow's dark style. |
+| `style` | Theme: colours and decorations per element, drawn from the terminal's own 16 colours so it matches any terminal theme (decision D13). |
 | `highlight` | shiki wrapper. Languages loaded lazily; unknown language renders plain. |
 | `term` | Raw mode, alternate screen, synchronised output, key decoding (arrows, vi keys, page keys), resize, capability queries (cell pixel size, Kitty graphics probe). |
 | `viewer` | State: top line, follow flag, last update time. Redraws the visible slice. Status bar. |
@@ -147,27 +148,114 @@ Implemented in `src/diagram/` and `src/term/caps.ts`. Notes from the build:
 - Rendering runs in a worker thread (`src/diagram/worker.ts`); scrolling never stalls. Layout treats a diagram as `pending` (highlighted source shown) until the worker reports, then re-lays out and paints.
 - Images are sized to the diagram's natural width in CSS px, one px per terminal px, capped at the pane width, and rasterised at 2× the cell box for high-density displays. Images no longer referenced by the layout are deleted from the terminal; all are deleted on quit.
 - Confirmed in the real terminal on 2026-10-01: `scribe spikes/visual-check.md` shows the diagrams as images in a herdr pane. Two probe bugs had to be fixed first, both invisible to the simulated terminal of the time: the graphics query carried `q=1` (which suppresses the OK reply), and the probe's timer lost to the highlight pass blocking the event loop. The smoke test's fake terminal now honours quiet flags and has a slow-reply phase.
-- Deviation: a fence that fails to render mid-edit shows the text listing with the error, not its last good image. Keeping the last image would need a block identity that survives edits; recorded in `TODO.md`.
+- Deviation: a fence that fails to render mid-edit shows the text listing with the error, not its last good image. Keeping the last image would need a block identity that survives edits; recorded in `BACKLOG.md`.
 
 ### Phase 4: navigation (medium)
 
 The six navigation items from `TODO.md`. Design decisions and why:
 
-- **Pure pieces in `src/nav/`, wiring in the viewer.** Selection text, search, outline, link hints, row overlays, clipboard and saved positions are functions over `Line[]` with unit tests; `viewer.ts` holds the modes (`normal`, `help`, `search`, `outline`, `hints`) and routes keys and mouse events by mode, so an open prompt never triggers normal keys.
+- **Pure pieces in `src/nav/`, wiring in the viewer.** Selection text, search, search-result numbers, outline, link hints, row overlays, clipboard and saved positions are functions over `Line[]` with unit tests; `viewer.ts` holds the modes (`normal`, `help`, `search`, `outline`, `hints`) and routes keys and mouse events by mode, so an open prompt never triggers normal keys.
 - **The line model carries what navigation needs, instead of re-parsing ANSI.** `Line` gained optional `heading` (level and text taken from mdast, so a heading with a link does not list its URL), `links` (URL and cell range), `code` (the cell range of the code inside a frame, excluding the right padding) and `scrollFrom` (no-wrap only). Link targets ride on `Style.href`, because wrapping and truncation rebuild segments from text and style; `sameStyle` ignores it, so rendering and every snapshot are unchanged.
 - **One cell-accurate helper for all overlays** (`src/style/cells.ts`): a line is parsed into one entry per column (a wide character's second column is a filler), each remembering its active SGR. Restyling a range appends an overlay SGR on top of the existing style; slicing replaces a split wide character with a space. Search highlights, selection, hint labels and horizontal clipping all go through it, applied in document columns before clipping. Image placeholder rows are never touched (an overlay would break the colour that carries the image id).
 - **Selection** uses button-event tracking (`?1002h`, SGR). It is held as document positions (line index, cell column), so it survives scrolling. Dragging onto the top row or the status bar auto-scrolls on a 50 ms timer, because terminals only report motion. On release it is copied through OSC 52 and through `pbcopy` / `wl-copy` / `xclip`, since multiplexers often block OSC 52 (`SCRIBE_CLIPBOARD=osc52` turns the tool off; the smoke test uses that). Inside frames only the code range is copied, and `↳` continuation rows are re-joined, so a selection pastes as code. A plain click clears; double and triple clicks select a word and a line. A re-layout that changes the line count clears the selection, because its line indices would point at other text.
 - **Search** is smart-case substring matching over each line's visible text, in cells. It is recomputed in `relayout()`, so resize, reload, the highlight pass and diagrams arriving all refresh it. Case folding keeps string length so indices still map to cells. Matches do not span soft-wrapped lines (`TODO.md`).
 - **No-wrap is per block.** Code blocks and tables are laid out at natural width (no `truncateSegments`, no stacked table fallback, no frame narrowing), and the viewer clips them between `scrollFrom` (margin plus list or quote prefix, which stay put) and the right margin, where `‹` / `›` show that content continues. Offsets are kept per block, keyed by source line, because each wide block has its own overflow. `h` / `l` act on the topmost wide block on screen; a horizontal wheel acts on the block under the pointer. Wrap mode output is byte-identical to before.
-- **Hints** number distinct URLs on screen (one number per URL), zero-padded to a common length so a number is complete without Enter. `#anchor` links jump to the heading with that GitHub-style slug; relative paths resolve against the document's directory; everything goes to `open` / `xdg-open` as an argument, never through a shell. `f` was freed from its old undocumented page-down alias.
+- **Hints** number distinct URLs on screen (one number per URL), zero-padded to a common length so a number is complete without Enter. `#anchor` links jump to the heading with that GitHub-style slug; relative paths resolve against the document's directory; everything goes to `open` / `xdg-open` as an argument, never through a shell. (Local targets amended 2026-10-02, see "Review fixes": checked on the filesystem, and HTML, SVG and CSV are no longer opened.) `f` was freed from its old undocumented page-down alias.
 - **Positions** go in `$XDG_STATE_HOME/scribe/positions.json`, one entry per absolute path, capped at 500 entries, written atomically (tmp file plus rename) right after the viewer closes and before the slower watcher and worker shutdown. Every error is swallowed. The top of the file is not stored. The read is synchronous and tiny, so the first paint already lands at the restored line.
-- **`Esc`** first clears a selection or search, and quits only when there is neither. This keeps "Esc to get rid of highlights" working without a second key.
+- **`Esc`** first cancels a partly typed search number, then clears a selection or search (and closes the help box, the outline, link hints and the `/` prompt). This keeps "Esc to get rid of highlights" working without a second key. Amended 2026-10-02 (D14): with nothing to dismiss it no longer quits; it shows a transient `press q to quit` instead. `Esc` is the universal "dismiss" key and now does only that, which also removes the double-`Esc` hazard noted for a future built-in edit mode (`TODO.md`, Editing).
+- **Numbered search results** (added 2026-10-01, `src/nav/numbers.ts`). While a search is active every match shows its document-order number in the cells just before it and typing it jumps there. Decisions and why:
+  - Numbers are document order, so they agree with the `N/M` counter and survive scrolling; off-screen matches can be jumped to. Labels are fixed-width (`7`, `07`, `007` by count) and are exactly what is typed: like link hints, a number is complete without Enter or a timeout.
+  - 1,000 or more matches get no numbers and digits jump nowhere (a digit says `use n / N to step`): four-key numbers are slower than `n`, and a screen full of them hides the text. The status appends `2,431 matches, too many to number` (thousands grouped without the locale).
+  - Placement (amended 2026-10-01: the owner's rule is that the matched text stays fully visible). A label ends where its match starts: it takes the cells just left of the match, usually the space before the word; a wider label also covers the tail of the preceding text, and a match at the start of a line's content uses the left margin. It never covers a cell of any match (its own or another) and never overlaps another label. It is skipped (its number stays valid to type) when it cannot be placed under those rules, when it would start left of column 0, or when any of its cells is scrolled out of view in no-wrap mode (a half-shown number reads as a different one); the earlier match in document order wins a conflict, so of two adjacent matches only the first is labelled. The first version drew the label over the match's first cells (`1earch` for `Search`) and skipped matches narrower than the label; that rule is gone, so a one-letter match now has a label.
+  - Style: black on bright magenta, bold; matches are yellow and the current one bright green, so the three never share a hue, and 16-colour backgrounds with black text read on dark and light themes alike.
+  - Layering, bottom to top: match, current match, selection, number. A number inside the selection is drawn inverse, bold and underlined instead of in its colour, so selected text never looks unselected; copying uses the line's text, so the digits are never copied.
+  - Jumping reuses `n`'s reveal: the match becomes current, the view scrolls only if it is off screen (to a third of the way down), and in no-wrap mode its block scrolls sideways.
+  - Digits are read in normal mode only, so the `/` prompt, link hints and the outline are untouched; link-hint mode hides the search numbers. A partial number is cancelled by `Esc` (the search stays) or by any other key, which then acts normally. A re-layout recomputes matches and numbers; a partial number is dropped if the label width changes.
 
-Deliberately left out (in `TODO.md`): matches across soft-wrapped lines, keyboard selection, keeping a selection through a re-layout, no-wrap for diagram listings and prose.
+Deliberately left out (in `BACKLOG.md`): matches across soft-wrapped lines, keyboard selection, keeping a selection through a re-layout, no-wrap for diagram listings and prose.
 
-### After Phase 3
+### Phase 5: editing handoff (small)
 
-Everything else is in `TODO.md`, in rough priority order.
+Added 2026-10-01: step 1 of `TODO.md` "Editing". `e` hands the terminal to the user's editor at the line being read and comes back to the rendered view when it exits. Step 2 (a built-in edit mode) is not built; its open decisions stay in `TODO.md`. Decisions and why:
+
+- **`e`, not `i`.** `i` would promise vim's insert mode inside scribe. `e` matches glow and reads as "edit". It acts in normal mode only: not in the `/` prompt, the outline or link-hint mode, and while a search number is half typed it only cancels the number. `Ctrl-E` does nothing.
+- **Which editor.** `$VISUAL`, then `$EDITOR`, then `vi`. An empty or blank variable counts as unset. The variable may carry arguments (`nvim -u NONE`, `code -w`), so it is run the way git runs editors: `sh -c '<editor> "$@"' sh <args...>`. The shell splits the user's own (trusted) editor string, and the line and file are positional parameters. The file path is never pasted into the shell string, so spaces, quotes and `$` in it are harmless. The path is made absolute, so a file named `-x.md` or `+x.md` is not read as an option.
+- **Arguments** (`editorCommand` in `src/nav/editor.ts`, keyed on the basename of the command word, with `NAME=value` prefixes and quotes skipped):
+
+  | Editor | Arguments |
+  |---|---|
+  | default (vi, vim, nvim, nano, emacs, emacsclient, micro, kak, ...) | `+LINE FILE` |
+  | `code`, `code-insiders`, `codium`, `vscodium`, `cursor` | `--wait --goto FILE:LINE` |
+  | `subl`, `zed` | `--wait FILE:LINE` |
+  | `hx`, `helix` | `FILE:LINE` |
+
+  `--wait` is not added again when the user already passed `-w` or `--wait`. Current helix accepts `+N`, but older releases would open a file literally named `+12`. `FILE:LINE` works in every release, and helix checks first that no file of that literal name exists. Other editors that need another form are a `TODO.md` item (a `LESSEDIT`-style template).
+- **Which line, and how precise.** It is the line of the last mouse press if a row from that source line is still on screen, otherwise the source line at the top of the screen (the first row from the top that has one). Precision follows the line model (`sourceLineAt`):
+  - Inside a code block it is exact. Code rows are counted within the block (a soft-wrap continuation counts as its own line), and fence lines are told apart from an indented block by comparing the block's source span with its number of code lines. The top border maps to the opening fence and the bottom border to the closing one.
+  - Elsewhere it is the first source line of the block. A paragraph, list item, table or heading row records its block's range, not which source line each wrapped row came from, so a click in the third row of a long paragraph opens at the paragraph's first line.
+  - Mermaid fences use their block's first line, because image rows and listings have no line-for-line mapping.
+
+  This compares well with the alternatives. `less` `v` passes the line in the middle of the screen, as a line of the file it is paging. glow's `e` estimates the line from the scroll percentage, which drifts wherever rendered and source lengths differ (code, tables, diagrams). scribe knows the source line of every row.
+- **Suspending is a full hand-over.**
+  - **Entering the editor:**
+    - First, synchronously on the key, a `suspended` flag is set, so any keys after `e` in the same input chunk are dropped.
+    - It waits for the capability probe to finish (up to 600 ms), so probe replies are not typed into the editor.
+    - Then it deletes the images, leaves the alternate screen, turns mouse reporting off, shows the cursor and turns raw mode off.
+    - It removes the stdin listener and pauses stdin. Node stops reading one tick later, so the editor starts after a `setImmediate` and gets every keystroke.
+    - The editor runs in scribe's own process group, never detached, so it is in the terminal's foreground group.
+  - **While it runs, nothing writes to the terminal.** `paint()`, `relayout()` and `update()` return early while suspended. That covers the message timer, the resize handler, the file watcher (its saves are picked up on return), the highlight pass, diagram `onReady` and late probe replies (`onLateCaps` → `setDiagrams`). The check in `paint()` comes before `pendingSequences()`, which marks images as sent.
+  - **Ctrl-C** typed in the editor is delivered to the whole foreground group. The SIGINT handler stays installed (removing it would restore the default, which kills node) and ignores the signal while suspended. SIGTERM still quits; scribe then does not re-enter when the editor exits.
+- **Coming back.**
+  - **Terminal first.** It re-enters the alternate screen, turns raw mode and stdin back on, and turns the mouse back on unless `--no-mouse` was given.
+  - **Content.**
+    - It re-reads the file. If its bytes differ from what was read just before the hand-off, it says `edited`, otherwise `no changes`.
+    - The `edited` callback in `cli.ts` re-parses, re-primes the watcher (so the same change is not reported again as `updated`) and runs the highlight pass for any new fence languages.
+    - The viewer lays out for the current terminal size, which may have changed meanwhile, and puts the top back at the same source line (`indexForLine`). (Superseded 2026-10-02, see "Review fixes": the same reading anchor as every re-layout.)
+    - Every diagram image is marked for re-transmission (`DiagramService.forgetTransmissions`), because they were deleted on the way out and some editors clear them too.
+  - **Failures.**
+    - The terminal is restored in a `finally` block, so a missing editor, a crashing editor or a failed read never leaves the terminal in cooked mode or outside the alternate screen.
+    - When `sh` cannot find the command it exits 127, which gives `editor not found: "<cmd>" (set $VISUAL or $EDITOR)`.
+    - Other failures give `editor "<name>" exited with status N; edited|no changes`, `... was killed (SIG...)` or `could not start editor`. These name the command's basename so the status fits; "not found" quotes the whole editor string, since the string itself is what is wrong.
+    - A file deleted by the editor keeps the last render.
+- **Not done.** The position is not moved to the line the editor was left at, because editors do not report it. A dirty-buffer and conflict story belongs to step 2.
+
+### Review fixes (2026-10-02)
+
+Ten findings from a code review, each with a regression test (unit tests in `test/`, viewer behaviour in `test/tui-smoke.py`). The design choices:
+
+- **Link targets are checked on the filesystem** (`resolveTarget` in `src/nav/links.ts`). macOS `open` follows symlinks and opens directories and app bundles whatever their name, so an allowed extension on the link's name proves nothing. A local target must pass four checks: its name has an allowed extension; `realpath` resolves it (else `target does not exist`); the real path is a regular file (else `not a regular file`, which covers directories and `.app` bundles); and the real path also has an allowed extension (else `symlink to a file type that is not opened`). The real path is what gets opened. The filesystem calls are injectable, and the tests use real temp files and symlinks. HTML, SVG and CSV left the allow-list: from `file://` the first two run the author's JavaScript, and CSV opens in a spreadsheet where cells can be formulas. Each is refused with its own reason.
+- **Terminal replies are never keys** (`src/term/input.ts`, `src/term/caps.ts`). The key decoder itself parses complete APC, OSC, DCS, PM and SOS strings (ended by BEL or ESC `\`) and CSI sequences that name no key, and returns them as `reply` items. The viewer hands those to the probe and never types them, whether they arrive whole or split at any byte, before or after the probe's timeout. The probe keeps no buffer of its own, so a key pressed during the probe goes straight to the decoder.
+  - Held input is bounded, measured from the first byte of the held sequence. A buffer that is exactly a lone ESC becomes Escape after 50 ms. Anything else (a partial CSI or mouse report, an unfinished string) is held up to 500 ms and then dropped whole, never typed.
+  - When either timer fires, the decision waits one `setImmediate`, so input queued while the event loop was blocked is read first.
+  - Known limits (`BACKLOG.md`): ESC `]`, `_`, `P`, `^`, `X` are also Alt-keys, so keys typed within 500 ms after one of them are dropped with it. A reply split right after its first ESC, with the halves more than 50 ms apart, cannot be told from a real Escape.
+- **Re-layout keeps the same content at the top** (`src/nav/anchor.ts`). The anchor is the exact source line of the first sourced row at or below the top (same rules as the editor hand-off's `sourceLineAt`, computed for all rows in one pass), plus the row offset within its group: the rows of one code line (soft-wrap continuations), or the rows of any other block. On restore, an unchanged group height keeps the offset exactly. A changed height (a resize re-wraps a paragraph or restacks a table) scales the offset proportionally and clamps it to the new height. Proportional was chosen over clamped because it keeps the reader near the same text in a paragraph that grew or shrank. Blank rows between the top and that row are kept too.
+  - The remembered position stores the same anchor (`line`, plus `row` and `rows` when inside a block). Old entries with only `line` still load. Only the very top is forgotten, so a position deep in a paragraph on line 1 is kept.
+  - Follow mode pins to the end inside `relayout()`, after the anchor and before search matches and link hints are recomputed. It therefore holds after every re-layout: file change, diagram ready, highlight pass, resize, `r`, `w`, return from the editor. The editor hand-off now uses the same anchor instead of its own `indexForLine` step.
+- **Overlays follow the view.** Link hints remember the view they were numbered for (top row, layout generation, wrap and sideways offsets). Before every frame and before a typed number is resolved they are renumbered for what is on screen, or hint mode closes when no link is left. The outline keeps the selected heading by text and level across a re-layout, not by index. Any mode other than normal ends a mouse drag (auto-scroll stopped, selection cleared, nothing copied), and a release is always processed.
+- **Quitting early saves.** Every await in `cli.ts` before the viewer's `done` races it. A quit during startup goes straight to the position save and `--timing`, and no watcher or diagram worker is started after quit.
+- **Arguments** are parsed in `src/args.ts`, which returns a result instead of exiting. `--width` must be a positive integer, `--` ends the options, and a second file is an error, each with exit status 2.
+
+### Phase 6: jump to change (small)
+
+Added 2026-10-01, from `TODO.md` "Live reload". Every content change marks the rows it touched in the left margin; a third reload behaviour, `C`, scrolls to the change; `{` / `}` step between changes. Decisions and why:
+
+- **What changed: a real line diff, pure, in `src/nav/diff.ts`.** Lines are split as the parser sees them (CR LF and lone CR are newlines, a final newline ends the last line, so `'a\n'` vs `'a'` is no change), interned to integers, trimmed of their common prefix and suffix, and the middle goes through Myers' O(ND) algorithm. It yields the shortest edit script, so an edit at line 10 and one at line 900 are two hunks. Measured on 10,000 lines with 26 scattered edits, a deletion and an insertion: about 1 ms (median of 11 runs; `test/changes.test.ts` asserts under 50 ms). Myers costs grow with the number of differences, so it runs under a work budget (4 million steps, edit distance at most 1,500, trace memory about D² integers); past it the trimmed middle becomes one hunk. A 10,000-line file with every other line changed falls back in about 8 ms. Chosen over patience or histogram diff because it is exact, short, needs no dependency, and the prefix and suffix trim already handles the common case (one region edited) in linear time.
+- **Hunks carry both sides.** `{oldStart, oldCount, newStart, newCount}`; a pure deletion has `newCount = 0` and `newStart` at the new line just after the gap (one past the end for a deletion at the end of the file). The old side is needed for the reading anchor: until now the anchor's source line was looked up unchanged in the new file, so an insertion above the screen shifted the view by that many lines (only appends at the end were ever tested). `relayout()` now takes an optional line mapping (`mapOldLine`: shift by the hunks above; a line inside a hunk goes to the hunk's new start), used only by content changes (`update`, `r`, return from `e`). Resize, `w`, the highlight pass and diagrams arriving keep their plain anchor.
+- **Which rows: `changeMarks` in `src/nav/changes.ts`.** Precision follows the line model, as for `e` and the anchor. A code row (fence borders included) is matched by its exact source line (`exactLines`), so only the changed code line and its `↳` rows are marked. Every other row (paragraph, list item, table, heading, quote, front matter, HTML, footnote, mermaid image rows or listing) is matched by its block's whole range, so any change marks the block. A pure deletion marks the row just below the gap with a different glyph; a deletion inside a multi-line paragraph marks the paragraph as changed (it is); a deletion at the end of the file marks the last row with a third glyph. A change that renders nothing (blank lines, a link definition) is shown like a deletion at the row below it, so `}` always has somewhere to go. Rows are found by binary search over rows sorted by source start, so many hunks stay cheap.
+- **Markers are kept in source lines** (`Viewer.changes`) and mapped onto rows inside `relayout()`, after the anchor and the follow pin. They therefore stay on the right rows through resize, `w`, the highlight pass and diagrams arriving. They persist until the next content change replaces them or `Esc` clears them. The first load shows none.
+- **Glyphs and colours.** Column 0, the first cell of the 2-cell margin, which the layout always leaves blank, so no text is covered. A green `▎` (left quarter block) for added or modified rows, so a marked paragraph shows a continuous bar. A red `▔` (upper eighth block) on the row just below lines that were deleted, and a red `▁` on the last row when the end of the file was deleted: the shape says on which side of the row the lines were. Normal green and red, not the bright ones, because bright green has poor contrast on light backgrounds. Block elements are drawn by the terminal itself in Ghostty, so they are crisp. On image placeholder rows the marker replaces the plain margin space in front of the image, and the placeholder cells are untouched.
+- **Margin conflict: a search number wins.** A two-digit search label for a match at the start of a line takes columns 0 and 1 and is drawn after the marker, covering it. A one-digit label sits in column 1 and both show. The number is what the reader is typing right now, and a half-hidden number reads as a different one (Phase 4's rule). The marker comes back when the search is cleared. Link hints start at a link (column 2 or later) and the no-wrap `‹` mark is in column 1, so neither conflicts. The marker is written after the selection overlay, so it keeps its colour inside a selection, and copying uses the line text, so it is never copied.
+- **Three reload behaviours, mutually exclusive.** Stay put (default), follow the end (`F`, `FOLLOW`), jump to change (`C`, `JUMP`). Turning one on turns the other off, and the status names both (`follow on, jump to change off`). A paused follow mode also counts as on for this. In jump mode a change scrolls to the first changed place, a third of the way down as a search jump does, unless part of it is already on screen. The jump is skipped while a prompt, the help or outline, link-hint mode, a partly typed number or a mouse drag is active. This is checked before the new content is applied, because applying it ends a drag. The markers still update, and `}` gets there afterwards. Returning from the editor never jumps but does mark: the reader asked to go back to where they were. Markers appear in every mode, including stay-put and follow.
+- **`{` / `}`** go to the previous / next changed place, with wrap-around, in any mode, as `n` / `N` do for search. Two hunks in one block are one place. With a current change on screen they step from it; otherwise from the screen: `}` takes the first change on screen or below, `{` the last on screen or above. The status says `change 2/5`, plus `wrapped to the top` / `bottom`. Without markers it says why, from the state: `no changes since the file was opened`, `change marks cleared; the next change marks again`, or `the last change left nothing on screen to mark` (for example the file was emptied).
+- **`Esc`** gains one step. The order is: cancel a partly typed number, then clear the selection or search, then clear the change markers, then `press q to quit`.
+- **Status wording** (`changeStatus`). `updated 12:03:07, 3 lines changed below`, `1 line changed`, `2 lines removed`, `1 line changed, 2 removed above`. "Changed" counts new lines added or modified (blank lines included, as in a diff); "removed" counts old lines deleted without a replacement. Where (`above`, `below`, `above and below`) is added only while none of the changes is on screen. It is worked out at every frame, so it disappears once you scroll to the change. The message is fitted to the cells the status bar has left after the file name, badges, search counter and position. It drops, first to last: the time (`updated, 3 lines changed below`), the word "lines" (`updated, 3 changed, 2 removed below`), the counts (`updated, changes below`), and where (`updated`). The lead is cut only as a last resort. `r` says `reloaded, ...`, and the editor return keeps its own outcome as the lead (`edited, 1 line changed`, never "updated"). Identical content (a save without changes, `r` on an unchanged file, an editor that changed nothing) says `no changes` and leaves the existing markers alone.
+- **Successive writes.** Each content change is diffed against the content last rendered (`Viewer.source`), and its markers replace the previous ones. So after several quick writes (each one past the watcher's 50 ms debounce), the markers show only the last write's difference, not everything since you last looked. That is deliberate: it is what "what just changed" means on screen, and it needs no notion of "seen". Accumulating markers until dismissed is a `TODO.md` item. Saves made while the editor runs are not shown (Phase 5), so the return from `e` is diffed against what was on screen before the hand-off and covers them too.
+- **`r` now behaves like a watcher update.** It also re-primes the watcher (so the same content is not reported again as `updated`) and runs the highlight pass for new fence languages. That closes the matching review TODO item.
+- **Unchanged:** piped output (the layout is untouched, markers live only in the viewer), snapshots, follow mode apart from the exclusion, and nothing paints while suspended or after quit (`update()` returns early in both cases, as before).
+
+### After Phase 6
+
+What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.
 
 ---
 
@@ -179,6 +267,7 @@ scribe/
   tsconfig.json
   src/
     cli.ts
+    args.ts               # argument parsing (returns a result; unit tested)
     document.ts
     layout/
       index.ts            # mdast → Line[]
@@ -194,7 +283,7 @@ scribe/
       caps.ts             # cell size, graphics probe
     viewer.ts
     watch.ts
-    nav/                  # Phase 4: select, search, outline, links, row, clipboard, state
+    nav/                  # Phase 4: select, search, numbers, outline, links, row, clipboard, state; Phase 5: editor; review fixes: anchor; Phase 6: diff, changes
     style/cells.ts        # cell-accurate restyle / slice of rendered ANSI lines
     diagram/
       detect.ts
@@ -209,7 +298,8 @@ scribe/
     invariants.test.ts
     snapshots.test.ts
   PLAN.md
-  TODO.md
+  TODO.md                 # what is planned next
+  BACKLOG.md              # parked ideas and known limitations
 ```
 
 Dependencies (all measured in the spikes): `unified`, `remark-parse`, `remark-gfm`, `remark-frontmatter`, `shiki`, `beautiful-mermaid`, `@resvg/resvg-js`, `chokidar`, `string-width`. Dev: `typescript`, `vitest`, `tsx`.
@@ -226,7 +316,10 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | `d` `u` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
-| `F` | toggle follow mode (Phase 2) |
+| `F` | toggle follow mode (Phase 2); turns `C` off |
+| `C` | toggle jump-to-change mode (Phase 6); turns `F` off |
+| `{` `}` | previous / next changed place (Phase 6) |
+| `e` | edit in `$VISUAL` / `$EDITOR` at the line being read (Phase 5) |
 | `r` | force reload |
 | `?` | help overlay |
 | `/` `n` `N` | search, next / previous match (Phase 4) |
@@ -234,10 +327,10 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | `f` | link hints (Phase 4; `f` is no longer a page-down alias) |
 | `w` `h` `l` `←` `→` | no-wrap mode, sideways scroll (Phase 4) |
 | mouse drag | select and copy (Phase 4) |
-| `Esc` | clear selection or search, else quit |
+| `Esc` | cancel a number, clear selection or search, then clear change markers (Phase 6), close a prompt or box; never quits (with nothing to dismiss: `press q to quit`; decided 2026-10-02, D14) |
 | `q` `Ctrl-C` | quit |
 
-Diagram zoom keys are reserved in `TODO.md`.
+Diagram zoom keys are reserved in `BACKLOG.md`.
 
 ---
 
@@ -270,7 +363,7 @@ If a target cannot be met in TypeScript after the obvious fixes (lazy highlighti
 | Risk | Mitigation |
 |---|---|
 | herdr does not pass placeholder images through, or drops them on pane switch | Spike A first. Fallback listing is built regardless. Bare Ghostty always works. |
-| `beautiful-mermaid` layout quality on other diagrams is worse than on the two tested | Fallback listing per diagram; `TODO.md` carries an "accurate mode" via mermaid-cli and Chrome for people who want official layouts. |
+| `beautiful-mermaid` layout quality on other diagrams is worse than on the two tested | Fallback listing per diagram; `BACKLOG.md` carries an "accurate mode" via mermaid-cli and Chrome for people who want official layouts. |
 | C4 constructs beyond those in your file (`Deployment_Node`, `Rel_U/D/L/R`, `UpdateElementStyle`) | Translator ignores what it does not know and reports it in the fallback listing rather than failing. |
 | Terminal quirks: cell-size query unanswered, mouse mode leaking after crash | Timeouts on all queries; exit handler always restores the terminal; `--no-mouse` and `--no-images` flags. |
 | Startup creeps past budget as features land | Spike B numbers are the baseline; a test asserts first-paint time on the fixture. |

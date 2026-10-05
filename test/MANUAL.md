@@ -14,7 +14,8 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] `?` shows the help box; any key closes it.
 - [ ] `r` shows "reloaded" in the status bar and picks up edits made to the file.
 - [ ] Resize the window: the document re-wraps and the same source line stays at the top.
-- [ ] `q`, `Esc` (with nothing selected and no search) and `Ctrl-C` all quit and restore the terminal (cursor visible, no mouse escape codes leaking, previous screen contents back).
+- [ ] `q` and `Ctrl-C` quit and restore the terminal (cursor visible, no mouse escape codes leaking, previous screen contents back).
+- [ ] `Esc` with nothing selected, no search and no box or prompt open does not quit: the status bar shows `press q to quit` for a moment and the viewer keeps scrolling; `q` then quits.
 - [ ] Highlighted code blocks appear a moment after the first paint; the scroll position does not jump.
 
 ## Mouse selection
@@ -37,6 +38,19 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] A query with no matches says `no matches for "query"`.
 - [ ] Resize the window or edit the file: the highlights and counts follow the new layout.
 
+## Numbered search results
+
+- [ ] After a search every match shows its number in the cells just before it (searching `Search` shows `1Search`, never `1earch`), black on bright magenta, distinct from the yellow matches and the green current match, readable in both a dark and a light Ghostty theme.
+- [ ] The width follows the count: up to 9 matches `1`-`9`, up to 99 `01`-`99`, up to 999 `001`-`999`; the number of a match is the same as its position in the `/query N/M` counter and does not change while scrolling.
+- [ ] Type a number: it jumps as soon as the last digit is typed (no Enter), including to a match off screen; the counter shows that match; in no-wrap mode a match far to the right scrolls its block sideways into view.
+- [ ] After the first digit of a two- or three-digit number the status shows `go to match 4_`; `Esc` cancels only the number (highlights stay), a second `Esc` clears the search.
+- [ ] A number past the last match says `no match 23, there are 17`.
+- [ ] A one-letter match gets a number too. A match whose number has no room (a match at the very start of a line with three-digit numbers, the second of two adjacent matches such as `aa` in `aaaa`, or in no-wrap mode a number scrolled out of view) shows no number but can still be jumped to.
+- [ ] Select text across a numbered match with the mouse: the number cells stay inverse with the rest of the selection (bold, underlined), and the copied text has the original letters, not the digits.
+- [ ] Search for a single common letter in a long file (the CommonMark spec): with 1,000 or more matches no numbers are drawn and the status says `N matches, too many to number` with the real count; `n` / `N` still step.
+- [ ] Digits do nothing without a search, inside the `/` prompt (they are typed into the query), in link-hint mode (`f`) and in the outline.
+- [ ] Resize the window or edit the file so the count drops below 10: the numbers lose their leading zero.
+
 ## Outline and headings
 
 - [ ] `o` lists all headings indented by level with the current section selected; `j`/`k` move, Enter jumps, `Esc` or `o` closes.
@@ -58,10 +72,28 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] An in-page link (`#heading`) jumps to the heading instead.
 - [ ] More than nine links on screen: two-digit labels, opened without Enter.
 - [ ] `Esc` cancels; no links on screen says `no links on screen`.
+- [ ] Local links are checked before anything is opened (make these in a temp dir next to a test file, never point them at anything you mind launching): a link to a missing file says `not opened (target does not exist)`; to a directory named `dir.md`, or a symlink `notes.md -> /System/Applications/Calculator.app`, `not opened (not a regular file)`; a symlink `run.txt -> x.command`, `not opened (symlink to a file type that is not opened)`. Calculator, Finder or Terminal never open.
+- [ ] Links to `.html`, `.svg` and `.csv` files are refused with a reason (scripts, formulas); `.md`, `.pdf` and `.png` files open.
+- [ ] Press `F` at the end of a file whose last screen has links, `f`, then let the file grow (append from another shell): the hint numbers either follow what is on screen or hint mode closes; a number never opens a link that is not visible.
+
+## Editing hand-off (`e`)
+
+- [ ] With `EDITOR=vim` (and again with `nvim`, `nano`, `hx`, `code -w` if installed): scroll into a long fenced code block so a middle code line is at the top, press `e`. The editor opens on exactly that code line. Quit without saving: back in scribe at the same place, status `no changes`.
+- [ ] Click a paragraph line, press `e`: the editor opens at that paragraph's first source line. Scroll the clicked line off screen, press `e`: it opens at the top line instead.
+- [ ] Add a line and save: back in scribe the new text is rendered, status `edited` (not `updated HH:MM:SS` as well), the top line is the same source line as before.
+- [ ] In the editor every keystroke goes to the editor (none lost to scribe). `Ctrl-C` in the editor does not quit scribe. While the editor is open, nothing from scribe flashes over it: no status message, no redraw on resize or when diagrams finish rendering.
+- [ ] Resize the terminal while in the editor: on return the layout fits the new size.
+- [ ] With diagrams shown as images (Ghostty, and herdr with `kitty_graphics = true`): after returning from the editor every diagram on screen is drawn again, none missing or garbled.
+- [ ] Add a fenced block in a new language (`rust`, say) in the editor: on return it gets highlighted shortly after.
+- [ ] `EDITOR=nosuchcmd scribe file.md`, press `e`: back at once with `editor not found: "nosuchcmd"`, the viewer scrolls and quits normally, and the shell is fine after quitting (echo on, cursor visible, no mouse junk).
+- [ ] `--no-mouse`: after returning from the editor the terminal's own mouse selection still works (no mouse reporting turned on).
+- [ ] `e` does nothing in the `/` prompt (it is typed), in the outline, in link-hint mode; with a half-typed search number it only cancels the number.
 
 ## Remembered position
 
 - [ ] Scroll, quit, reopen the same file: it opens at the same place with a `where you left off` message.
+- [ ] Scroll so that a line in the middle of a long code block is at the top (say line 83 of the block): resize the window, press `w` twice, and save the file from an editor; that same code line stays at the top each time. Quit and reopen: the same code line is at the top. Inside a long wrapped paragraph the top stays on the same row (scaled when a resize re-wraps it).
+- [ ] Press `q` within half a second of starting (before the terminal has answered the capability probe): the position is still saved, and `--timing` still prints its timings.
 - [ ] `--no-restore` opens at the top and does not overwrite the saved position.
 - [ ] Make `~/.local/state/scribe` unwritable: scribe still opens and quits normally.
 
@@ -72,6 +104,24 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] `F` shows `FOLLOW`, jumps to the end, and each later change stays at the end; `k` shows `follow paused`; `F` again resumes.
 - [ ] Delete the file while viewing: "file missing" message, last render stays; recreate it: it reloads.
 - [ ] `--no-watch` ignores edits until `r`.
+
+## Change markers and jump to change (`C`, `{` `}`)
+
+- [ ] Open a long file and, from another pane, change one line in the middle (`sed -i '' '40s/$/ EDITED/' FILE` on macOS, `sed -i` on Linux): the view does not move and the status says `updated HH:MM:SS, 1 line changed below`. Scroll there: that paragraph has a green `▎` in the first column, nothing covers its text.
+- [ ] The marker colours read well on a dark and on a light terminal theme (green `▎`, red `▔` / `▁`).
+- [ ] Delete a line inside a code block: the code line just below the gap gets a red `▔`; delete the last lines of the file: the last row gets a red `▁`.
+- [ ] Change a line inside a code block: only that code line (and its `↳` rows) is marked. Change one word of a wrapped paragraph, a table cell, a list item, a quote, the front matter: the whole block is marked.
+- [ ] Change a mermaid fence with images on: the image rows get the marker in column 0 and the image itself is intact.
+- [ ] Edit above the screen: the text at the top stays where it was, and the status says `above`.
+- [ ] Press `C`: the status bar shows `JUMP`. Edit something far below: the view scrolls so the change sits a third of the way down. Edit a line that is already on screen: the view does not move.
+- [ ] With `JUMP` on, open the help (`?`) or the outline (`o`), or start typing a search number, then edit the file: the view stays put; after closing, `}` goes to the change.
+- [ ] `F` turns `JUMP` off (status `follow on, jump to change off`); `C` turns `FOLLOW` off.
+- [ ] Make two separate edits: `}` and `{` step between them (`change 1/2`, `change 2/2`) and wrap around with a note.
+- [ ] `Esc` with markers shown clears them (no quit, no `press q to quit`); `}` then says the marks were cleared. A partly typed number and a search are cleared before the markers.
+- [ ] Resize the window and press `w`: the markers stay on the changed rows.
+- [ ] `e`, change a line in the editor, quit: back at the same place, the change is marked, no jump even with `JUMP` on.
+- [ ] Search for a word at the start of a marked paragraph with 10 or more matches: the two-digit number takes the margin and covers the marker; clearing the search shows the marker again.
+- [ ] Save the same content again (`:w` in vim without changes): no new `updated` message, markers unchanged. `r` on unchanged content says `reloaded, no changes` and keeps the markers.
 
 ## Diagrams
 

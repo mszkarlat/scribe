@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -11,9 +11,23 @@ import { copiedMessage, selectionText, wordAt } from '../src/nav/select.js';
 import { findMatches, firstFrom, isCaseSensitive, matchStatus } from '../src/nav/search.js';
 import { currentHeading, headingCount, headings, nextHeading, prevHeading, slug } from '../src/nav/outline.js';
 import { assignHints, hintPrompt, resolveTarget } from '../src/nav/links.js';
-import { loadPosition, savePosition, stateDir } from '../src/nav/state.js';
+import { loadPosition, loadSavedPosition, savePosition, stateDir } from '../src/nav/state.js';
 import { renderRow, rowOverflow } from '../src/nav/row.js';
 import { clipboardTool, osc52 } from '../src/nav/clipboard.js';
+import { feedDigit, groupThousands, labelWidth, matchLabel, missingMessage, numberingStatus, placeLabels, typingPrompt } from '../src/nav/numbers.js';
+
+// Real files and symlinks for resolveTarget (it checks what a link really points at).
+const linkDir = mkdtempSync(join(tmpdir(), 'scribe-links-'));
+const real = realpathSync(linkDir);
+const doc = join(linkDir, 'x.md');
+mkdirSync(join(linkDir, 'docs')); mkdirSync(join(linkDir, 'img')); mkdirSync(join(linkDir, 'dir.md'));
+mkdirSync(join(linkDir, 'Thing.app', 'Contents'), { recursive: true });
+for (const f of ['x.md', 'docs/y.md', 'img/a b.PNG', 'bad%zz.md', 'run.command', 'tools.app', 'LICENSE', 'page.html', 'page.htm', 'pic.svg', 'data.csv']) writeFileSync(join(linkDir, f), '');
+symlinkSync(join(linkDir, 'Thing.app'), join(linkDir, 'notes.md'));
+symlinkSync(join(linkDir, 'run.command'), join(linkDir, 'run.txt'));
+symlinkSync(join(linkDir, 'docs', 'y.md'), join(linkDir, 'alias.md'));
+symlinkSync(join(linkDir, 'nowhere.md'), join(linkDir, 'dangling.md'));
+afterAll(() => rmSync(linkDir, { recursive: true, force: true }));
 
 const lay = (md: string, width = 40, wrap = true): Line[] => layout(parseMarkdown(md), { width, color: true, wrap });
 const plain = (s: string) => stripAnsi(s);
@@ -182,16 +196,34 @@ describe('link ranges and hints', () => {
     expect(resolveTarget('#third-section', '/d/x.md')).toEqual({ kind: 'anchor', id: 'third-section' });
     expect(resolveTarget('https://a.b/c', '/d/x.md')).toEqual({ kind: 'open', target: 'https://a.b/c' });
     expect(resolveTarget('mailto:a@b.c', '/d/x.md')).toEqual({ kind: 'open', target: 'mailto:a@b.c' });
-    expect(resolveTarget('docs/y.md#s', '/d/x.md')).toEqual({ kind: 'open', target: '/d/docs/y.md' });
+    expect(resolveTarget('docs/y.md#s', doc)).toEqual({ kind: 'open', target: join(real, 'docs', 'y.md') });
     // A document from anywhere must not launch apps or scripts with one keystroke.
     expect(resolveTarget('file:///Applications/Calculator.app', '/d/x.md').kind).toBe('refused');
     expect(resolveTarget('x-apple.systempreferences:foo', '/d/x.md').kind).toBe('refused');
-    expect(resolveTarget('./run.command', '/d/x.md')).toMatchObject({ kind: 'refused', target: '/d/run.command' });
-    expect(resolveTarget('tools/thing.app', '/d/x.md').kind).toBe('refused');
-    expect(resolveTarget('LICENSE', '/d/x.md').kind).toBe('refused');
-    expect(resolveTarget('img/a%20b.PNG', '/d/x.md')).toEqual({ kind: 'open', target: '/d/img/a b.PNG' });
-    expect(resolveTarget('bad%zz.md', '/d/x.md')).toEqual({ kind: 'open', target: '/d/bad%zz.md' }); // malformed escape: no throw
+    expect(resolveTarget('./run.command', doc)).toMatchObject({ kind: 'refused', target: join(linkDir, 'run.command') });
+    expect(resolveTarget('tools/thing.app', doc).kind).toBe('refused');
+    expect(resolveTarget('LICENSE', doc).kind).toBe('refused');
+    expect(resolveTarget('img/a%20b.PNG', doc)).toEqual({ kind: 'open', target: join(real, 'img', 'a b.PNG') });
+    expect(resolveTarget('bad%zz.md', doc)).toEqual({ kind: 'open', target: join(real, 'bad%zz.md') }); // malformed escape: no throw
     expect(resolveTarget('#bad%zz', '/d/x.md')).toEqual({ kind: 'anchor', id: 'bad%zz' });
+  });
+  // Review fix (2026-10-02): the allow-list is applied to what the link really points at.
+  it('refuses symlinks to apps and scripts, directories, bundles and missing files', () => {
+    expect(resolveTarget('notes.md', doc)).toMatchObject({ kind: 'refused', reason: 'not a regular file' }); // -> an .app bundle
+    expect(resolveTarget('run.txt', doc)).toMatchObject({ kind: 'refused', reason: 'symlink to a file type that is not opened' });
+    expect(resolveTarget('dir.md', doc)).toMatchObject({ kind: 'refused', reason: 'not a regular file' });
+    expect(resolveTarget('Thing.app', doc)).toMatchObject({ kind: 'refused' });
+    expect(resolveTarget('missing.md', doc)).toMatchObject({ kind: 'refused', reason: 'target does not exist' });
+    expect(resolveTarget('dangling.md', doc)).toMatchObject({ kind: 'refused', reason: 'target does not exist' });
+    // A symlink to an allowed file opens the real file.
+    expect(resolveTarget('alias.md', doc)).toEqual({ kind: 'open', target: join(real, 'docs', 'y.md') });
+  });
+  it('does not open web pages, SVG or spreadsheets (they run scripts or formulas)', () => {
+    for (const f of ['page.html', 'page.htm', 'pic.svg', 'data.csv']) {
+      const t = resolveTarget(f, doc);
+      expect(t.kind, f).toBe('refused');
+      if (t.kind === 'refused') expect(t.reason, f).toMatch(/scripts|spreadsheet/);
+    }
   });
 });
 
@@ -267,6 +299,20 @@ describe('remembered positions', () => {
     expect(stateDir({ XDG_STATE_HOME: '/s' })).toBe('/s/scribe');
     expect(stateDir({})).toMatch(/\.local\/state\/scribe$/);
   });
+  // Review fix (2026-10-02): a state file whose `files` is not a plain object is replaced.
+  it('replaces a state file whose files entry is an array', () => {
+    writeFileSync(join(dir, 'positions.json'), '{"version":1,"files":[]}');
+    expect(loadPosition('a.md', dir)).toBeNull();
+    savePosition('a.md', 12, dir);
+    expect(loadPosition('a.md', dir)).toBe(12);
+    expect(Array.isArray(JSON.parse(readFileSync(join(dir, 'positions.json'), 'utf8')).files)).toBe(false);
+  });
+  it('keeps the row inside a block, and reads old line-only entries', () => {
+    savePosition('p.md', { line: 1, row: 4, rows: 9 }, dir);    // deep in a paragraph on line 1: kept
+    expect(loadSavedPosition('p.md', dir)).toEqual({ line: 1, row: 4, rows: 9 });
+    savePosition('q.md', 30, dir);
+    expect(loadSavedPosition('q.md', dir)).toEqual({ line: 30, row: 0, rows: 1 });
+  });
 });
 
 describe('clipboard', () => {
@@ -279,5 +325,143 @@ describe('clipboard', () => {
     expect(clipboardTool({ DISPLAY: ':0' }, 'linux')).toEqual(['xclip', ['-selection', 'clipboard']]);
     expect(clipboardTool({}, 'linux')).toBeNull();
     expect(clipboardTool({ SCRIBE_CLIPBOARD: 'osc52' }, 'darwin')).toBeNull();
+  });
+});
+
+describe('numbered search results', () => {
+  it('sizes labels by the match count: 1, 2 or 3 digits, none for 0 or 1,000+', () => {
+    const cases: [number, number][] = [[0, 0], [1, 1], [9, 1], [10, 2], [99, 2], [100, 3], [999, 3], [1000, 0], [2431, 0]];
+    for (const [count, w] of cases) expect(labelWidth(count), `count ${count}`).toBe(w);
+    expect(matchLabel(0, 1)).toBe('1');
+    expect(matchLabel(8, 9)).toBe('9');
+    expect(matchLabel(0, 10)).toBe('01');
+    expect(matchLabel(98, 99)).toBe('99');
+    expect(matchLabel(6, 100)).toBe('007');
+    expect(matchLabel(998, 999)).toBe('999');
+    expect(placeLabels([{ index: 0, start: 0, end: 5 }], 0)).toEqual([]);
+    expect(placeLabels([{ index: 0, start: 0, end: 5 }], 1000)).toEqual([]);
+  });
+  it('words the status for too many, a missing number and a partial number', () => {
+    expect(numberingStatus(999)).toBe('');
+    expect(numberingStatus(1000)).toBe('1,000 matches, too many to number');
+    expect(numberingStatus(2431)).toBe('2,431 matches, too many to number');
+    expect(groupThousands(1234567)).toBe('1,234,567');
+    expect(missingMessage('23', 17)).toBe('no match 23, there are 17');
+    expect(missingMessage('7', 1)).toBe('no match 7, there is only 1');
+    expect(typingPrompt('4', 60)).toBe('go to match 4_  Esc cancels the number');
+  });
+  it('jumps when the last digit of the width is typed, and rejects out-of-range numbers', () => {
+    expect(feedDigit('', '3', 7)).toEqual({ kind: 'jump', index: 2 });
+    expect(feedDigit('', '1', 1)).toEqual({ kind: 'jump', index: 0 });
+    expect(feedDigit('', '0', 7)).toEqual({ kind: 'missing', typed: '0' });
+    expect(feedDigit('', '8', 7)).toEqual({ kind: 'missing', typed: '8' });
+    expect(feedDigit('', '0', 17)).toEqual({ kind: 'pending', typed: '0' });
+    expect(feedDigit('0', '7', 17)).toEqual({ kind: 'jump', index: 6 });
+    expect(feedDigit('2', '3', 17)).toEqual({ kind: 'missing', typed: '23' });
+    expect(feedDigit('0', '0', 17)).toEqual({ kind: 'missing', typed: '00' });
+    expect(feedDigit('10', '0', 100)).toEqual({ kind: 'jump', index: 99 });
+    expect(feedDigit('99', '9', 999)).toEqual({ kind: 'jump', index: 998 });
+    expect(feedDigit('', '1', 0)).toEqual({ kind: 'ignored' });
+    expect(feedDigit('', '1', 1000)).toEqual({ kind: 'ignored' });
+    // A stale partial number longer than the width (cannot normally happen) starts over.
+    expect(feedDigit('12', '5', 9)).toEqual({ kind: 'jump', index: 4 });
+  });
+  it('draws a label in the cells just before its match, even for a one-cell match', () => {
+    const placed = placeLabels([{ index: 3, start: 6, end: 7 }, { index: 4, start: 10, end: 12 }], 12);
+    expect(placed).toEqual([{ index: 3, start: 4, label: '04' }, { index: 4, start: 8, label: '05' }]);
+    // The label ends exactly where the match starts: no cell of the match is covered.
+    for (const p of placed) expect(p.start + p.label.length).toBe([6, 10][placed.indexOf(p)]);
+  });
+  it('keeps the matched text fully visible: "Search" reads "1Search", not "1earch"', () => {
+    const lines = lay('Use Search here', 40);
+    const [m] = findMatches(lines, 'Search');
+    const line = lines[m!.line]!;
+    const labels = placeLabels([{ index: 0, start: m!.start, end: m!.end }], 1);
+    expect(labels).toEqual([{ index: 0, start: m!.start - 1, label: '1' }]);
+    const out = plain(renderRow(line, { labels, labelStyle: { bold: true } }));
+    expect(out).toContain('Use1Search here');
+    expect(out).not.toContain('1earch');
+  });
+  it('uses the left margin for a match at the start of the content, and skips a label left of column 0', () => {
+    const lines = lay('Start of line', 40);
+    const [m] = findMatches(lines, 'Start');
+    expect(m!.start).toBe(2);
+    const on = [{ index: 0, start: m!.start, end: m!.end }];
+    expect(placeLabels(on, 12)).toEqual([{ index: 0, start: 0, label: '01' }]);
+    expect(plain(renderRow(lines[m!.line]!, { labels: placeLabels(on, 12) }))).toBe('01Start of line');
+    expect(placeLabels(on, 120)).toEqual([]); // three digits would start at column -1
+    expect(placeLabels([{ index: 0, start: 0, end: 3 }], 1)).toEqual([]);
+  });
+  it('a wider label covers the tail of the preceding text but never another match', () => {
+    // "ab cd": match "cd" at 5..7 with a 3-digit label takes columns 2..5 (the "b" and the space).
+    expect(placeLabels([{ index: 0, start: 5, end: 7 }], 100)).toEqual([{ index: 0, start: 2, label: '001' }]);
+    // Another match inside those cells blocks the label; the earlier match keeps its own.
+    expect(placeLabels([{ index: 0, start: 2, end: 3 }, { index: 1, start: 5, end: 7 }], 100)).toEqual([]);
+    expect(placeLabels([{ index: 0, start: 3, end: 4 }, { index: 1, start: 5, end: 7 }], 10)).toEqual([{ index: 0, start: 1, label: '01' }]);
+    expect(feedDigit('0', '2', 10)).toEqual({ kind: 'jump', index: 1 }); // the unlabelled match is still reachable
+  });
+  it('labels the first of two adjacent matches and skips the second, whose label would cover the first', () => {
+    const lines = lay('aaaa', 40);
+    const m = findMatches(lines, 'aa').map((x, index) => ({ index, start: x.start, end: x.end }));
+    expect(m.map(x => [x.start, x.end])).toEqual([[2, 4], [4, 6]]);
+    expect(placeLabels(m, 12).map(p => [p.start, p.label])).toEqual([[0, '01']]);
+    expect(placeLabels(m, 120)).toEqual([]); // three digits: the first would start at -1, the second covers the first
+    // Two labels never overlap: the earlier match wins.
+    expect(placeLabels([{ index: 0, start: 4, end: 5 }, { index: 1, start: 7, end: 8 }], 100)).toEqual([{ index: 0, start: 1, label: '001' }]);
+    // Overlapping ranges (not produced by findMatches): the earlier match keeps its label.
+    expect(placeLabels([{ index: 1, start: 3, end: 6 }, { index: 0, start: 2, end: 4 }], 5)).toEqual([{ index: 0, start: 1, label: '1' }]);
+  });
+  it('counts wide characters as two cells, and a label on half a wide character keeps the row width', () => {
+    const lines = lay('x 日本 y 日 z', 40);
+    const m = findMatches(lines, '日本').concat(findMatches(lines, '日').slice(1));
+    const on = m.map((x, index) => ({ index, start: x.start, end: x.end }));
+    expect(on.map(x => x.end - x.start)).toEqual([4, 2]);
+    const placed = placeLabels(on, 100);
+    expect(placed.map(p => p.label)).toEqual(['001', '002']);
+    const line = lines[m[0]!.line]!;
+    const out = renderRow(line, { labels: placed, labelStyle: { bold: true } });
+    expect(plain(out)).toBe(' 001日本002日 z');
+    expect(stringWidth(plain(out))).toBe(stringWidth(plain(line.text)));
+    // A one-digit label on the second cell of a preceding wide character: that character becomes a space.
+    const wide = lay('日x', 40);
+    const [xm] = findMatches(wide, 'x');
+    const one = placeLabels([{ index: 0, start: xm!.start, end: xm!.end }], 1);
+    expect(one).toEqual([{ index: 0, start: xm!.start - 1, label: '1' }]);
+    const row = plain(renderRow(wide[xm!.line]!, { labels: one }));
+    expect(row).toBe('   1x');
+    expect(stringWidth(row)).toBe(stringWidth(plain(wide[xm!.line]!.text)));
+  });
+  it('skips a label whose cells are clipped in no-wrap mode', () => {
+    const lines = lay('word '.repeat(6) + 'edge', 40);
+    const [m] = findMatches(lines, 'edge');
+    const on = [{ index: 0, start: m!.start, end: m!.end }];
+    expect(placeLabels(on, 1)).toEqual([{ index: 0, start: m!.start - 1, label: '1' }]);
+    // The pane starts at the match: the cells before it are scrolled out of view to the left.
+    const from = m!.start;
+    expect(placeLabels(on, 1, (a) => a >= from)).toEqual([]);
+    // The pane starts one cell before the match: a 1-digit label fits, a 2-digit one would be cut.
+    expect(placeLabels(on, 1, (a) => a >= from - 1)).toHaveLength(1);
+    expect(placeLabels(on, 10, (a) => a >= from - 1)).toEqual([]);
+  });
+  it('changes the width with the count after a recompute (17 matches to 9: 07 becomes 7)', () => {
+    const before = findMatches(lay(Array.from({ length: 17 }, () => 'hit').join('\n\n')), 'hit');
+    const after = findMatches(lay(Array.from({ length: 9 }, () => 'hit').join('\n\n')), 'hit');
+    expect(before).toHaveLength(17);
+    expect(matchLabel(6, before.length)).toBe('07');
+    expect(matchLabel(6, after.length)).toBe('7');
+  });
+  it('layers numbers over highlights, keeping the selection visible under a number', () => {
+    const lines = lay('find me', 40);
+    const line = lines.find(l => l.text)!;
+    const [m] = findMatches(lines, 'find');
+    const labels = placeLabels([{ index: 0, start: m!.start, end: m!.end }], 1);
+    const out = renderRow(line, {
+      marks: [{ start: m!.start, end: m!.end, style: { bg: 3 } }],
+      labels, labelStyle: { bg: 13 }, labelSelectedStyle: { inverse: true, underline: true }, selected: [0, 40],
+    });
+    expect(plain(out)).toBe(' 1find me');
+    expect(out).toContain('\x1b[4;7m1'); // selected number: inverse kept
+    const unselected = renderRow(line, { labels, labelStyle: { bg: 13 } });
+    expect(unselected).toContain('\x1b[105m1');
   });
 });

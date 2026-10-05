@@ -43,8 +43,12 @@ export interface Theme {
   searchMatch: Style;
   searchCurrent: Style;
   hint: Style;
+  matchLabel: Style;
+  matchLabelSelected: Style;
   scrollMark: Style;
   outlineSelected: Style;
+  changeMark: Style;
+  deleteMark: Style;
 }
 
 export const theme: Theme = {
@@ -95,8 +99,16 @@ export const theme: Theme = {
   searchMatch: { fg: C.black, bg: C.yellow },
   searchCurrent: { fg: C.black, bg: C.brightGreen, bold: true },
   hint: { fg: C.black, bg: C.brightCyan, bold: true },
+  // Search-result numbers: a hue unused by the match (yellow) and current match (bright green).
+  matchLabel: { fg: C.black, bg: C.brightMagenta, bold: true },
+  // A number inside a selection keeps the selection's inversion; bold and underline keep it legible.
+  matchLabelSelected: { inverse: true, bold: true, underline: true },
   scrollMark: { fg: C.brightYellow, bold: true },
   outlineSelected: { inverse: true, bold: true },
+  // Change markers in the first margin cell: normal (not bright) green and red, which keep their
+  // contrast on light backgrounds as well as dark ones.
+  changeMark: { fg: C.green },
+  deleteMark: { fg: C.red },
 };
 
 /** Colour for a highlighted token class (see highlight.ts). */
