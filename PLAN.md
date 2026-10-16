@@ -24,7 +24,7 @@ These came out of research and the review questions. Change one by editing this 
 | D10 | **Syntax highlighting via `shiki` with the JavaScript regex engine, languages loaded on demand.** | TextMate grammars (editor-grade accuracy) without WASM. Import and init: 17 ms; first highlight of a language: ~100 ms, which happens after first paint. |
 | D11 | **Code blocks soft-wrap with a `↳` continuation marker by default.** Phase 4 adds an opt-in no-wrap mode (`w`) in which code blocks and tables keep their natural width and scroll sideways. | Review answer, 2026-09-30: acceptable for v1. Amended 2026-10-01: soft-wrap stays the default, horizontal scroll is a toggle. |
 | D12 | **Mermaid fences show highlighted source until Phase 3.** | Review answer: nothing is lost before diagrams land, and the mermaid grammar in shiki already makes the source readable. Lines from these fences carry `kind: 'diagram'` so Phase 3 can find them. |
-| D13 | **Theme uses the terminal's own 16 colours, not glow's 24-bit palette.** | Review answer: the reader should match whatever Ghostty theme is active. shiki's scope matching is kept by giving it a theme of sentinel colours that decode to palette indices (`src/highlight.ts`). A glow-style 24-bit theme is a `TODO.md` item. |
+| D13 | **Theme uses the terminal's own 16 colours, not glow's 24-bit palette.** | Review answer: the reader should match whatever Ghostty theme is active. shiki's scope matching is kept by giving it a theme of sentinel colours that decode to palette indices (`src/highlight.ts`). A glow-style 24-bit theme is a `BACKLOG.md` item. |
 | D14 | **Quitting is `q` or `Ctrl-C` only; `Esc` never quits.** `Esc` with nothing to dismiss leaves the reader open and shows `press q to quit`. SIGINT and SIGTERM still quit. | Owner's decision, 2026-10-02. `Esc` is the universal "dismiss" key and now does only that, so an extra press never closes the reader by surprise. It also removes the double-`Esc` hazard of a future built-in edit mode (`Esc` `Esc` would have left edit mode and then quit). |
 
 ---
@@ -102,7 +102,7 @@ Rendering, all through `layout`:
 - Ordered, unordered and task lists, nested to any depth, with correct continuation indent
 - Blockquotes, nested, including GFM alerts (`> [!NOTE]`)
 - Tables: column widths from content, cell wrapping when the table is wider than the pane, alignment, box-drawing borders
-- Fenced and indented code: framed box, language label in the frame, syntax highlighting, soft-wrap with a continuation marker (horizontal scroll is in TODO)
+- Fenced and indented code: framed box, language label in the frame, syntax highlighting, soft-wrap with a continuation marker, or no-wrap mode (`w`) with sideways scrolling
 - Thematic breaks, HTML blocks (shown dimmed, verbatim), footnotes, YAML front matter (shown as a compact header), autolinks
 - Mermaid fences: in this phase, a framed source block like any other code block, so nothing is lost before Phase 3
 
@@ -176,7 +176,7 @@ Deliberately left out (in `BACKLOG.md`): matches across soft-wrapped lines, keyb
 
 ### Phase 5: editing handoff (small)
 
-Added 2026-10-01: step 1 of `TODO.md` "Editing". `e` hands the terminal to the user's editor at the line being read and comes back to the rendered view when it exits. Step 2 (a built-in edit mode) is not built; its open decisions stay in `TODO.md`. Decisions and why:
+Added 2026-10-01: step 1 of `TODO.md` "Editing". `e` hands the terminal to the user's editor at the line being read and comes back to the rendered view when it exits. Step 2 (a built-in edit mode) is not built; its open decisions are in `BACKLOG.md`. Decisions and why:
 
 - **`e`, not `i`.** `i` would promise vim's insert mode inside scribe. `e` matches glow and reads as "edit". It acts in normal mode only: not in the `/` prompt, the outline or link-hint mode, and while a search number is half typed it only cancels the number. `Ctrl-E` does nothing.
 - **Which editor.** `$VISUAL`, then `$EDITOR`, then `vi`. An empty or blank variable counts as unset. The variable may carry arguments (`nvim -u NONE`, `code -w`), so it is run the way git runs editors: `sh -c '<editor> "$@"' sh <args...>`. The shell splits the user's own (trusted) editor string, and the line and file are positional parameters. The file path is never pasted into the shell string, so spaces, quotes and `$` in it are harmless. The path is made absolute, so a file named `-x.md` or `+x.md` is not read as an option.
@@ -218,6 +218,18 @@ Added 2026-10-01: step 1 of `TODO.md` "Editing". `e` hands the terminal to the u
     - Other failures give `editor "<name>" exited with status N; edited|no changes`, `... was killed (SIG...)` or `could not start editor`. These name the command's basename so the status fits; "not found" quotes the whole editor string, since the string itself is what is wrong.
     - A file deleted by the editor keeps the last render.
 - **Not done.** The position is not moved to the line the editor was left at, because editors do not report it. A dirty-buffer and conflict story belongs to step 2.
+
+### Code review, second pass (2026-10-16)
+
+Four reviews after the security fixes, by area, with the security commit read as new code. What they found and what changed:
+
+- **A regression of my own**: a protocol-relative link (`//host/x`) was rewritten to `https:` before the URL check, so the new `describeTarget` threw on `[x](//)` and the reader died. Links now go through one path. `mailto:` keeps `to=` and a literal `+` (RFC 6068; `URLSearchParams` would read `C++` as `C  `).
+- **Character references**: `&#x202e;` and `&#x10eeee;` decode during parsing, after the source sanitiser ran, so an image alt or a fence label could still carry a bidi override or Kitty's placeholder. `parseMarkdown` now sanitises every string field of the tree as well. The GFM transforms recurse, and Node 22's stack gives out near 5,000 nested quotes: such a document is parsed as plain CommonMark, and shown as text if even that fails.
+- **Layout speed**: `textWidth` memoises short non-ASCII strings (frame and border pieces were the top self-time of every profile; a 5 MB code document re-lays out 9× faster). Highlighting has a 200 ms budget per layout, the token cache is LRU, and a grammar is warmed when it loads so its first use never lands inside a paint and trips shiki's per-line limit (which did, at random, and was cached).
+- **Diagram service**: the timeout budget was per process and never reset, so a `--watch` session refused every new diagram after three timeouts; it starts over when a render succeeds or when a layout no longer asks for a fence that timed out, and "not tried" is reported without an entry. A layout collects what it asks for into fresh sets that `endLayout` swaps in, so a layout that throws keeps the previous frame's images. Failed entries are kept while shown (an evicted failure was rendered, failed and laid out again, forever).
+- **Paste**: a paste in progress is timed from its last chunk (2 s), not from its first byte (500 ms), and when it stalls, what arrived is the paste and the rest is still discarded. Discard mode ends after 500 ms of silence and on `flush`, so keys, Ctrl-C included, can never be swallowed for good.
+- **Rendering**: a code span across a line ending is one space, a badge inside a link opens the link, footnotes referenced from definitions keep numeric order, tab stops start over at each line, a table word that spans styles counts whole.
+- **Process**: the test tsconfig inherited `exclude: ["test"]`, so the typecheck had never covered the tests. `@types/node` matches `engines`. Timing budgets take a `$PERF_SLACK` factor and the mock-worker tests wait on their condition, for CI; there is a GitHub Actions workflow on Node 22 and 24.
 
 ### Security review (2026-10-16)
 
@@ -275,7 +287,7 @@ Added 2026-10-01, from `TODO.md` "Live reload". Every content change marks the r
 - **`{` / `}`** go to the previous / next changed place, with wrap-around, in any mode, as `n` / `N` do for search. Two hunks in one block are one place. With a current change on screen they step from it; otherwise from the screen: `}` takes the first change on screen or below, `{` the last on screen or above. The status says `change 2/5`, plus `wrapped to the top` / `bottom`. Without markers it says why, from the state: `no changes since the file was opened`, `change marks cleared; the next change marks again`, or `the last change left nothing on screen to mark` (for example the file was emptied).
 - **`Esc`** gains one step. The order is: cancel a partly typed number, then clear the selection or search, then clear the change markers, then `press q to quit`.
 - **Status wording** (`changeStatus`). `updated 12:03:07, 3 lines changed below`, `1 line changed`, `2 lines removed`, `1 line changed, 2 removed above`. "Changed" counts new lines added or modified (blank lines included, as in a diff); "removed" counts old lines deleted without a replacement. Where (`above`, `below`, `above and below`) is added only while none of the changes is on screen. It is worked out at every frame, so it disappears once you scroll to the change. The message is fitted to the cells the status bar has left after the file name, badges, search counter and position. It drops, first to last: the time (`updated, 3 lines changed below`), the word "lines" (`updated, 3 changed, 2 removed below`), the counts (`updated, changes below`), and where (`updated`). The lead is cut only as a last resort. `r` says `reloaded, ...`, and the editor return keeps its own outcome as the lead (`edited, 1 line changed`, never "updated"). Identical content (a save without changes, `r` on an unchanged file, an editor that changed nothing) says `no changes` and leaves the existing markers alone.
-- **Successive writes.** Each content change is diffed against the content last rendered (`Viewer.source`), and its markers replace the previous ones. So after several quick writes (each one past the watcher's 50 ms debounce), the markers show only the last write's difference, not everything since you last looked. That is deliberate: it is what "what just changed" means on screen, and it needs no notion of "seen". Accumulating markers until dismissed is a `TODO.md` item. Saves made while the editor runs are not shown (Phase 5), so the return from `e` is diffed against what was on screen before the hand-off and covers them too.
+- **Successive writes.** Each content change is diffed against the content last rendered (`Viewer.source`), and its markers replace the previous ones. So after several quick writes (each one past the watcher's 50 ms debounce), the markers show only the last write's difference, not everything since you last looked. That is deliberate: it is what "what just changed" means on screen, and it needs no notion of "seen". Accumulating markers until dismissed is a `BACKLOG.md` item. Saves made while the editor runs are not shown (Phase 5), so the return from `e` is diffed against what was on screen before the hand-off and covers them too.
 - **`r` now behaves like a watcher update.** It also re-primes the watcher (so the same content is not reported again as `updated`) and runs the highlight pass for new fence languages. That closes the matching review TODO item.
 - **Unchanged:** piped output (the layout is untouched, markers live only in the viewer), snapshots, follow mode apart from the exclusion, and nothing paints while suspended or after quit (`update()` returns early in both cases, as before).
 
@@ -294,35 +306,42 @@ scribe/
   src/
     cli.ts
     args.ts               # argument parsing (returns a result; unit tested)
-    document.ts
+    document.ts           # parse, sanitise, walk
+    atomic.ts             # private files written whole (state, cache)
     layout/
       index.ts            # mdast → Line[]
       inline.ts           # emphasis, links, code spans → styled runs
       wrap.ts             # width-aware wrapping
       table.ts
       code.ts             # framed code blocks
-    style/theme.ts
+    style/
+      text.ts             # segments, widths, sanitising, splitting
+      cells.ts            # cell-accurate restyle / slice of rendered ANSI lines
+      theme.ts
     highlight.ts
     term/
       screen.ts           # alt screen, sync output, cursor
-      input.ts            # key and mouse decoding
+      input.ts            # key, mouse and paste decoding
       caps.ts             # cell size, graphics probe
+      diacritics.ts       # the Kitty placeholder row/column table
     viewer.ts
     watch.ts
     nav/                  # Phase 4: select, search, numbers, outline, links, row, clipboard, state; Phase 5: editor; review fixes: anchor; Phase 6: diff, changes
-    style/cells.ts        # cell-accurate restyle / slice of rendered ANSI lines
     diagram/
       detect.ts
       c4.ts               # C4 → flowchart
       svg.ts              # inline CSS vars
+      render.ts           # mermaid → sized PNG (in the worker)
       raster.ts           # resvg
+      worker.ts
+      service.ts          # cache lookups, the render queue, Kitty transmissions
       kitty.ts            # protocol encoding, placeholders
       fallback.ts         # structured listings
       cache.ts
   test/
     fixtures/
-    invariants.test.ts
-    snapshots.test.ts
+    *.test.ts             # one file per area; security.test.ts for the review regressions
+    tui-smoke.py          # the viewer in a pseudo-terminal (npm run smoke)
   PLAN.md
   TODO.md                 # what is planned next
   BACKLOG.md              # parked ideas and known limitations

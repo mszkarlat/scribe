@@ -5,7 +5,10 @@ import { Highlighter } from '../src/highlight.js';
 import { layout, type Line } from '../src/layout/index.js';
 import type { Segment } from '../src/style/text.js';
 
-export const FIXTURES = join(import.meta.dirname, 'fixtures');
+const FIXTURES = join(import.meta.dirname, 'fixtures');
+
+/** Timing budgets are multiplied by $PERF_SLACK (CI sets 4): a loaded machine is several times slower than a laptop. */
+export const budget = (ms: number): number => ms * (Number(process.env['PERF_SLACK']) || 1);
 export const fixtureFiles = (): string[] => readdirSync(FIXTURES).filter(f => f.endsWith('.md')).sort();
 export const readFixture = (name: string): string => readFileSync(join(FIXTURES, name), 'utf8');
 

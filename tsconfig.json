@@ -10,7 +10,6 @@
     "outDir": "dist",
     "rootDir": ".",
     "declaration": false,
-    "sourceMap": true,
     "skipLibCheck": true,
     "types": ["node"]
   },

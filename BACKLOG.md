@@ -17,7 +17,7 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 - [ ] Hints and search do not look inside diagram images (placeholder rows have no text)
 - [ ] Numbered search results stop at 999 matches (no numbers, `n` / `N` only). If that bites, number only the matches on screen past that count, or let a refined query bring it under
 - [ ] Optional: let a search number be typed short (`7` + Enter instead of `07`) and let Backspace edit a partial number. Today's behaviour is the agreed rule (fixed width, any non-digit key cancels), so this is a change of decision, not a defect
-- [ ] Open linked markdown files in scribe itself instead of handing them to the desktop app (link hints open only web and mail links and local documents or images; everything else is refused with a reason)
+- [ ] Open linked markdown and text files in scribe itself instead of handing them to the desktop app: the registered app is whatever the system has (an editor, or a markdown app with its own HTML handling), and on Linux generic `xdg-open` may type a `.txt` file by content and give an HTML body to the browser as `file://` (link hints open only web and mail links and local documents or images; everything else is refused with a reason)
 
 ## Diagrams
 
@@ -85,7 +85,7 @@ Viewer: the four items listed here (the startup-window edit, layout exceptions i
 
 Diagrams (the worker crash and cache version items were fixed on 2026-10-16):
 - [ ] Flowchart listing should show dotted and bidirectional edge styles; state listing should group composite states
-- [ ] `}}` closes only one C4 boundary; non-hex theme colours produce NaN in the SVG inliner; `color-mix()` with the percentage on the second argument is not mixed
+- [ ] `}}` closes only one C4 boundary; `color-mix()` with the percentage on the second argument is not mixed (non-hex colours no longer produce NaN: `blend` returns them unchanged)
 
 ## From the code review (2026-10-02, lower priority)
 
@@ -103,20 +103,25 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 
 ## Engineering
 
-- [ ] remark is super-linear on some hostile input (a list nested 2,000 deep parses in about two minutes, 200k flat list items in five); layout flattens deep nesting and survives huge blocks, but parsing has no timeout
+- [ ] remark is super-linear on some input: a list nested 2,000 deep parses in about two minutes, 100k flat items (1.3 MB) in 24 s (`mdast-util-from-markdown`, not micromark, is the slow step), and 120k table rows in 14 s; layout flattens deep nesting and survives huge blocks, but parsing has no timeout. Cap the document size or parse off the main thread, and report upstream
 - [ ] Mermaid fences ignore no-wrap mode: the source still wraps with `↳` while other code blocks keep their width
 
 - [ ] Incremental layout: re-layout only the blocks whose source changed on reload
 - [ ] Startup: defer shiki until the first code block is on screen; cache compiled grammars so the highlighted second paint lands faster
-- [ ] CI: run `npm test` and `npm run typecheck` on push (there is no CI configuration), and run `spikes/startup-bench.sh` over the fixture corpus there
+- [x] CI: `.github/workflows/ci.yml` runs typecheck, tests and the build on Node 22 and 24 (2026-10-16); `spikes/startup-bench.sh` over the fixture corpus is not run there
 - [ ] Rust pivot evaluation if the performance budget in `PLAN.md` section 6 is missed
 
 ## Security, deferred (review of 2026-10-16)
 
-- [ ] Open `.md`/`.txt` links inside scribe instead of handing them to the desktop: the registered app is whatever the system has (an editor, or a markdown app with its own HTML handling), and on Linux generic `xdg-open` may type a `.txt` file by content and give an HTML body to the browser as `file://`
 - [ ] The path handed to `open` is checked and then opened a moment later; a local attacker racing in a writable directory could swap it for a directory or bundle in between (re-check right before the spawn, or accept)
 - [ ] Transmit only the images near the viewport: every image the layout shows is sent in one frame, so a document with dozens of multi-megabyte diagrams builds a very large string at paint (bounded today by the 8 MB per-image cap)
-- [ ] remark's list parsing is quadratic (100k items, 1.3 MB: 24 s), like the deferred table case; cap the document size or parse off the main thread, and report upstream
 - [ ] A FIFO or device named as the document, or swapped in under the watcher, blocks a read for ever (`stat` and refuse anything but a regular file)
 - [ ] Invisible characters (zero-width joiners, U+FEFF, U+00AD) still pass through and ride along in copied code; cosmetic, since the bidi controls are now stripped
 
+## From the second code review (2026-10-16, lower priority)
+
+- [ ] Highlighting blocks skipped by the per-layout budget stay plain until the next re-layout; schedule one when the budget was hit
+- [ ] A fence that appears twice in one layout at two widths (nested in a list) makes the queue's stale-width drop discard each other's job; it converges, but wastes renders
+- [ ] The outline and README key table do not mention Backspace and Ctrl-U in the `/` prompt, or j/k/Enter/q inside the outline
+- [ ] `topPosition()` drops the anchor's `lead`, so a session that ends with a blank separator row at the top reopens one row lower
+- [ ] test/fixtures holds documents from other projects (architecture.md, readme-*.md); confirm they can be public before the repository is

@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import stringWidth from 'string-width';
-import { readFixture } from './helpers.js';
+import { readFixture, segmentsText, stripAnsi } from './helpers.js';
 import { detectDiagram } from '../src/diagram/detect.js';
 import { c4ToFlowchart, parseC4 } from '../src/diagram/c4.js';
 import { diagramListing } from '../src/diagram/fallback.js';
@@ -23,7 +23,6 @@ function typedThrough(p: CapsProbe, d: KeyDecoder, chunk: string): string {
   }
   return typed;
 }
-import { segmentsText, stripAnsi } from './helpers.js';
 import { parseMarkdown } from '../src/document.js';
 import { layout } from '../src/layout/index.js';
 
@@ -283,12 +282,5 @@ describe('review fixes, diagrams', () => {
     expect(blend('#000', '#fff', 1)).toBe('#ffffff');
     expect(blend('red', '#fff', 0.5)).toBe('red');
     expect(inlineSvgVariables('<svg><style>.a { fill: color-mix(in srgb, red 50%, #fff); }</style></svg>')).not.toContain('NaN');
-  });
-  it('lists a sequence diagram with a long arrow-less line in linear time', () => {
-    const src = 'sequenceDiagram\n  a' + ' '.repeat(80_000) + 'b\n  A->>B: hi';
-    const t0 = performance.now();
-    const lines = layout(parseMarkdown('```mermaid\n' + src + '\n```'), { width: 60, diagram: () => ({ state: 'pending' }), diagramText: 'listing' });
-    expect(performance.now() - t0).toBeLessThan(500);
-    expect(stripAnsi(lines.map(l => l.text).join('\n'))).toContain('hi');
   });
 });

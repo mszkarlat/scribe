@@ -40,7 +40,6 @@ symlinkSync(join(linkDir, 'nowhere.md'), join(linkDir, 'dangling.md'));
 afterAll(() => rmSync(linkDir, { recursive: true, force: true }));
 
 const lay = (md: string, width = 40, wrap = true): Line[] => layout(parseMarkdown(md), { width, color: true, wrap });
-const plain = (s: string) => stripAnsi(s);
 
 describe('ANSI cell ranges', () => {
   const styled = renderSegments([seg('ab', { fg: 1 }), seg('日本', { bold: true }), seg('cd')]);
@@ -48,7 +47,7 @@ describe('ANSI cell ranges', () => {
 
   it('restyles a cell range on top of existing styles and keeps the text', () => {
     const out = styleCells(styled, 1, 3, { inverse: true });
-    expect(plain(out)).toBe('ab日本cd');
+    expect(stripAnsi(out)).toBe('ab日本cd');
     expect(out).toContain('\x1b[31m\x1b[7mb'); // red kept, inverse added
     expect(out).toContain('\x1b[1m\x1b[7m日');
     expect(out).toContain('\x1b[0mcd'); // style closed before the plain tail
@@ -59,15 +58,15 @@ describe('ANSI cell ranges', () => {
     expect(out).toContain('\x1b[1m\x1b[7m日\x1b[0m\x1b[1m本');
   });
   it('slices by cells, replacing a cut wide character with a space', () => {
-    expect(plain(sliceCells(styled, 1, 4))).toBe('b日');
-    expect(plain(sliceCells(styled, 3, 7))).toBe(' 本c'); // starts mid-日
-    expect(plain(sliceCells(styled, 0, 3))).toBe('ab '); // ends mid-日
-    expect(stringWidth(plain(sliceCells(styled, 3, 5)))).toBe(2);
+    expect(stripAnsi(sliceCells(styled, 1, 4))).toBe('b日');
+    expect(stripAnsi(sliceCells(styled, 3, 7))).toBe(' 本c'); // starts mid-日
+    expect(stripAnsi(sliceCells(styled, 0, 3))).toBe('ab '); // ends mid-日
+    expect(stringWidth(stripAnsi(sliceCells(styled, 3, 5)))).toBe(2);
     expect(sliceCells(styled, 0, 2)).toBe('\x1b[31mab\x1b[0m');
   });
   it('reads plain text of a cell range and truncates to a width', () => {
     expect(cellText(styled, 2, 6)).toBe('日本');
-    expect(stringWidth(plain(truncateCells('日本語のテキスト', 5)))).toBeLessThanOrEqual(5);
+    expect(stringWidth(stripAnsi(truncateCells('日本語のテキスト', 5)))).toBeLessThanOrEqual(5);
   });
 });
 
@@ -94,7 +93,7 @@ describe('selection text', () => {
     const long = 'const x = ' + '1 + '.repeat(15) + '1;';
     const lines = lay('```ts\n' + long + '\n  indented();\n```', 40);
     const code = lines.filter(l => l.kind === 'code');
-    expect(code.some(l => plain(l.text).includes('↳'))).toBe(true);
+    expect(code.some(l => stripAnsi(l.text).includes('↳'))).toBe(true);
     const first = lines.indexOf(code[0]!);
     const last = lines.indexOf(code[code.length - 1]!);
     const t = selectionText(lines, { anchor: { line: first, col: 0 }, head: { line: last, col: 100 } });
@@ -102,7 +101,7 @@ describe('selection text', () => {
   });
   it('strips the frame of code inside a list item', () => {
     const lines = lay('- item\n\n  ```\n  inner code\n  ```');
-    const i = lines.findIndex(l => plain(l.text).includes('inner code'));
+    const i = lines.findIndex(l => stripAnsi(l.text).includes('inner code'));
     expect(selectionText(lines, { anchor: { line: i, col: 0 }, head: { line: i, col: 99 } })).toBe('inner code');
   });
   it('skips image placeholder rows', () => {
@@ -159,7 +158,7 @@ describe('outline', () => {
   const hs = headings(lines);
   it('takes level and readable text from the syntax tree, not the rendered line', () => {
     expect(hs.map(h => [h.level, h.text])).toEqual([[1, 'Top link code'], [2, 'Second'], [3, 'Third pic']]);
-    expect(plain(lines[hs[0]!.line]!.text)).toContain('(http://x.y)');
+    expect(stripAnsi(lines[hs[0]!.line]!.text)).toContain('(http://x.y)');
   });
   it('finds the current, previous and next heading', () => {
     expect(currentHeading(hs, 0)).toBe(-1);
@@ -183,7 +182,7 @@ describe('link ranges and hints', () => {
   it('records each link with its cell range, URL suffix included', () => {
     const lines = lay('See [the docs](https://ex.com/d) and <https://a.b>.', 80);
     const l = lines.find(x => x.links)!;
-    const text = plain(l.text);
+    const text = stripAnsi(l.text);
     expect(l.links).toHaveLength(2);
     const [a, b] = l.links!;
     expect(a!.url).toBe('https://ex.com/d');
@@ -252,41 +251,41 @@ describe('no-wrap mode', () => {
   it('leaves the default (wrap) layout untouched', () => {
     const lines = lay(md, 40);
     expect(lines.every(l => l.scrollFrom === undefined)).toBe(true);
-    for (const l of lines) expect(stringWidth(plain(l.text))).toBeLessThanOrEqual(40);
+    for (const l of lines) expect(stringWidth(stripAnsi(l.text))).toBeLessThanOrEqual(40);
   });
   it('keeps code and tables at natural width and marks where scrolling starts', () => {
     const lines = lay(md, 40, false);
-    const code = lines.find(l => l.kind === 'code' && plain(l.text).includes('xxx'))!;
+    const code = lines.find(l => l.kind === 'code' && stripAnsi(l.text).includes('xxx'))!;
     expect(code.width).toBeGreaterThan(100);
     expect(code.scrollFrom).toBe(4); // margin 2 + list indent 2
     const table = lines.find(l => l.kind === 'table')!;
     expect(table.width).toBeGreaterThan(90);
-    expect(lines.find(l => plain(l.text).includes('prose'))!.scrollFrom).toBeUndefined();
+    expect(lines.find(l => stripAnsi(l.text).includes('prose'))!.scrollFrom).toBeUndefined();
   });
   it('clips rows to the pane, with marks where content continues', () => {
     const lines = lay(md, 40, false);
-    const code = lines.find(l => l.kind === 'code' && plain(l.text).includes('xxx'))!;
+    const code = lines.find(l => l.kind === 'code' && stripAnsi(l.text).includes('xxx'))!;
     const style = { inverse: true };
     for (const off of [0, 8, rowOverflow(code, 40, 2)]) {
       for (const l of lines) {
-        const out = plain(renderRow(l, { hscroll: { offset: off, cols: 40, margin: 2, markStyle: style } }));
+        const out = stripAnsi(renderRow(l, { hscroll: { offset: off, cols: 40, margin: 2, markStyle: style } }));
         expect(stringWidth(out)).toBeLessThanOrEqual(40);
       }
     }
-    const start = plain(renderRow(code, { hscroll: { offset: 0, cols: 40, margin: 2, markStyle: style } }));
+    const start = stripAnsi(renderRow(code, { hscroll: { offset: 0, cols: 40, margin: 2, markStyle: style } }));
     expect(start.endsWith('›')).toBe(true);
-    const mid = plain(renderRow(code, { hscroll: { offset: 8, cols: 40, margin: 2, markStyle: style } }));
+    const mid = stripAnsi(renderRow(code, { hscroll: { offset: 8, cols: 40, margin: 2, markStyle: style } }));
     expect(mid.startsWith(' ‹')).toBe(true);
-    const end = plain(renderRow(code, { hscroll: { offset: rowOverflow(code, 40, 2), cols: 40, margin: 2, markStyle: style } }));
+    const end = stripAnsi(renderRow(code, { hscroll: { offset: rowOverflow(code, 40, 2), cols: 40, margin: 2, markStyle: style } }));
     expect(end.trimEnd().endsWith('│')).toBe(true);
   });
   it('lets code and tables inside a footnote scroll too, losing nothing', () => {
     const fn = 'Text[^1].\n\n[^1]: Note.\n\n    ```\n    ' + 'q'.repeat(80) + 'END\n    ```';
     const lines = lay(fn, 40, false);
-    const row = lines.find(l => plain(l.text).includes('qqq'))!;
+    const row = lines.find(l => stripAnsi(l.text).includes('qqq'))!;
     expect(row.kind).toBe('code');
     expect(row.scrollFrom).toBeDefined();
-    expect(plain(row.text)).toContain('END');
+    expect(stripAnsi(row.text)).toContain('END');
     const i = lines.indexOf(row);
     expect(selectionText(lines, { anchor: { line: i - 1, col: 0 }, head: { line: i + 1, col: 200 } })).toBe('q'.repeat(80) + 'END');
   });
@@ -417,7 +416,7 @@ describe('numbered search results', () => {
     const line = lines[m!.line]!;
     const labels = placeLabels([{ index: 0, start: m!.start, end: m!.end }], 1);
     expect(labels).toEqual([{ index: 0, start: m!.start - 1, label: '1' }]);
-    const out = plain(renderRow(line, { labels, labelStyle: { bold: true } }));
+    const out = stripAnsi(renderRow(line, { labels, labelStyle: { bold: true } }));
     expect(out).toContain('Use1Search here');
     expect(out).not.toContain('1earch');
   });
@@ -427,7 +426,7 @@ describe('numbered search results', () => {
     expect(m!.start).toBe(2);
     const on = [{ index: 0, start: m!.start, end: m!.end }];
     expect(placeLabels(on, 12)).toEqual([{ index: 0, start: 0, label: '01' }]);
-    expect(plain(renderRow(lines[m!.line]!, { labels: placeLabels(on, 12) }))).toBe('01Start of line');
+    expect(stripAnsi(renderRow(lines[m!.line]!, { labels: placeLabels(on, 12) }))).toBe('01Start of line');
     expect(placeLabels(on, 120)).toEqual([]); // three digits would start at column -1
     expect(placeLabels([{ index: 0, start: 0, end: 3 }], 1)).toEqual([]);
   });
@@ -459,16 +458,16 @@ describe('numbered search results', () => {
     expect(placed.map(p => p.label)).toEqual(['001', '002']);
     const line = lines[m[0]!.line]!;
     const out = renderRow(line, { labels: placed, labelStyle: { bold: true } });
-    expect(plain(out)).toBe(' 001日本002日 z');
-    expect(stringWidth(plain(out))).toBe(stringWidth(plain(line.text)));
+    expect(stripAnsi(out)).toBe(' 001日本002日 z');
+    expect(stringWidth(stripAnsi(out))).toBe(stringWidth(stripAnsi(line.text)));
     // A one-digit label on the second cell of a preceding wide character: that character becomes a space.
     const wide = lay('日x', 40);
     const [xm] = findMatches(wide, 'x');
     const one = placeLabels([{ index: 0, start: xm!.start, end: xm!.end }], 1);
     expect(one).toEqual([{ index: 0, start: xm!.start - 1, label: '1' }]);
-    const row = plain(renderRow(wide[xm!.line]!, { labels: one }));
+    const row = stripAnsi(renderRow(wide[xm!.line]!, { labels: one }));
     expect(row).toBe('   1x');
-    expect(stringWidth(row)).toBe(stringWidth(plain(wide[xm!.line]!.text)));
+    expect(stringWidth(row)).toBe(stringWidth(stripAnsi(wide[xm!.line]!.text)));
   });
   it('skips a label whose cells are clipped in no-wrap mode', () => {
     const lines = lay('word '.repeat(6) + 'edge', 40);
@@ -498,7 +497,7 @@ describe('numbered search results', () => {
       marks: [{ start: m!.start, end: m!.end, style: { bg: 3 } }],
       labels, labelStyle: { bg: 13 }, labelSelectedStyle: { inverse: true, underline: true }, selected: [0, 40],
     });
-    expect(plain(out)).toBe(' 1find me');
+    expect(stripAnsi(out)).toBe(' 1find me');
     expect(out).toContain('\x1b[4;7m1'); // selected number: inverse kept
     const unselected = renderRow(line, { labels, labelStyle: { bg: 13 } });
     expect(unselected).toContain('\x1b[105m1');

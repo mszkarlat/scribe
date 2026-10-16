@@ -18,6 +18,7 @@ import { DiagramService } from '../src/diagram/service.js';
 import { rasterWidth } from '../src/diagram/render.js';
 import { inlineSvgVariables } from '../src/diagram/svg.js';
 import { Viewer } from '../src/viewer.js';
+import { budget } from './helpers.js';
 
 // The diagram worker, replaced by one that fails every job at once, or never answers.
 const worker = vi.hoisted(() => ({ answer: true, posted: 0 }));
@@ -58,18 +59,18 @@ describe('terminal output', () => {
   it('joins soft line breaks in linear time and keeps the surrounding text', () => {
     expect(texts('a \n   b\tc')).toEqual(['a b c']);
     expect(texts('  a\n b')).toEqual(['a b']);
-    expect(ms(() => texts('a' + ' '.repeat(200_000) + 'b'))).toBeLessThan(1000);
-    expect(ms(() => texts('a' + ' \t'.repeat(100_000) + 'b'))).toBeLessThan(1000);
+    expect(ms(() => texts('a' + ' '.repeat(200_000) + 'b'))).toBeLessThan(budget(1000));
+    expect(ms(() => texts('a' + ' \t'.repeat(100_000) + 'b'))).toBeLessThan(budget(1000));
   });
 
   it('lists a sequence diagram in linear time and still reads every arrow', () => {
-    expect(ms(() => diagramListing('sequenceDiagram\na-' + 'x'.repeat(100_000) + '!'))).toBeLessThan(500);
+    expect(ms(() => diagramListing('sequenceDiagram\na-' + 'x'.repeat(100_000) + '!'))).toBeLessThan(budget(500));
     const listing = JSON.stringify(diagramListing('sequenceDiagram\nA->>B: hi\nA-xB: no\nA-)B: async\nA-->>B: back'));
     for (const word of ['hi', 'no', 'async', 'back']) expect(listing).toContain(word);
   });
 
   it('parses a C4 line in linear time', () => {
-    expect(ms(() => parseC4('C4Context\nPerson(a, "b")' + ' '.repeat(40_000) + 'x'))).toBeLessThan(300);
+    expect(ms(() => parseC4('C4Context\nPerson(a, "b")' + ' '.repeat(40_000) + 'x'))).toBeLessThan(budget(300));
     expect(parseC4('C4Context\nPerson(a, "b")   {\n}').elements).toHaveLength(1);
   });
 
@@ -130,7 +131,7 @@ describe('rendering', () => {
     const tree = parseMarkdown('```\n' + 'const x = 1; // a line of code\n'.repeat(50_000) + '```');
     layout(tree, { width: 100, color: false });
     const t = ms(() => layout(tree, { width: 100, color: false }));
-    expect(t).toBeLessThan(3000); // about 200 ms on a laptop; 1.8 s before frame pieces were memoised
+    expect(t).toBeLessThan(budget(3000)); // about 200 ms on a laptop; 1.8 s before frame pieces were memoised
   });
 });
 
@@ -270,8 +271,7 @@ describe('diagram rendering', () => {
   it('does not render a failed diagram again just because the document has more than 64', async () => {
     const { svc, pass } = service(true, 1000);
     pass(70);
-    await sleep(50);
-    expect(worker.posted).toBe(70);
+    await vi.waitFor(() => expect(worker.posted).toBe(70));
     for (let i = 0; i < 5; i++) expect(new Set(pass(70))).toEqual(new Set(['failed']));
     await sleep(20);
     expect(worker.posted).toBe(70);
@@ -281,9 +281,8 @@ describe('diagram rendering', () => {
   it('stops trying after three renders hit the deadline', async () => {
     const { svc, pass } = service(false, 5);
     pass(10);
-    await sleep(100);
-    expect(worker.posted).toBe(3);
-    expect(new Set(pass(10))).toEqual(new Set(['failed']));
+    await vi.waitFor(() => expect(worker.posted).toBe(3));
+    await vi.waitFor(() => expect(new Set(pass(10))).toEqual(new Set(['failed'])));
     expect(svc.status('pie\nnew', 80)).toMatchObject({ state: 'failed', error: expect.stringContaining('timed out') });
     await svc.close();
   });
@@ -291,8 +290,8 @@ describe('diagram rendering', () => {
   it('starts the timeout budget over once the slow fences are gone, and asks for another layout', async () => {
     const { svc, pass, layoutOf } = service(false, 5);
     pass(5);
-    await sleep(100);
-    expect(worker.posted).toBe(3);
+    await vi.waitFor(() => expect(worker.posted).toBe(3));
+    await vi.waitFor(() => expect(new Set(pass(5))).toEqual(new Set(['failed'])));
     // The reader edits every fence: the old ones are no longer asked for.
     const edited = layoutOf(['pie\nfixed 1', 'pie\nfixed 2']);
     expect(new Set(edited.states)).toEqual(new Set(['failed'])); // still "not tried" in this layout
