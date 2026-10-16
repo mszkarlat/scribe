@@ -1,16 +1,45 @@
 {
-  "name": "scribe",
+  "name": "scribe-md",
   "version": "0.1.0",
   "description": "A terminal markdown reader: glow-style rendering, framed code blocks, mermaid diagrams, live reload",
-  "type": "module",
+  "keywords": [
+    "markdown",
+    "terminal",
+    "cli",
+    "reader",
+    "viewer",
+    "tui",
+    "mermaid",
+    "glow"
+  ],
+  "author": "mszkarlat",
   "license": "MIT",
-  "bin": { "scribe": "bin/scribe.js" },
-  "engines": { "node": ">=22" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mszkarlat/scribe.git"
+  },
+  "homepage": "https://github.com/mszkarlat/scribe#readme",
+  "bugs": {
+    "url": "https://github.com/mszkarlat/scribe/issues"
+  },
+  "type": "module",
+  "bin": {
+    "scribe": "bin/scribe.js"
+  },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc -p .",
     "typecheck": "tsc -p . --noEmit",
     "test": "vitest run",
-    "dev": "tsx src/cli.ts"
+    "dev": "tsx src/cli.ts",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "npm run clean && npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",

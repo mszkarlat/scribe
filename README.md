@@ -4,15 +4,19 @@ A terminal markdown reader in the spirit of [glow](https://github.com/charmbrace
 
 Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in `TODO.md`; parked ideas and known limitations are in `BACKLOG.md`.
 
-## Use
+## Install
+
+Needs Node 22 or newer. The package is `scribe-md`; the command it installs is `scribe`.
 
 ```
-npm install
-npm run build
-npm link            # gives you a `scribe` command
+npm install -g scribe-md
 scribe FILE.md
 scribe FILE.md | less -R    # or pipe: prints plain text when stdout is not a terminal
 ```
+
+To try it without installing: `npx scribe-md FILE.md`.
+
+## Use
 
 | Key | Action |
 |---|---|
@@ -52,6 +56,9 @@ Options: `--width N` (piped output), `--no-mouse` (leave the mouse to the termin
 ## Develop
 
 ```
+npm install
+npm run build
+npm link                 # a `scribe` command that runs this checkout
 npm test                 # invariants over the CommonMark and GFM corpora, snapshots, perf budget
 npm run typecheck
 npm run dev -- FILE.md   # run from source with tsx
