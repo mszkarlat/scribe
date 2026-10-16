@@ -73,7 +73,9 @@ async function main(): Promise<void> {
     const color = args.color ?? false;
     const width = args.width ?? (Number(process.env['COLUMNS']) || 80);
     mark('languages');
-    const lines = layout(tree, { width, color, highlight: hl.highlight });
+    let lines: ReturnType<typeof layout>;
+    try { lines = layout(tree, { width, color, highlight: hl.highlight }); }
+    catch (err) { console.error(`scribe: cannot lay out ${path}: ${(err as Error).message}`); process.exit(1); }
     mark('layout');
     process.stdout.write(lines.map(l => l.text).join('\n') + '\n');
     printTimings();

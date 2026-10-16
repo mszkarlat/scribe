@@ -361,8 +361,7 @@ export class Viewer {
   run(): Promise<void> {
     this.running = true;
     this.screen.enter();
-    this.relayout();
-    if (this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
+    if (this.guarded(() => this.relayout()) && this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
     this.input.setRawMode?.(true);
     this.input.resume();
@@ -956,7 +955,7 @@ export class Viewer {
   private toggleWrap(): void {
     this.wrap = !this.wrap;
     this.clearSelection();
-    this.relayout();
+    if (!this.guarded(() => this.relayout())) return;
     if (this.wrap) return this.notify('wrap on');
     const wide = [...this.blockOverflow.values()].filter(v => v > 0).length;
     this.notify(wide ? 'no-wrap: h / l scroll a wide block sideways' : 'no-wrap (every block fits the pane)');
@@ -1023,12 +1022,15 @@ export class Viewer {
     if (this.closed || !this.running || this.suspended) return;
     this.syncHints();
     const h = this.bodyHeight;
+    const cols = this.screen.cols;
     const body: string[] = [];
     for (let r = 0; r < h; r++) {
       const i = this.top + r;
       const line = this.lines[i];
       if (!line) break;
-      body.push(this.row(line, i));
+      // Layout never goes below 14 cells; a narrower pane would autowrap and shift every row.
+      const row = this.row(line, i);
+      body.push(line.width > cols ? truncateCells(row, cols) : row);
     }
     if (this.mode === 'help') this.overlayHelp(body);
     if (this.mode === 'outline') this.overlayOutline(body);

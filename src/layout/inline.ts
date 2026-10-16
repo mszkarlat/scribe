@@ -8,6 +8,24 @@ export interface InlineContext {
   definitions: Map<string, Definition>;
   /** Footnote identifier → display number, assigned on first reference. */
   footnotes: Map<string, number>;
+  /** Current nesting of phrasing nodes; past `MAX_DEPTH` the rest is rendered as plain text. */
+  depth: number;
+}
+
+/** Deeper than any real document, shallower than the call stack: `*` 5,000 times would overflow it. */
+export const MAX_DEPTH = 100;
+
+/** Every text value under `node`, in order, found without recursion (for nesting too deep to render). */
+export function deepText(node: object): string {
+  const stack: object[] = [node];
+  const parts: string[] = [];
+  while (stack.length) {
+    const n = stack.pop() as { value?: unknown; alt?: unknown; children?: object[] };
+    if (typeof n.value === 'string') parts.push(n.value);
+    else if (typeof n.alt === 'string') parts.push(n.alt);
+    if (n.children) for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]!);
+  }
+  return parts.join('');
 }
 
 export function footnoteNumber(ctx: InlineContext, identifier: string): number {
@@ -53,14 +71,10 @@ function renderNode(node: PhrasingContent, style: Style, ctx: InlineContext, out
       renderLink(node.children, node.url, style, ctx, out);
       return;
     case 'linkReference': {
+      // micromark only emits a reference when its definition exists; the fallback is for hand-built trees.
       const def = ctx.definitions.get(node.identifier.toLowerCase());
       if (def) renderLink(node.children, def.url, style, ctx, out);
-      else {
-        out.push(seg('[', style));
-        renderChildren(node.children, style, ctx, out);
-        out.push(seg(']', style));
-        if (node.referenceType === 'full' && node.label) out.push(seg(`[${node.label}]`, style));
-      }
+      else renderChildren(node.children, style, ctx, out);
       return;
     }
     case 'image':
@@ -85,7 +99,12 @@ function renderNode(node: PhrasingContent, style: Style, ctx: InlineContext, out
 }
 
 function renderChildren(children: readonly PhrasingContent[], style: Style, ctx: InlineContext, out: Segment[]): void {
-  for (const c of children) renderNode(c, style, ctx, out);
+  if (ctx.depth >= MAX_DEPTH) {
+    for (const c of children) out.push(seg(normaliseText(deepText(c)), style));
+    return;
+  }
+  ctx.depth++;
+  try { for (const c of children) renderNode(c, style, ctx, out); } finally { ctx.depth--; }
 }
 
 function renderLink(children: readonly PhrasingContent[], url: string, style: Style, ctx: InlineContext, out: Segment[]): void {
@@ -93,8 +112,9 @@ function renderLink(children: readonly PhrasingContent[], url: string, style: St
   const href = url ? { href: url } : {};
   renderChildren(children, merge(style, { ...theme.link, ...href }), ctx, out);
   const label = out.slice(start).map(s => s.text).join('');
-  const shown = url.replace(/^mailto:/, '');
-  if (label.trim() === shown || label.trim() === url || !url) return; // autolink: text is the url
+  // An autolink's text is its url, less the `mailto:` or (for `www.` links) the `http://` GFM adds.
+  const shown = url.replace(/^mailto:/, '').replace(/^http:\/\/(?=www\.)/, '');
+  if (label.trim() === shown || label.trim() === url || !url) return;
   out.push(seg(` (${url})`, merge(style, { ...theme.url, ...href })));
 }
 

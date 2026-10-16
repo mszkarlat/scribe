@@ -149,10 +149,26 @@ export function padRight(segs: Segment[], width: number, style: Style = PLAIN): 
   return [...segs, seg(' '.repeat(width - w), style)];
 }
 
+// C0 (except \n and \t), DEL, and the C1 range, which some terminals read as 8-bit CSI/OSC.
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f]/g;
+
 /** Remove control characters a document must not be able to send to the terminal (keeps \n and \t). */
 export function sanitise(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return /[\x00-\x08\x0b-\x1f\x7f]/.test(s) ? s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '') : s;
+  CONTROL.lastIndex = 0;
+  return CONTROL.test(s) ? s.replace(CONTROL, '') : s;
+}
+
+/** `out.push(...items)` without the spread, which overflows the call stack past ~100k items. */
+export function pushAll<T>(out: T[], items: readonly T[]): void {
+  for (const x of items) out.push(x);
+}
+
+/** The largest of `nums`, at least `floor`; `Math.max(...nums)` overflows the stack on long arrays. */
+export function maxOf(nums: readonly number[], floor = 0): number {
+  let m = floor;
+  for (const n of nums) if (n > m) m = n;
+  return m;
 }
 
 /** Cut segments to at most `width` cells (a last-resort guard; layout should never need it). */
@@ -178,9 +194,9 @@ export function expandTabs(s: string, size = 4): string {
   if (!s.includes('\t')) return s;
   let out = '';
   let col = 0;
-  for (const ch of s) {
-    if (ch === '\t') { const n = size - (col % size); out += ' '.repeat(n); col += n; }
-    else { out += ch; col += textWidth(ch); }
+  for (const { g, w } of graphemes(s)) {
+    if (g === '\t') { const n = size - (col % size); out += ' '.repeat(n); col += n; }
+    else { out += g; col += w; }
   }
   return out;
 }

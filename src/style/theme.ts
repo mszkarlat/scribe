@@ -21,7 +21,6 @@ export interface Theme {
   image: Style;
   html: Style;
   quoteBar: Style;
-  quoteText: Style;
   alert: Record<string, Style>;
   bullet: Style;
   taskDone: Style;
@@ -71,7 +70,6 @@ export const theme: Theme = {
   image: { fg: C.brightMagenta },
   html: { dim: true },
   quoteBar: { fg: C.brightBlack },
-  quoteText: { italic: true },
   alert: {
     NOTE: { fg: C.brightBlue, bold: true },
     TIP: { fg: C.brightGreen, bold: true },

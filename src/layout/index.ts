@@ -1,9 +1,10 @@
 // mdast → Line[]: the pre-rendered document the viewer scrolls through.
 import type { Blockquote, Definition, FootnoteDefinition, List, ListItem, Paragraph, Root, RootContent } from 'mdast';
-import { expandTabs, merge, renderSegments, sanitise, seg, segmentsWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
+import { walk } from '../document.js';
+import { expandTabs, pushAll, renderSegments, sanitise, seg, segmentsWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
-import { footnoteNumber, plainText, renderInline, type InlineContext } from './inline.js';
+import { footnoteNumber, plainText, renderInline, type InlineContext, MAX_DEPTH, deepText } from './inline.js';
 import { hardWrap, wrapSegments } from './wrap.js';
 import { frameLines, renderCode, type CodeRow } from './code.js';
 import { renderTable } from './table.js';
@@ -97,6 +98,7 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
     wrap: opts.wrap ?? true,
     nextBlock: 0,
     listDepth: 0,
+    depth: 0,
     footnoteDefs: new Map(),
   };
   collectDefinitions(tree, ctx);
@@ -105,7 +107,7 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
   const footnotes = renderFootnotes(width, ctx);
   if (footnotes.length) {
     lines.push(blank(), { segs: [seg('─'.repeat(Math.min(width, 20)), theme.rule)], kind: 'rule', block: -1, source: null });
-    lines.push(...footnotes);
+    pushAll(lines, footnotes);
   }
   // One blank line of top margin, like glow.
   const color = opts.color ?? true;
@@ -147,10 +149,16 @@ function linkRanges(segs: readonly Segment[], margin: number): LinkRange[] {
   return out;
 }
 
-function collectDefinitions(node: Root | RootContent, ctx: Ctx): void {
-  if (node.type === 'definition') ctx.definitions.set((node as Definition).identifier.toLowerCase(), node as Definition);
-  else if (node.type === 'footnoteDefinition') ctx.footnoteDefs.set((node as FootnoteDefinition).identifier, node as FootnoteDefinition);
-  if ('children' in node) for (const c of node.children as RootContent[]) collectDefinitions(c, ctx);
+/** Reference definitions, first one of a label wins (as in GFM). Walked without recursion: nesting is unbounded. */
+function collectDefinitions(tree: Root, ctx: Ctx): void {
+  for (const node of walk(tree)) {
+    if (node.type === 'definition') {
+      const key = node.identifier.toLowerCase();
+      if (!ctx.definitions.has(key)) ctx.definitions.set(key, node);
+    } else if (node.type === 'footnoteDefinition') {
+      if (!ctx.footnoteDefs.has(node.identifier)) ctx.footnoteDefs.set(node.identifier, node);
+    }
+  }
 }
 
 const blank = (): SLine => ({ segs: [], kind: 'blank', block: -1, source: null });
@@ -158,12 +166,15 @@ const blank = (): SLine => ({ segs: [], kind: 'blank', block: -1, source: null }
 /** Render sibling blocks, separated by one blank line unless `tight`. */
 function blocks(nodes: readonly RootContent[], width: number, ctx: Ctx, tight: boolean): SLine[] {
   const out: SLine[] = [];
-  for (const n of nodes) {
-    const lines = block(n, width, ctx, tight);
-    if (!lines.length) continue;
-    if (out.length && !tight) out.push(blank());
-    out.push(...lines);
-  }
+  ctx.depth++;
+  try {
+    for (const n of nodes) {
+      const lines = block(n, width, ctx, tight);
+      if (!lines.length) continue;
+      if (out.length && !tight) out.push(blank());
+      pushAll(out, lines);
+    }
+  } finally { ctx.depth--; }
   return out;
 }
 
@@ -185,6 +196,8 @@ function framedLeaf(rows: CodeRow[], kind: LineKind, node: Positioned, ctx: Ctx)
 }
 
 function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLine[] {
+  // Nesting deeper than any real document (`>` 5,000 times) would overflow the stack: flatten it to text.
+  if (ctx.depth >= MAX_DEPTH) return leaf(wrapSegments([seg(sanitise(deepText(node)).replace(/\s+/g, ' '), PLAIN)], width), 'text', node, ctx);
   switch (node.type) {
     case 'paragraph':
       return leaf(wrapSegments(renderInline(node.children, PLAIN, ctx), width), 'text', node, ctx);
@@ -239,7 +252,6 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
   }
 }
 
-/** Prefix lines with a marker (first line) and indent (rest). Blank lines stay blank. */
 /** A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source. */
 function diagram(source: string, width: number, ctx: Ctx): CodeRow[] {
   source = sanitise(source);
@@ -263,17 +275,18 @@ function diagram(source: string, width: number, ctx: Ctx): CodeRow[] {
       // No listing for this type: the (highlighted) source, with the error on top so it is not lost.
       const src = expandTabs(source);
       const code = (ctx.highlight?.(src, 'mermaid')) ?? src.split('\n').map(l => [seg(l, PLAIN)]);
-      return frameLines([[seg(`image failed: ${status.error}`, theme.url)], [], ...code], 'mermaid', width);
+      return frameLines([[seg(`image failed: ${status.error}`, theme.url)], []].concat(code), 'mermaid', width);
     }
   }
   return renderCode(source, 'mermaid', width, ctx.highlight);
 }
 
+/** Prefix lines with a marker (first line) and indent (rest). Blank lines stay blank. */
 function prefixLines(lines: SLine[], first: Segment[], rest: Segment[]): SLine[] {
   return lines.map((l, i) => (i > 0 && !l.segs.length ? l : { ...l, segs: [...(i === 0 ? first : rest), ...l.segs] }));
 }
 
-const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/;
+const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i;
 
 function blockquote(node: Blockquote, width: number, ctx: Ctx): SLine[] {
   let children = node.children;
@@ -283,7 +296,7 @@ function blockquote(node: Blockquote, width: number, ctx: Ctx): SLine[] {
   if (first?.type === 'paragraph' && first.children[0]?.type === 'text') {
     const m = ALERT.exec(first.children[0].value);
     if (m) {
-      const kind = m[1]!;
+      const kind = m[1]!.toUpperCase();
       barStyle = { fg: theme.alert[kind]!.fg ?? 7 };
       const rest = first.children[0].value.slice(m[0].length);
       const para: Paragraph = { ...first, children: [{ type: 'text', value: rest }, ...first.children.slice(1)] };
@@ -292,8 +305,7 @@ function blockquote(node: Blockquote, width: number, ctx: Ctx): SLine[] {
       out.push({ segs: [seg(kind, theme.alert[kind]!)], kind: 'text', block: ctx.nextBlock++, source: sourceOf(first) });
     }
   }
-  const inner = blocks(children, Math.max(1, width - 2), ctx, false);
-  out.push(...inner);
+  pushAll(out, blocks(children, Math.max(1, width - 2), ctx, false));
   const bar = [seg('▌ ', barStyle)];
   const bareBar = [seg('▌', barStyle)];
   return out.map(l => ({ ...l, segs: [...(l.segs.length ? bar : bareBar), ...l.segs] }));
@@ -320,7 +332,7 @@ function list(node: List, width: number, ctx: Ctx): SLine[] {
     let inner = blocks(item.children, Math.max(1, width - mw), ctx, itemTight);
     if (!inner.length) inner = [{ segs: [], kind: 'text', block: ctx.nextBlock++, source: sourceOf(item) }];
     if (out.length && !tight) out.push(blank());
-    out.push(...prefixLines(inner, marker, indent));
+    pushAll(out, prefixLines(inner, marker, indent));
   });
   ctx.listDepth--;
   return out;
@@ -330,7 +342,7 @@ function frontMatter(value: string, kind: string, width: number, node: Positione
   const lines: Segment[][] = [];
   const label = ` ${kind} front matter `;
   lines.push([seg('┄'.repeat(2), theme.frontMatter), seg(label, theme.frontMatterLabel), seg('┄'.repeat(Math.max(0, width - textWidth(label) - 2)), theme.frontMatter)]);
-  for (const l of sanitise(value).split('\n')) lines.push(...hardWrap([seg(expandTabs(l), theme.frontMatter)], width));
+  for (const l of sanitise(value).split('\n')) pushAll(lines, hardWrap([seg(expandTabs(l), theme.frontMatter)], width));
   lines.push([seg('┄'.repeat(Math.max(1, width)), theme.frontMatter)]);
   return leaf(lines, 'frontmatter', node, ctx);
 }
@@ -350,9 +362,7 @@ function renderFootnotes(width: number, ctx: Ctx): SLine[] {
     const label = `[${n}] `;
     const inner = blocks(def.children, Math.max(1, width - label.length), ctx, true);
     const lines = inner.length ? inner : [{ segs: [], kind: 'footnote' as LineKind, block: ctx.nextBlock++, source: sourceOf(def) }];
-    out.push(...prefixLines(lines, [seg(label, theme.footnoteLabel)], [seg(' '.repeat(label.length), PLAIN)]).map(l => (FRAMED.has(l.kind) ? l : { ...l, kind: 'footnote' as LineKind })));
+    pushAll(out, prefixLines(lines, [seg(label, theme.footnoteLabel)], [seg(' '.repeat(label.length), PLAIN)]).map(l => (FRAMED.has(l.kind) ? l : { ...l, kind: 'footnote' as LineKind })));
   }
   return out;
 }
-
-export { merge };

@@ -1,6 +1,6 @@
 // GFM tables with box-drawing borders, content-derived column widths and cell wrapping.
 import type { Table } from 'mdast';
-import { padRight, seg, segmentsWidth, textWidth, type Segment, PLAIN, merge } from '../style/text.js';
+import { maxOf, padRight, pushAll, seg, segmentsWidth, textWidth, type Segment, PLAIN, merge } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import { renderInline, type InlineContext } from './inline.js';
 import { wrapSegments } from './wrap.js';
@@ -11,7 +11,7 @@ const MIN_COL = 3;
 export function renderTable(table: Table, width: number, ctx: InlineContext, wrap = true): Segment[][] {
   const rows = table.children;
   if (!rows.length) return [];
-  const cols = Math.max(...rows.map(r => r.children.length));
+  const cols = maxOf(rows.map(r => r.children.length));
   const align = table.align ?? [];
   const cells: Segment[][][] = rows.map((r, ri) =>
     Array.from({ length: cols }, (_, ci) => {
@@ -22,14 +22,14 @@ export function renderTable(table: Table, width: number, ctx: InlineContext, wra
   );
 
   // Natural widths, then shrink the widest columns until the table fits.
-  const natural = Array.from({ length: cols }, (_, ci) => Math.max(1, ...cells.map(r => segmentsWidth(r[ci]!))));
+  const natural = Array.from({ length: cols }, (_, ci) => maxOf(cells.map(r => segmentsWidth(r[ci]!)), 1));
   const chrome = cols + 1 + 2 * cols; // borders + one space padding each side
   const available = width - chrome;
   const widths = natural.slice();
-  if (wrap && available < cols * MIN_COL) return renderStacked(cells, width, ctx);
+  if (wrap && available < cols * MIN_COL) return renderStacked(cells, width);
   // Floor per column: its longest word, so words stay whole for as long as possible.
   const minWord = Array.from({ length: cols }, (_, ci) =>
-    Math.max(MIN_COL, ...cells.map(r => Math.max(0, ...r[ci]!.flatMap(s => s.text.split(' ')).map(w => textWidth(w))))));
+    maxOf(cells.map(r => maxOf(r[ci]!.flatMap(s => s.text.split(' ')).map(w => textWidth(w)))), MIN_COL));
   let total = widths.reduce((a, b) => a + b, 0);
   const shrink = (floor: (ci: number) => number): void => {
     while (total > available) {
@@ -50,7 +50,7 @@ export function renderTable(table: Table, width: number, ctx: InlineContext, wra
   out.push(hline('┌', '┬', '┐'));
   cells.forEach((row, ri) => {
     const wrapped = row.map((c, ci) => (c.length ? wrapSegments(c, widths[ci]!) : [[]]));
-    const height = Math.max(...wrapped.map(w => w.length));
+    const height = maxOf(wrapped.map(w => w.length));
     for (let li = 0; li < height; li++) {
       const line: Segment[] = [seg('│', border)];
       for (let ci = 0; ci < cols; ci++) {
@@ -78,16 +78,16 @@ function alignCell(segs: Segment[], width: number, align: 'left' | 'right' | 'ce
 }
 
 /** Fallback for panes too narrow for a bordered table: "header: value" lines per row. */
-function renderStacked(cells: Segment[][][], width: number, _ctx: InlineContext): Segment[][] {
+function renderStacked(cells: Segment[][][], width: number): Segment[][] {
   const out: Segment[][] = [];
   const header = cells[0]!;
   cells.slice(1).forEach((row, ri) => {
     if (ri > 0) out.push([]);
     row.forEach((cell, ci) => {
       const label = header[ci]?.length ? [...header[ci]!.map(s => seg(s.text, merge(s.style, theme.tableHeader))), seg(': ', theme.tableBorder)] : [];
-      out.push(...wrapSegments([...label, ...cell], width));
+      pushAll(out, wrapSegments([...label, ...cell], width));
     });
   });
-  if (cells.length === 1) header.forEach(cell => out.push(...wrapSegments(cell, width)));
+  if (cells.length === 1) header.forEach(cell => pushAll(out, wrapSegments(cell, width)));
   return out;
 }

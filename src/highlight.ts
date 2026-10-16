@@ -74,9 +74,16 @@ const sentinelTheme: ThemeRegistrationRaw = {
 
 export type HighlightFn = (code: string, lang: string) => Segment[][] | null;
 
+/** Blocks kept in the token cache; a document rarely has more, and a resize re-highlights all of them. */
+const CACHE_BLOCKS = 512;
+
 export class Highlighter {
   private core: HighlighterCore | null = null;
   private loading = new Map<string, Promise<void>>();
+  // Tokens do not depend on the width, yet every re-layout (resize, `w`, a diagram arriving, a
+  // file change) renders every block again: a 5,000-line document spent twice as long highlighting
+  // as laying out. Keyed by language and code, oldest entry dropped first.
+  private readonly cache = new Map<string, Segment[][]>();
 
   /** Import shiki and register the sentinel theme. Cheap (~20 ms), no languages yet. */
   async init(): Promise<void> {
@@ -129,9 +136,15 @@ export class Highlighter {
   highlight: HighlightFn = (code, lang) => {
     const id = this.resolve(lang);
     if (!id || !this.core || !this.isLoaded(id)) return null;
+    const key = `${id}\0${code}`;
+    const hit = this.cache.get(key);
+    if (hit) return hit;
     try {
       const lines = this.core.codeToTokensBase(code, { lang: id, theme: THEME_NAME });
-      return lines.map(toks => toks.map(t => seg(t.content, decode(t.color, t.fontStyle))));
+      const segs = lines.map(toks => toks.map(t => seg(t.content, decode(t.color, t.fontStyle))));
+      if (this.cache.size >= CACHE_BLOCKS) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(key, segs);
+      return segs;
     } catch {
       return null;
     }

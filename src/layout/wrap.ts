@@ -1,5 +1,5 @@
 // Width-aware wrapping of styled segments.
-import { graphemes, seg, textWidth, type Segment, type Style } from '../style/text.js';
+import { graphemes, pushAll, seg, textWidth, type Segment, type Style } from '../style/text.js';
 
 interface Atom { text: string; style: Style; width: number; space: boolean }
 
@@ -54,7 +54,7 @@ export function wrapSegments(segs: readonly Segment[], width: number): Segment[]
       if (p) paragraphs[paragraphs.length - 1]!.push(seg(p, s.style));
     });
   }
-  for (const para of paragraphs) out.push(...wrapParagraph(para, width));
+  for (const para of paragraphs) pushAll(out, wrapParagraph(para, width));
   return out;
 }
 
@@ -77,7 +77,7 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
       if (wordW > width) {
         const parts = hardSplit(word, width);
         const last = parts.pop()!;
-        lines.push(...parts);
+        pushAll(lines, parts);
         line = last; lineW = textWidthOf(last);
       } else {
         line.push(...word.map(a => seg(a.text, a.style))); lineW = wordW;
@@ -92,7 +92,7 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
       if (wordW > width) {
         const parts = hardSplit(word, width);
         const last = parts.pop()!;
-        lines.push(...parts);
+        pushAll(lines, parts);
         line = last; lineW = textWidthOf(last);
       } else {
         line.push(...word.map(a => seg(a.text, a.style))); lineW = wordW;
