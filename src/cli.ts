@@ -178,7 +178,11 @@ async function main(): Promise<void> {
   printTimings();
 }
 
-main().catch(err => {
-  leaveAllScreens(); // printed on the normal screen, or the exit hook would wipe it with the alternate one
+/** Printed on the normal screen, or the exit hook would wipe it with the alternate one. Also for a throw inside a key handler or a timer, which bypasses `main`. */
+const crash = (err: unknown) => {
+  leaveAllScreens();
   die(String((err as Error).stack ?? err));
-});
+};
+process.on('uncaughtException', crash);
+process.on('unhandledRejection', crash);
+main().catch(crash);

@@ -5,7 +5,12 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { editorCommand, editOutcome, shellWords, sourceLineAt, sourceLineFrom } from '../src/nav/editor.js';
+import { editorCommand, editOutcome, shellWords } from '../src/nav/editor.js';
+import { anchorAt, exactLines } from '../src/nav/anchor.js';
+
+// The viewer's two uses of the row → source-line model, as it writes them.
+const sourceLineAt = (lines: readonly Line[], i: number): number | null => exactLines(lines)[i] ?? null;
+const sourceLineFrom = (lines: readonly Line[], top: number): number => anchorAt(lines, top)?.line ?? 1;
 
 const lay = (md: string, width = 40, wrap = true): Line[] => layout(parseMarkdown(md), { width, color: false, wrap });
 

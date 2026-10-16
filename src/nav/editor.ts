@@ -1,9 +1,7 @@
-// Hand-off to the user's editor (`e`): which command to run, at which source line, and how to word
-// the outcome. Pure pieces with unit tests, plus the one function that spawns the editor.
+// Hand-off to the user's editor (`e`): which command to run and how to word the outcome. Pure
+// pieces with unit tests, plus the one function that spawns the editor.
 import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
-import type { Line } from '../layout/index.js';
-import { exactLines } from './anchor.js';
 
 export interface EditorCommand {
   /** The editor string as the user wrote it ($VISUAL, $EDITOR or `vi`). */
@@ -79,28 +77,6 @@ export function editorCommand(env: NodeJS.ProcessEnv, file: string, line: number
   else if (COLON.has(name)) args = [`${file}:${n}`];
   else args = [`+${n}`, file];
   return { editor, name, file: 'sh', argv: ['-c', `${editor} "$@"`, 'sh', ...args], args };
-}
-
-/**
- * The exact source line (1-based) of laid-out line `i`, as precisely as the line model allows:
- * - inside a code block, the code line itself (soft-wrap continuations count as their line; the
- *   top border is the opening fence, the bottom border the closing one);
- * - anywhere else, the first source line of the block (a wrapped paragraph or table row does not
- *   record which source line each screen row came from).
- * Null for lines with no source (blank separators, the footnote rule).
- */
-export function sourceLineAt(lines: readonly Line[], i: number): number | null {
-  return exactLines(lines)[i] ?? null;
-}
-
-/** The source line of the first line at or below `top` that has one; 1 when none does. */
-export function sourceLineFrom(lines: readonly Line[], top: number): number {
-  const exact = exactLines(lines);
-  for (let i = Math.max(0, top); i < lines.length; i++) {
-    const s = exact[i];
-    if (s !== null && s !== undefined) return s;
-  }
-  return 1;
 }
 
 export interface EditorExit {

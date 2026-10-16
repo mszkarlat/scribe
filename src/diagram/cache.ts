@@ -31,7 +31,11 @@ export function cacheKey(parts: unknown): string {
 
 export class DiagramCache {
   private memory = new Map<string, Rendered>();
-  constructor(private readonly dir: string = cacheDir(), private readonly disk = true) {}
+  constructor(
+    private readonly dir: string = cacheDir(),
+    private readonly disk = true,
+    private readonly limits = { entries: DISK_ENTRIES, bytes: DISK_BYTES },
+  ) {}
 
   get(key: string): Rendered | undefined {
     const hit = this.memory.get(key);
@@ -70,16 +74,23 @@ export class DiagramCache {
     }
   }
 
-  /** Keep the disk cache bounded: every width, theme and edit of a diagram adds an image, and nothing else removes one. */
+  /**
+   * Keep the disk cache bounded: every width, theme and edit of a diagram adds an image, and
+   * nothing else removes one. Another scribe may be pruning at the same time, so a file that has
+   * gone between the listing and its stat is skipped, not an error.
+   */
   private prune(): void {
-    const names = readdirSync(this.dir).filter(n => n.endsWith('.png'));
-    if (names.length <= DISK_ENTRIES) return;
-    const files = names.map(n => { const st = statSync(join(this.dir, n)); return { n, used: st.mtimeMs, size: st.size }; });
-    files.sort((a, b) => a.used - b.used);
+    const files: { n: string; used: number; size: number }[] = [];
+    for (const n of readdirSync(this.dir)) {
+      if (!n.endsWith('.png')) continue;
+      try { const st = statSync(join(this.dir, n)); files.push({ n, used: st.mtimeMs, size: st.size }); } catch { /* pruned by another process */ }
+    }
     let count = files.length;
     let bytes = files.reduce((sum, f) => sum + f.size, 0);
+    if (count <= this.limits.entries && bytes <= this.limits.bytes) return;
+    files.sort((a, b) => a.used - b.used);
     for (const f of files) {
-      if (count <= DISK_ENTRIES && bytes <= DISK_BYTES) break;
+      if (count <= this.limits.entries && bytes <= this.limits.bytes) break;
       rmSync(join(this.dir, f.n), { force: true });
       rmSync(join(this.dir, f.n.replace(/\.png$/, '.json')), { force: true });
       count--; bytes -= f.size;

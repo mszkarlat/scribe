@@ -61,17 +61,3 @@ describe('reading anchor', () => {
     expect(stripAnsi(shorter[topFor(shorter, anchor)]!.text)).toMatch(/codeline 200|```|╰/);
   });
 });
-
-describe('exactLines', () => {
-  it('agrees with sourceLineAt on every row of the fixtures', async () => {
-    const { sourceLineAt } = await import('../src/nav/editor.js');
-    const { exactLines } = await import('../src/nav/anchor.js');
-    const { fixtureFiles, readFixture } = await import('./helpers.js');
-    for (const f of fixtureFiles()) {
-      for (const w of [40, 80]) {
-        const lines = lay(readFixture(f), w);
-        expect(exactLines(lines), `${f} @${w}`).toEqual(lines.map((_, i) => sourceLineAt(lines, i)));
-      }
-    }
-  });
-});

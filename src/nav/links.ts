@@ -97,7 +97,7 @@ function decode(s: string): string {
  */
 export function resolveTarget(url: string, docPath: string, fs: TargetFs = nodeFs): Target {
   if (url.startsWith('#')) return { kind: 'anchor', id: decode(url.slice(1)) };
-  if (url.startsWith('//')) return { kind: 'open', target: 'https:' + url };
+  if (url.startsWith('//')) url = 'https:' + url; // protocol-relative: checked and canonicalised like any https link
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
   if (scheme) {
     if (!OPEN_SCHEMES.has(scheme)) return { kind: 'refused', target: url, reason: `${scheme}: links are not opened` };
@@ -116,8 +116,8 @@ export function resolveTarget(url: string, docPath: string, fs: TargetFs = nodeF
   return { kind: 'open', target: real };
 }
 
-/** The parameters a mail client needs; anything else is dropped (some clients have honoured `attach=` and attached a local file). */
-const MAILTO_PARAMS = ['subject', 'body', 'cc', 'bcc'];
+/** The header fields a mail client needs (RFC 6068); anything else is dropped (some clients have honoured `attach=` and attached a local file). */
+const MAILTO_PARAMS = new Set(['to', 'subject', 'body', 'cc', 'bcc']);
 
 /**
  * A web or mail URL in its canonical form (`new URL` serialisation: spaces and quotes percent-encoded,
@@ -128,10 +128,11 @@ function webTarget(url: string): string | null {
   let u: URL;
   try { u = new URL(url); } catch { return null; }
   if (u.protocol === 'mailto:') {
-    const kept = MAILTO_PARAMS.flatMap(k => { const v = u.searchParams.get(k); return v === null ? [] : [`${k}=${encodeURIComponent(v)}`]; });
+    // Split by hand: URLSearchParams would read `subject=C++` as "C  " (a `+` is literal in a mailto).
+    const kept = u.search.slice(1).split('&').filter(p => MAILTO_PARAMS.has(p.split('=')[0]!.toLowerCase()));
     return `mailto:${u.pathname}${kept.length ? '?' + kept.join('&') : ''}`;
   }
-  return u.hostname ? u.href : null;
+  return u.href; // `new URL` rejects an http(s) URL without a host
 }
 
 const isUrl = (target: string): boolean => /^(https?|mailto):/i.test(target);
@@ -144,7 +145,7 @@ const isUrl = (target: string): boolean => /^(https?|mailto):/i.test(target);
 export function describeTarget(target: string): string {
   if (!isUrl(target)) return target;
   const u = new URL(target);
-  if (u.protocol === 'mailto:') return `mail to ${u.pathname}`;
+  if (u.protocol === 'mailto:') return `mail to ${decode(u.pathname)}`;
   return `${u.hostname} (${target})`;
 }
 

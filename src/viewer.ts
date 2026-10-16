@@ -19,7 +19,7 @@ import { assignHints, describeTarget, hintCount, hintPrompt, openExternal, resol
 import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
 import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
 import { copyWithTool, osc52 } from './nav/clipboard.js';
-import { editorCommand, editOutcome, runEditor, sourceLineAt, sourceLineFrom, type EditorExit } from './nav/editor.js';
+import { editorCommand, editOutcome, runEditor, type EditorExit } from './nav/editor.js';
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
@@ -539,7 +539,7 @@ export class Viewer {
       const exact = exactLines(this.lines);
       for (let i = this.top; i < end; i++) if (exact[i] === this.clickSource) return this.clickSource;
     }
-    return sourceLineFrom(this.lines, this.top);
+    return anchorAt(this.lines, this.top)?.line ?? 1;
   }
 
   /**
@@ -586,9 +586,9 @@ export class Viewer {
     if (!hunks) {
       if (changed) this.clickSource = null;
       this.clearSelection();
-      this.relayout(); // keeps the content at the top (or the end in follow mode), as for a file change
+      this.guarded(() => this.relayout()); // keeps the content at the top (or the end in follow mode), as for a file change
     }
-    if (parseError) return this.notify(`could not parse the edited file, keeping last render: ${parseError}`, 4000);
+    if (parseError) return this.notify(`could not show the edited file, keeping last render: ${parseError}`, 4000);
     const outcome = editOutcome(cmd, exit, changed, handed && source === null);
     if (hunks?.length) return this.notifyChange(outcome, outcome, hunks, 4000);
     this.notify(outcome, 4000);
@@ -661,7 +661,7 @@ export class Viewer {
       const repeat = now - c.time < MULTI_CLICK_MS && c.line === pos.line && Math.abs(c.col - pos.col) <= 1;
       const count = repeat ? (c.count % 3) + 1 : 1;
       this.lastClick = { time: now, line: pos.line, col: pos.col, count };
-      this.clickSource = sourceLineAt(this.lines, pos.line);
+      this.clickSource = exactLines(this.lines)[pos.line] ?? null;
       const line = this.lines[pos.line]!;
       this.selection = { anchor: pos, head: pos };
       this.dragged = false;

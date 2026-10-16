@@ -77,12 +77,16 @@ describe('links', () => {
     expect(resolveTarget('https://x.command', '/d/x.md')).toEqual({ kind: 'open', target: 'https://x.command/' });
     expect(resolveTarget('https://Good.Example/a b', '/d/x.md')).toEqual({ kind: 'open', target: 'https://good.example/a%20b' });
     expect(resolveTarget('https://', '/d/x.md')).toMatchObject({ kind: 'refused', reason: 'malformed URL' });
+    expect(resolveTarget('//x.example/a b', '/d/x.md')).toEqual({ kind: 'open', target: 'https://x.example/a%20b' });
+    expect(resolveTarget('//', '/d/x.md')).toMatchObject({ kind: 'refused', reason: 'malformed URL' });
   });
 
   it('keeps only the mail parameters a client needs', () => {
     expect(resolveTarget('mailto:a@b.c?subject=hi&attach=/etc/passwd&body=x&attachment=~/.ssh/id_rsa', '/d/x.md'))
       .toEqual({ kind: 'open', target: 'mailto:a@b.c?subject=hi&body=x' });
     expect(resolveTarget('mailto:a@b.c', '/d/x.md')).toEqual({ kind: 'open', target: 'mailto:a@b.c' });
+    expect(resolveTarget('mailto:?to=a@b.c&subject=C%2B%2B+and+c', '/d/x.md')).toEqual({ kind: 'open', target: 'mailto:?to=a@b.c&subject=C%2B%2B+and+c' });
+    expect(describeTarget('mailto:a%40b.c')).toBe('mail to a@b.c');
   });
 
   it('names the real host first when saying what it opens', () => {
@@ -107,13 +111,18 @@ describe('files', () => {
   it('keeps the disk cache bounded', () => {
     const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
     try {
-      const cache = new DiagramCache(dir, true);
-      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(16)]);
-      for (let i = 0; i < 300; i++) cache.set(`k${i}`, { png, cols: 1, rows: 1, width: 1, height: 1 });
-      const names = readdirSync(dir);
-      expect(names.filter(n => n.endsWith('.png')).length).toBeLessThanOrEqual(256);
-      expect(names.filter(n => n.endsWith('.json')).length).toBe(names.filter(n => n.endsWith('.png')).length);
-      expect(cache.get('k299')).toBeTruthy();
+      const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(1020)]);
+      const entry = { png, cols: 1, rows: 1, width: 1, height: 1 };
+      const pngs = () => readdirSync(dir).filter(n => n.endsWith('.png'));
+      const byCount = new DiagramCache(dir, true, { entries: 20, bytes: Infinity });
+      for (let i = 0; i < 30; i++) byCount.set(`k${i}`, entry);
+      expect(pngs().length).toBe(20);
+      expect(readdirSync(dir).filter(n => n.endsWith('.json')).length).toBe(20);
+      expect(new DiagramCache(dir, true).get('k29')).toBeTruthy(); // the newest survives, on disk
+      expect(new DiagramCache(dir, true).get('k0')).toBeUndefined();
+      const byBytes = new DiagramCache(dir, true, { entries: Infinity, bytes: 10 * 1024 });
+      byBytes.set('big', entry);
+      expect(pngs().length).toBe(10);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

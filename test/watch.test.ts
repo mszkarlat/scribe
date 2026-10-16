@@ -54,7 +54,7 @@ describe('watchFile', () => {
     await settle(200);
     const p = next();
     writeFileSync(file, '');
-    await settle(20);
+    await settle(100); // past the 50 ms debounce (so the empty read happens) and within the 150 ms retry
     writeFileSync(file, '# filled\n');
     expect(await p).toBe('# filled\n');
     expect(changes).not.toContain('');
