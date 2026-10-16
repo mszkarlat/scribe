@@ -16,8 +16,11 @@ export interface RenderRequest {
   cellH: number;
 }
 
+/** The most pixels one raster may have (RGBA, so 16 M px is 64 MB): a HiDPI cell size and a tall diagram would otherwise ask for 500 MB. */
+const MAX_PIXELS = 16_000_000;
+
 /** Mermaid text that beautiful-mermaid can draw (C4 translated to a flowchart). */
-export function drawableSource(source: string, colors?: { bg: string; fg: string }): string {
+function drawableSource(source: string, colors?: { bg: string; fg: string }): string {
   const d = detectDiagram(source);
   if (d.type === 'c4') return c4ToFlowchart(parseC4(source), colors);
   return source;
@@ -37,7 +40,8 @@ export function renderDiagram(req: RenderRequest): Rendered {
   const boxW = cols * req.cellW;
   // The terminal stretches the image to the cell box, so pad the drawing to the box's aspect ratio.
   svg = fitViewBoxAspect(svg, boxW / (rows * req.cellH));
-  // Render at 2× the cell box for crisp text on high-density displays.
-  const r = rasterise(svg, boxW * 2);
+  // Render at 2× the cell box for crisp text on high-density displays, within the pixel budget.
+  const aspect = boxW / (rows * req.cellH);
+  const r = rasterise(svg, Math.min(boxW * 2, Math.sqrt(MAX_PIXELS * aspect)));
   return { png: r.png, cols, rows, width: r.width, height: r.height };
 }

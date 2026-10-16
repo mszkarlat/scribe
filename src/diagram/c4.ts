@@ -1,4 +1,5 @@
 // C4 (Context / Container / Component) → flowchart, plus the parsed model for the text listing.
+import { blend } from './svg.js';
 
 export type C4Kind = 'person' | 'system' | 'container' | 'component';
 export type C4Shape = 'box' | 'db' | 'queue';
@@ -153,19 +154,6 @@ function nodeSyntax(el: C4Element): string {
 }
 
 export interface C4Colors { bg: string; fg: string }
-
-function hexToRgb(c: string): [number, number, number] {
-  const h = c.replace('#', '');
-  const f = h.length === 3 ? [...h].map(x => x + x).join('') : h;
-  return [0, 2, 4].map(i => parseInt(f.slice(i, i + 2), 16) || 0) as [number, number, number];
-}
-
-/** Blend `a` towards `b` by `p` (0..1). */
-function blend(a: string, b: string, p: number): string {
-  const ra = hexToRgb(a);
-  const rb = hexToRgb(b);
-  return '#' + ra.map((v, i) => Math.round(v + (rb[i]! - v) * p).toString(16).padStart(2, '0')).join('');
-}
 
 /** Translate a C4 model into flowchart source that beautiful-mermaid can draw. */
 export function c4ToFlowchart(model: C4Model, colors?: C4Colors): string {

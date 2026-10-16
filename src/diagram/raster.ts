@@ -13,7 +13,7 @@ const FONT_CANDIDATES = [
 
 let fontConfig: { loadSystemFonts: boolean; fontFiles?: string[]; defaultFontFamily: string } | null = null;
 
-export function fontOptions() {
+function fontOptions() {
   if (fontConfig) return fontConfig;
   const found = FONT_CANDIDATES.find(([file]) => existsSync(file));
   fontConfig = found

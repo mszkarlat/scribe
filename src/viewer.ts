@@ -464,6 +464,7 @@ export class Viewer {
     if (this.suspended) return;
     if (key.kind === 'wheel') return this.onWheel(key);
     if (key.kind === 'mouse') return this.onMouse(key);
+    if (key.kind === 'paste') return this.onPaste(key.text);
     if (key.ctrl && key.name === 'c') return this.quit();
     switch (this.mode) {
       case 'help': this.mode = 'normal'; return this.paint();
@@ -754,6 +755,13 @@ export class Viewer {
   }
 
   // ---- search ----
+
+  /** Pasted text goes into the search prompt (its first line) and nowhere else: it is never keystrokes. */
+  private onPaste(text: string): void {
+    if (this.mode !== 'search') return;
+    this.prompt += sanitise(text.split('\n')[0]!.replace(/\t/g, ' '));
+    this.paint();
+  }
 
   private searchKey(key: Key & { kind: 'key' }): void {
     if (key.name === 'escape') { this.mode = 'normal'; return this.paint(); }

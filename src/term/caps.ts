@@ -12,7 +12,7 @@ export interface Caps {
   bg: string | null;
 }
 
-export const DEFAULT_CAPS: Caps = { graphics: false, cellW: 8, cellH: 16, fg: null, bg: null };
+const DEFAULT_CAPS: Caps = { graphics: false, cellW: 8, cellH: 16, fg: null, bg: null };
 
 // No `q` key here: q=1 or q=2 would tell the terminal to suppress the very OK reply we are waiting for.
 const KITTY_QUERY = '\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\';
@@ -32,6 +32,11 @@ function xColor(spec: string): string | null {
   }
   const to8 = (s: string) => s.padEnd(4, s[0]).slice(0, 2);
   return `#${to8(m[1]!)}${to8(m[2]!)}${to8(m[3]!)}`.toLowerCase();
+}
+
+/** A cell size in px as reported, within what a real display has; the default for anything else. */
+function clampPx(n: number, fallback: number, max: number): number {
+  return Number.isFinite(n) && n >= 2 && n <= max ? n : fallback;
 }
 
 export class CapsProbe {
@@ -87,7 +92,7 @@ export class CapsProbe {
     let ours = true;
     let da1 = false;
     if ((m = /^\x1b_Gi=31;([^\x1b\x07]*)(?:\x1b\\|\x07)$/.exec(seq))) this.result.graphics = m[1]!.startsWith('OK');
-    else if ((m = /^\x1b\[6;(\d+);(\d+)t$/.exec(seq))) { this.result.cellH = Number(m[1]) || 16; this.result.cellW = Number(m[2]) || 8; }
+    else if ((m = /^\x1b\[6;(\d+);(\d+)t$/.exec(seq))) { this.result.cellH = clampPx(Number(m[1]), 16, 256); this.result.cellW = clampPx(Number(m[2]), 8, 128); }
     else if ((m = /^\x1b\](10|11);([^\x07\x1b]*)(?:\x07|\x1b\\)$/.exec(seq))) this.result[m[1] === '10' ? 'fg' : 'bg'] = xColor(m[2]!);
     else if (/^\x1b\[\?[\d;]*c$/.test(seq)) da1 = true;
     else ours = false;

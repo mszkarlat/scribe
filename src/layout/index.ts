@@ -252,6 +252,9 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
   }
 }
 
+/** A renderer's error message as one line of plain text (a module loader's message has a stack in it). */
+const oneLine = (s: string) => sanitise(s).replace(/\s+/g, ' ').trim();
+
 /** A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source. */
 function diagram(source: string, width: number, ctx: Ctx): CodeRow[] {
   source = sanitise(source);
@@ -268,14 +271,14 @@ function diagram(source: string, width: number, ctx: Ctx): CodeRow[] {
     const listing = diagramListing(source);
     if (listing) {
       const lines = listing.lines.slice();
-      if (status?.state === 'failed') lines.unshift([seg(`image failed: ${status.error}`, theme.url)], []);
+      if (status?.state === 'failed') lines.unshift([seg(`image failed: ${oneLine(status.error)}`, theme.url)], []);
       return frameLines(lines, `${listing.title} · text`, width);
     }
     if (status?.state === 'failed') {
       // No listing for this type: the (highlighted) source, with the error on top so it is not lost.
       const src = expandTabs(source);
       const code = (ctx.highlight?.(src, 'mermaid')) ?? src.split('\n').map(l => [seg(l, PLAIN)]);
-      return frameLines([[seg(`image failed: ${status.error}`, theme.url)], []].concat(code), 'mermaid', width);
+      return frameLines([[seg(`image failed: ${oneLine(status.error)}`, theme.url)], []].concat(code), 'mermaid', width);
     }
   }
   return renderCode(source, 'mermaid', width, ctx.highlight);

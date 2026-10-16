@@ -23,16 +23,20 @@ function splitTop(s: string): string[] {
   return out;
 }
 
-function hex(c: string): [number, number, number] {
-  c = c.trim().replace('#', '');
-  if (c.length === 3) c = [...c].map(x => x + x).join('');
-  return [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16)) as [number, number, number];
+/** `#rgb` or `#rrggbb` as components, or null for anything else (`red`, `rgb(...)`, garbage). */
+export function hexToRgb(c: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const h = m[1]!.length === 3 ? [...m[1]!].map(x => x + x).join('') : m[1]!;
+  return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
 }
 
-function mix(a: string, p: number, b: string): string {
-  const ha = hex(a);
-  const hb = hex(b);
-  return '#' + ha.map((v, i) => Math.round(v * p + hb[i]! * (1 - p)).toString(16).padStart(2, '0')).join('');
+/** Blend `a` towards `b` by `p` (0..1). A colour that is not hex leaves `a` as it is. */
+export function blend(a: string, b: string, p: number): string {
+  const ra = hexToRgb(a);
+  const rb = hexToRgb(b);
+  if (!ra || !rb) return a;
+  return '#' + ra.map((v, i) => Math.round(v + (rb[i]! - v) * p).toString(16).padStart(2, '0')).join('');
 }
 
 function resolve(v: string, vars: Record<string, string>): string {
@@ -40,6 +44,7 @@ function resolve(v: string, vars: Record<string, string>): string {
     let i = v.lastIndexOf('var(');
     if (i >= 0) {
       const e = closeParen(v, i + 3);
+      if (e < 0) break; // unclosed: not CSS we can resolve (and slicing past it would double the string)
       const [name, ...fb] = splitTop(v.slice(i + 4, e));
       const val = vars[name!] ?? fb.join(',');
       v = v.slice(0, i) + (val || 'none') + v.slice(e + 1);
@@ -48,9 +53,10 @@ function resolve(v: string, vars: Record<string, string>): string {
     i = v.lastIndexOf('color-mix(');
     if (i >= 0) {
       const e = closeParen(v, i + 9);
+      if (e < 0) break;
       const [, a, b] = splitTop(v.slice(i + 10, e));
       const m = /^(\S+)\s+([\d.]+)%$/.exec(a ?? '');
-      const mixed = m && b ? mix(m[1]!, Number(m[2]) / 100, b.split(/\s+/)[0]!) : (a ?? '#888888');
+      const mixed = m && b ? blend(m[1]!, b.split(/\s+/)[0]!, 1 - Number(m[2]) / 100) : (a ?? '#888888');
       v = v.slice(0, i) + mixed + v.slice(e + 1);
       continue;
     }
@@ -68,9 +74,10 @@ export function inlineSvgVariables(svg: string): string {
   }
   const style = /<style>([\s\S]*?)<\/style>/.exec(svg)?.[1] ?? '';
   for (const m of style.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[m[1]!] = resolve(m[2]!.trim(), vars);
+  // Only where CSS lives: attribute values and <style> blocks. Label text may say "var(" too.
   let out = svg.replace(/@import[^;]+;/g, '');
   out = out.replace(/="([^"]*(?:var\(|color-mix\()[^"]*)"/g, (_, v: string) => `="${resolve(v, vars)}"`);
-  out = out.replace(/:\s*([^;{}]*(?:var\(|color-mix\()[^;{}]*);/g, (_, v: string) => `: ${resolve(v, vars)};`);
+  out = out.replace(/<style>[\s\S]*?<\/style>/g, block => block.replace(/:\s*([^;{}]*(?:var\(|color-mix\()[^;{}]*);/g, (_, v: string) => `: ${resolve(v, vars)};`));
   return out;
 }
 

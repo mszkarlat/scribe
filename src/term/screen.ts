@@ -7,6 +7,9 @@ const CURSOR_SHOW = '\x1b[?25h';
 // Button-event tracking (press, release, and motion while a button is held) with SGR coordinates.
 const MOUSE_ON = '\x1b[?1002h\x1b[?1006h';
 const MOUSE_OFF = '\x1b[?1006l\x1b[?1002l\x1b[?1000l';
+// Bracketed paste: pasted text arrives as one unit, never as keystrokes (`q` would quit, `e` would edit).
+const PASTE_ON = '\x1b[?2004h';
+const PASTE_OFF = '\x1b[?2004l';
 const SYNC_ON = '\x1b[?2026h';
 const SYNC_OFF = '\x1b[?2026l';
 const CLEAR_EOL = '\x1b[K';
@@ -36,7 +39,7 @@ export class Screen {
     if (this.active) return;
     this.active = true;
     activeScreens.add(this);
-    this.out.write(ALT_ON + CURSOR_HIDE + (this.opts.mouse ? MOUSE_ON : '') + '\x1b[2J');
+    this.out.write(ALT_ON + CURSOR_HIDE + PASTE_ON + (this.opts.mouse ? MOUSE_ON : '') + '\x1b[2J');
     process.on('exit', this.restore);
   }
 
@@ -49,7 +52,7 @@ export class Screen {
     activeScreens.delete(this);
     process.off('exit', this.restore);
     // Synchronous write so the terminal is restored even on abrupt exit.
-    const seq = extra + (this.opts.mouse ? MOUSE_OFF : '') + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;
+    const seq = extra + (this.opts.mouse ? MOUSE_OFF : '') + PASTE_OFF + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;
     try { writeSync((this.out as unknown as { fd: number }).fd, seq); } catch { this.out.write(seq); }
   }
 

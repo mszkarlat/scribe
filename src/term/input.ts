@@ -11,7 +11,9 @@ export type Key =
    * a CSI sequence that names no key (cursor and cell-size reports, device attributes). Never typed;
    * the capability probe reads its replies from these.
    */
-  | { kind: 'reply'; seq: string };
+  | { kind: 'reply'; seq: string }
+  /** Text pasted with bracketed paste on: typed into a prompt, never run as commands. */
+  | { kind: 'paste'; text: string };
 
 const CSI_KEYS: Record<string, string> = {
   A: 'up', B: 'down', C: 'right', D: 'left', H: 'home', F: 'end',
@@ -27,6 +29,9 @@ export const ESC_WAIT_MS = 50;
 export const SEQ_WAIT_MS = 500;
 /** A terminal string longer than this is not a reply we wait for: it is dropped. */
 const MAX_HELD = 4096;
+/** A paste longer than this is dropped: a pager has only the search prompt to paste into. */
+const MAX_PASTE = 65536;
+const PASTE_END = '\x1b[201~';
 
 /** ESC + one of these opens a string (APC, OSC, DCS, PM, SOS) ended by BEL or ESC \\. */
 const STRING_INTRO = new Set(['_', ']', 'P', '^', 'X']);
@@ -92,6 +97,14 @@ export class KeyDecoder {
         if (j >= s.length) break; // incomplete sequence: wait
         const body = s.slice(i + 2, j + 1);
         const whole = s.slice(i, j + 1);
+        if (body === '200~') {
+          // A paste: everything up to the end marker, held until it has all arrived.
+          const end = s.indexOf(PASTE_END, j + 1);
+          if (end < 0) { if (s.length - i > MAX_PASTE) i = s.length; break; }
+          keys.push({ kind: 'paste', text: s.slice(j + 1, end) });
+          i = end + PASTE_END.length;
+          continue;
+        }
         i = j + 1;
         const mouse = /^<(\d+);(\d+);(\d+)([Mm])$/.exec(body);
         if (mouse) {

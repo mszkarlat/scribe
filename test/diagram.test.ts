@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import stringWidth from 'string-width';
@@ -7,7 +7,7 @@ import { readFixture } from './helpers.js';
 import { detectDiagram } from '../src/diagram/detect.js';
 import { c4ToFlowchart, parseC4 } from '../src/diagram/c4.js';
 import { diagramListing } from '../src/diagram/fallback.js';
-import { inlineSvgVariables, svgSize } from '../src/diagram/svg.js';
+import { blend, inlineSvgVariables, svgSize } from '../src/diagram/svg.js';
 import { renderDiagram } from '../src/diagram/render.js';
 import { placeholderCells, transmitSequence, idSgr } from '../src/diagram/kitty.js';
 import { DiagramCache } from '../src/diagram/cache.js';
@@ -165,7 +165,7 @@ describe('Kitty encoding', () => {
   });
   it('layout shows the listing when images are disabled and the source while pending', () => {
     const tree = parseMarkdown('```mermaid\nstateDiagram-v2\n  A --> B: go\n```\n');
-    const listing = layout(tree, { width: 60, diagram: () => ({ state: 'disabled' }), diagramText: 'listing' });
+    const listing = layout(tree, { width: 60, diagram: () => ({ state: 'pending' }), diagramText: 'listing' });
     expect(stripAnsi(listing.map(l => l.text).join('\n'))).toContain('state diagram · text');
     const failed = layout(tree, { width: 60, diagram: () => ({ state: 'failed', error: 'boom' }) });
     expect(stripAnsi(failed.map(l => l.text).join('\n'))).toContain('image failed: boom');
@@ -176,17 +176,36 @@ describe('Kitty encoding', () => {
   });
 });
 
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest-of-png')]);
+
 describe('DiagramCache', () => {
   it('round-trips through disk', () => {
     const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
     try {
       const a = new DiagramCache(dir);
-      a.set('k', { png: Buffer.from('png-bytes'), cols: 3, rows: 2, width: 30, height: 20 });
+      a.set('k', { png: PNG, cols: 3, rows: 2, width: 30, height: 20 });
       const b = new DiagramCache(dir);
       const hit = b.get('k')!;
       expect(hit.cols).toBe(3);
-      expect(hit.png.toString()).toBe('png-bytes');
+      expect(hit.png.equals(PNG)).toBe(true);
       expect(new DiagramCache(dir, false).get('k')).toBeUndefined();
+      expect(readdirSync(dir).filter(f => f.endsWith('.tmp'))).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  // Review fix (2026-10-16): a damaged entry read as valid and made layout throw on every launch.
+  it('treats a damaged entry as a miss', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
+    try {
+      const write = (meta: object, png: Buffer = PNG) => {
+        writeFileSync(join(dir, 'k.json'), JSON.stringify(meta));
+        writeFileSync(join(dir, 'k.png'), png);
+        return new DiagramCache(dir).get('k');
+      };
+      expect(write({ cols: 3, rows: 400, width: 30, height: 20 })).toBeUndefined(); // past the placeholder table
+      expect(write({ cols: 0, rows: 2, width: 30, height: 20 })).toBeUndefined();
+      expect(write({ cols: 3, rows: 2 })).toBeUndefined();
+      expect(write({ cols: 3, rows: 2, width: 30, height: 20 }, Buffer.from('not a png at all'))).toBeUndefined();
+      expect(write({ cols: 3, rows: 2, width: 30, height: 20 })?.rows).toBe(2);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -246,5 +265,30 @@ describe('CapsProbe', () => {
     // A lone ESC is the decoder's to resolve (Escape after its short wait); the probe never holds it.
     expect(typedThrough(p, d, '\x1b')).toBe('');
     expect(d.flush()).toEqual([{ kind: 'key', name: 'escape' }]);
+  });
+});
+
+// Review fixes (2026-10-16): the SVG pass and the sequence listing on hostile input.
+describe('review fixes, diagrams', () => {
+  it('leaves CSS-looking label text alone and never grows on an unclosed paren', () => {
+    const svg = '<svg style="--gap: 4px"><style>.a { fill: var(--gap); }</style><text>a: var(b</text><text>CSS: var(--gap) and color-mix(in srgb, red 50%, blue);</text></svg>';
+    const out = inlineSvgVariables(svg);
+    expect(out.length).toBeLessThan(svg.length + 20);
+    expect(out).toContain('<text>a: var(b</text>');
+    expect(out).toContain('CSS: var(--gap) and color-mix(in srgb, red 50%, blue);');
+    expect(out).toContain('fill: 4px;');
+  });
+  it('blends hex colours and leaves other colours as they are', () => {
+    expect(blend('#000000', '#ffffff', 0.5)).toBe('#808080');
+    expect(blend('#000', '#fff', 1)).toBe('#ffffff');
+    expect(blend('red', '#fff', 0.5)).toBe('red');
+    expect(inlineSvgVariables('<svg><style>.a { fill: color-mix(in srgb, red 50%, #fff); }</style></svg>')).not.toContain('NaN');
+  });
+  it('lists a sequence diagram with a long arrow-less line in linear time', () => {
+    const src = 'sequenceDiagram\n  a' + ' '.repeat(80_000) + 'b\n  A->>B: hi';
+    const t0 = performance.now();
+    const lines = layout(parseMarkdown('```mermaid\n' + src + '\n```'), { width: 60, diagram: () => ({ state: 'pending' }), diagramText: 'listing' });
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(stripAnsi(lines.map(l => l.text).join('\n'))).toContain('hi');
   });
 });

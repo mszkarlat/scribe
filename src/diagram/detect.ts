@@ -32,8 +32,3 @@ export function detectDiagram(source: string): Detected {
   if (word === 'erDiagram') return { type: 'er', header };
   return { type: 'unknown', header };
 }
-
-/** Whether beautiful-mermaid can draw this type directly (C4 goes through the translator first). */
-export function renderable(type: DiagramType): boolean {
-  return type === 'flowchart' || type === 'state' || type === 'sequence' || type === 'class' || type === 'er' || type === 'c4';
-}

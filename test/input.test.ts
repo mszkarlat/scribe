@@ -164,3 +164,16 @@ describe('capability probe', () => {
     expect(n).toBe(1);
   });
 });
+
+// Review fix (2026-10-16): without bracketed paste, pasted text ran as commands (`q` quit, `e` edited).
+describe('bracketed paste', () => {
+  it('delivers a paste as one item, never as keys', () => {
+    expect(decodeKeys('\x1b[200~eq\nmore\x1b[201~')).toEqual([{ kind: 'paste', text: 'eq\nmore' }]);
+    expect(decodeKeys('j\x1b[200~q\x1b[201~k').map(k => k.kind)).toEqual(['key', 'paste', 'key']);
+  });
+  it('holds a paste split across reads until the end marker arrives', () => {
+    const d = new KeyDecoder();
+    expect(d.feed('\x1b[200~hel')).toEqual([]);
+    expect(d.feed('lo\x1b[201~')).toEqual([{ kind: 'paste', text: 'hello' }]);
+  });
+});
