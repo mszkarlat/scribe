@@ -1,11 +1,11 @@
 // mdast → Line[]: the pre-rendered document the viewer scrolls through.
 import type { Blockquote, Definition, FootnoteDefinition, List, ListItem, Paragraph, Root, RootContent } from 'mdast';
 import { walk } from '../document.js';
-import { expandTabs, pushAll, renderSegments, sanitise, seg, segmentsWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
+import { expandTabs, pushAll, renderSegments, sanitise, seg, segmentsWidth, splitByWidth, truncateSegments, type Segment, type Style, PLAIN, textWidth } from '../style/text.js';
 import { theme } from '../style/theme.js';
 import type { HighlightFn } from '../highlight.js';
 import { footnoteNumber, plainText, renderInline, type InlineContext, MAX_DEPTH, deepText } from './inline.js';
-import { hardWrap, wrapSegments } from './wrap.js';
+import { wrapSegments } from './wrap.js';
 import { frameLines, renderCode, type CodeRow } from './code.js';
 import { renderTable } from './table.js';
 import { diagramListing } from '../diagram/fallback.js';
@@ -92,7 +92,7 @@ export function layout(tree: Root, opts: LayoutOptions): Line[] {
   const ctx: Ctx = {
     definitions: new Map(),
     footnotes: new Map(),
-    highlight: opts.highlight,
+    highlight: opts.highlight && budgeted(opts.highlight),
     diagram: opts.diagram,
     diagramText: opts.diagramText ?? 'source',
     wrap: opts.wrap ?? true,
@@ -234,7 +234,7 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       return leaf(renderTable(node, width, ctx, ctx.wrap), 'table', node, ctx).map(l => ({ ...l, own: segmentsWidth(l.segs) }));
 
     case 'html':
-      return leaf(sanitise(node.value).split('\n').flatMap(l => hardWrap([seg(expandTabs(l), theme.html)], width)), 'html', node, ctx);
+      return leaf(sanitise(node.value).split('\n').flatMap(l => splitByWidth([seg(expandTabs(l), theme.html)], width)), 'html', node, ctx);
 
     case 'definition':
       return [];
@@ -246,7 +246,7 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
       const any = node as { type: string; value?: string; children?: RootContent[] };
       if (any.type === 'yaml' || any.type === 'toml') return frontMatter(any.value ?? '', any.type, width, node, ctx);
       if (any.children) return blocks(any.children, width, ctx, tight);
-      if (typeof any.value === 'string') return leaf(sanitise(any.value).split('\n').flatMap(l => hardWrap([seg(expandTabs(l), PLAIN)], width)), 'text', node, ctx);
+      if (typeof any.value === 'string') return leaf(sanitise(any.value).split('\n').flatMap(l => splitByWidth([seg(expandTabs(l), PLAIN)], width)), 'text', node, ctx);
       return [];
     }
   }
@@ -345,9 +345,25 @@ function frontMatter(value: string, kind: string, width: number, node: Positione
   const lines: Segment[][] = [];
   const label = ` ${kind} front matter `;
   lines.push([seg('┄'.repeat(2), theme.frontMatter), seg(label, theme.frontMatterLabel), seg('┄'.repeat(Math.max(0, width - textWidth(label) - 2)), theme.frontMatter)]);
-  for (const l of sanitise(value).split('\n')) pushAll(lines, hardWrap([seg(expandTabs(l), theme.frontMatter)], width));
+  for (const l of sanitise(value).split('\n')) pushAll(lines, splitByWidth([seg(expandTabs(l), theme.frontMatter)], width));
   lines.push([seg('┄'.repeat(Math.max(1, width)), theme.frontMatter)]);
   return leaf(lines, 'frontmatter', node, ctx);
+}
+
+/**
+ * Highlighting is bounded per block, but a document can hold any number of blocks: past this much
+ * time in one layout the remaining blocks are shown plain (cache hits cost nothing, so a second
+ * layout of the same document highlights more).
+ */
+const HIGHLIGHT_BUDGET_MS = 200;
+
+function budgeted(fn: HighlightFn): HighlightFn {
+  let spent = 0;
+  return (code, lang) => {
+    if (spent > HIGHLIGHT_BUDGET_MS) return null;
+    const t = performance.now();
+    try { return fn(code, lang); } finally { spent += performance.now() - t; }
+  };
 }
 
 /** Kinds that keep their own kind inside a footnote: selection, no-wrap and tests rely on them. */
@@ -355,17 +371,23 @@ const FRAMED = new Set<LineKind>(['code', 'table', 'diagram']);
 
 function renderFootnotes(width: number, ctx: Ctx): SLine[] {
   if (!ctx.footnoteDefs.size) return [];
-  // Referenced footnotes first in reference order, then unreferenced definitions.
-  const ids = [...ctx.footnotes.keys()].filter(id => ctx.footnoteDefs.has(id));
-  for (const id of ctx.footnoteDefs.keys()) if (!ctx.footnotes.has(id)) ids.push(id);
+  // Referenced footnotes first in reference order, then unreferenced definitions. A definition can
+  // reference a footnote of its own, which gets its number as it is met: the queue grows while it runs.
+  const ids: string[] = [];
+  const queued = new Set<string>();
+  const enqueue = (keys: Iterable<string>) => { for (const id of keys) if (ctx.footnoteDefs.has(id) && !queued.has(id)) { queued.add(id); ids.push(id); } };
+  enqueue(ctx.footnotes.keys());
   const out: SLine[] = [];
-  for (const id of ids) {
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!;
     const def = ctx.footnoteDefs.get(id)!;
     const n = footnoteNumber(ctx, id);
     const label = `[${n}] `;
     const inner = blocks(def.children, Math.max(1, width - label.length), ctx, true);
     const lines = inner.length ? inner : [{ segs: [], kind: 'footnote' as LineKind, block: ctx.nextBlock++, source: sourceOf(def) }];
     pushAll(out, prefixLines(lines, [seg(label, theme.footnoteLabel)], [seg(' '.repeat(label.length), PLAIN)]).map(l => (FRAMED.has(l.kind) ? l : { ...l, kind: 'footnote' as LineKind })));
+    enqueue(ctx.footnotes.keys());
+    if (i === ids.length - 1) enqueue(ctx.footnoteDefs.keys());
   }
   return out;
 }

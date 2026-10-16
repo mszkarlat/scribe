@@ -78,7 +78,8 @@ function renderNode(node: PhrasingContent, style: Style, ctx: InlineContext, out
       renderChildren(node.children, merge(style, theme.strike), ctx, out);
       return;
     case 'inlineCode':
-      out.push(seg(sanitise(node.value).replace(/\t/g, ' '), merge(style, theme.inlineCode)));
+      // A code span may cross a line ending in the source; it is one space in the span (CommonMark 6.1).
+      out.push(seg(sanitise(node.value).replace(/[\t\n]/g, ' '), merge(style, theme.inlineCode)));
       return;
     case 'break':
       out.push(seg('\n', PLAIN));
@@ -102,7 +103,7 @@ function renderNode(node: PhrasingContent, style: Style, ctx: InlineContext, out
     case 'imageReference': {
       const def = ctx.definitions.get(node.identifier.toLowerCase());
       if (def) renderImage(node.alt ?? '', def.url, style, out);
-      else out.push(seg(`![${node.alt ?? ''}]`, style));
+      else out.push(seg(`![${normaliseText(node.alt ?? '')}]`, style));
       return;
     }
     case 'footnoteReference':
@@ -138,8 +139,9 @@ function renderLink(children: readonly PhrasingContent[], url: string, style: St
 }
 
 function renderImage(alt: string, url: string, style: Style, out: Segment[]): void {
-  const href = url ? { href: url } : {};
-  out.push(seg(`▣ ${alt || 'image'}`, merge(style, { ...theme.image, ...href })));
+  // Inside a link (a badge), the link is what opens, not the image file.
+  const href = style.href ? {} : url ? { href: url } : {};
+  out.push(seg(`▣ ${normaliseText(alt) || 'image'}`, merge(style, { ...theme.image, ...href })));
   if (url) out.push(seg(` (${url})`, merge(style, { ...theme.url, ...href })));
 }
 

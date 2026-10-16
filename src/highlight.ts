@@ -75,16 +75,16 @@ const sentinelTheme: ThemeRegistrationRaw = {
 export type HighlightFn = (code: string, lang: string) => Segment[][] | null;
 
 /** Blocks kept in the token cache; a document rarely has more, and a resize re-highlights all of them. */
-const CACHE_BLOCKS = 512;
+const CACHE_BLOCKS = 1024;
 /**
  * Highlighting runs on the UI thread and TextMate grammars are super-linear on some input (one
  * 100 KB line of `a a a` took 85 s in java), so big blocks and long lines are shown plain, and
- * shiki stops working on a line after this many milliseconds (a grammar's first line, with its
- * regexes still cold, takes about 50 ms; past the limit the rest of the line is plain).
+ * shiki stops working on a line after this many milliseconds (its own default; past the limit the
+ * rest of the line is plain, so the limit is a backstop: the line cap is what bounds crafted input).
  */
 const MAX_HIGHLIGHT_CHARS = 64 * 1024;
 const MAX_LINE_CHARS = 2000;
-const LINE_TIME_MS = 200;
+const LINE_TIME_MS = 500;
 
 export class Highlighter {
   private core: HighlighterCore | null = null;
@@ -131,7 +131,9 @@ export class Highlighter {
       if (!p) {
         const importer = (bundledLanguages as Record<string, () => Promise<unknown>>)[id];
         if (!importer) continue;
-        p = core.loadLanguage(importer as never).then(() => { loadedAny = true; }).catch(() => undefined)
+        // A grammar's first use compiles its regexes (about 50 ms, more under load), which would
+        // otherwise land inside a paint and could trip shiki's per-line time limit on a real line.
+        p = core.loadLanguage(importer as never).then(() => { loadedAny = true; this.warm(id); }).catch(() => undefined)
           .finally(() => this.loading.delete(id));
         this.loading.set(id, p);
       }
@@ -141,13 +143,17 @@ export class Highlighter {
     return loadedAny;
   }
 
+  private warm(id: string): void {
+    try { this.core?.codeToTokensBase('x', { lang: id, theme: THEME_NAME }); } catch { /* the real call reports */ }
+  }
+
   /** Highlight `code` in language `lang` (a fence info string). Null if not highlightable yet, or too big to try. */
   highlight: HighlightFn = (code, lang) => {
     const id = this.resolve(lang);
     if (!id || !this.core || !this.isLoaded(id) || code.length > MAX_HIGHLIGHT_CHARS) return null;
     const key = `${id}\0${code}`;
     const hit = this.cache.get(key);
-    if (hit) return hit;
+    if (hit) { this.cache.delete(key); this.cache.set(key, hit); return hit; } // most recently used last
     try {
       const lines = this.core.codeToTokensBase(code, { lang: id, theme: THEME_NAME, tokenizeMaxLineLength: MAX_LINE_CHARS, tokenizeTimeLimit: LINE_TIME_MS });
       const segs = lines.map(toks => toks.map(t => seg(t.content, decode(t.color, t.fontStyle))));

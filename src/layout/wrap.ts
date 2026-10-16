@@ -81,8 +81,3 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
   if (line.length || !lines.length) lines.push(line);
   return lines;
 }
-
-/** Break segments purely by width, preserving every character (for code and verbatim text). */
-export function hardWrap(segs: readonly Segment[], width: number): Segment[][] {
-  return splitByWidth(segs, width);
-}

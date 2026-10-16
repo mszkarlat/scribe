@@ -29,7 +29,7 @@ export function renderTable(table: Table, width: number, ctx: InlineContext, wra
   if (wrap && available < cols * MIN_COL) return renderStacked(cells, width);
   // Floor per column: its longest word, so words stay whole for as long as possible.
   const minWord = Array.from({ length: cols }, (_, ci) =>
-    maxOf(cells.map(r => maxOf(r[ci]!.flatMap(s => s.text.split(' ')).map(w => textWidth(w)))), MIN_COL));
+    maxOf(cells.map(r => maxOf(r[ci]!.map(s => s.text).join('').split(' ').map(w => textWidth(w)))), MIN_COL));
   let total = widths.reduce((a, b) => a + b, 0);
   const shrink = (floor: (ci: number) => number): void => {
     while (total > available) {

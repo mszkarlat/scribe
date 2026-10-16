@@ -114,19 +114,7 @@ export function sliceParsed(cells: readonly Cell[], start: number, end: number):
   return out;
 }
 
-/** The cells [start, end) of an ANSI string, styles kept, wide characters never split. */
-export function sliceCells(text: string, start: number, end: number): string {
-  return renderCells(sliceParsed(parseCells(text), start, end));
-}
-
-/** The plain text of cells [start, end) (no ANSI). */
-export function cellText(text: string, start: number, end: number): string {
-  let out = '';
-  for (const c of sliceParsed(parseCells(text), start, end)) if (c.w > 0) out += c.g;
-  return out;
-}
-
-/** Cut an ANSI string to at most `width` cells. */
+/** The first `width` cells of an ANSI string, styles kept, a wide character on the edge dropped whole. */
 export function truncateCells(text: string, width: number): string {
-  return sliceCells(text, 0, width);
+  return renderCells(sliceParsed(parseCells(text), 0, width));
 }

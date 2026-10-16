@@ -66,9 +66,64 @@ describe('terminal output', () => {
     expect(parseC4('C4Context\nPerson(a, "b")   {\n}').elements).toHaveLength(1);
   });
 
+  it('sanitises what character references decode to, in every parsed field', () => {
+    const md = [
+      '![&#x202e;gnp.exe&#x10eeee;](x.png)', '', '![&#x202e;a][r]', '', '[r]: x.png', '',
+      '```&#x202e;js&#x10eeee;\ncode\n```', '', '[a](&#x202e;http://x)', '', 'a[^n]', '', '[^n]: note &#x10eeee;',
+    ].join('\n');
+    const lines = layout(parseMarkdown(md), { width: 80, color: false });
+    for (const l of lines) {
+      expect(l.text).not.toMatch(/[\u202a-\u202e\u2066-\u2069]|\u{10eeee}/u);
+      for (const r of l.links ?? []) expect(r.url).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/);
+    }
+  });
+
+  it('parses a document the GFM transforms cannot recurse through (Node 22 gives out near 5,000 quotes)', () => {
+    expect(parseMarkdown('>'.repeat(20_000) + ' deep').children.length).toBe(1);
+  });
+
   it('caps the piped width', () => {
     const r = parseArgs(['--width', '99999999', 'f.md']);
     expect(r.kind === 'run' && r.args.width).toBe(MAX_WIDTH);
+  });
+});
+
+describe('rendering', () => {
+  it('shows a code span that crosses a line ending as one span', () => {
+    expect(texts('x `a\nb` y')).toEqual(['x a b y']);
+  });
+
+  it('keeps tabs and line endings out of image alt text', () => {
+    const [line] = texts('![a\tb\nc](x.png)');
+    expect(line).not.toMatch(/[\t]/);
+    expect(line).toContain('a b c');
+  });
+
+  it('opens the link, not the image, for a badge inside a link', () => {
+    const lines = layout(parseMarkdown('[![CI](badge.svg)](https://ci.example/)'), { width: 80, color: false });
+    const urls = new Set(lines.flatMap(l => l.links ?? []).map(r => r.url));
+    expect(urls).toEqual(new Set(['https://ci.example/']));
+  });
+
+  it('numbers footnotes in the order they are met, definitions included', () => {
+    const lines = texts('a[^a] b[^a]\n\n[^c]: c\n[^a]: A refs [^b]\n[^b]: B');
+    const notes = lines.filter(l => /^\[\d\]/.test(l));
+    expect(notes.map(l => l.slice(0, 3))).toEqual(['[1]', '[2]', '[3]']);
+    expect(notes[1]).toContain('B');
+  });
+
+  it('restarts tab stops on every line of a raw block', () => {
+    expect(texts('```\na\tb\n\tc\n```').map(l => l.replace(/[│╭╮╰╯─ ]+$/g, '').replace(/^[│ ]+/, ''))).toContain('c');
+    const [l1, l2] = texts('```\na\tb\n\tc\n```').slice(1, 3);
+    expect(l1!.indexOf('b') - l1!.indexOf('a')).toBe(4);
+    expect(l2!.indexOf('c') - l1!.indexOf('a')).toBe(4);
+  });
+
+  it('lays out a 50,000-line code block in well under a second when warm', () => {
+    const tree = parseMarkdown('```\n' + 'const x = 1; // a line of code\n'.repeat(50_000) + '```');
+    layout(tree, { width: 100, color: false });
+    const t = ms(() => layout(tree, { width: 100, color: false }));
+    expect(t).toBeLessThan(3000); // about 200 ms on a laptop; 1.8 s before frame pieces were memoised
   });
 });
 

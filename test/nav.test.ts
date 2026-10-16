@@ -5,7 +5,12 @@ import { afterAll, describe, expect, it } from 'vitest';
 import stringWidth from 'string-width';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { cellText, overlayCells, parseCells, renderCells, sliceCells, truncateCells } from '../src/style/cells.js';
+import { overlayCells, parseCells, renderCells, sliceParsed, truncateCells } from '../src/style/cells.js';
+
+/** The cells [start, end) of an ANSI string, styles kept, wide characters never split. */
+const sliceCells = (text: string, start: number, end: number): string => renderCells(sliceParsed(parseCells(text), start, end));
+/** The plain text of cells [start, end) (no ANSI). */
+const cellText = (text: string, start: number, end: number): string => sliceParsed(parseCells(text), start, end).filter(c => c.w > 0).map(c => c.g).join('');
 import { renderSegments, seg, type Style } from '../src/style/text.js';
 import { stripAnsi } from './helpers.js';
 import { copiedMessage, selectionText, wordAt } from '../src/nav/select.js';

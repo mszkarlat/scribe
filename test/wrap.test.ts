@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { seg, PLAIN } from '../src/style/text.js';
 import { segmentsText } from './helpers.js';
-import { hardWrap, wrapSegments } from '../src/layout/wrap.js';
+import { wrapSegments } from '../src/layout/wrap.js';
+import { splitByWidth } from '../src/style/text.js';
 
 const text = (lines: ReturnType<typeof wrapSegments>) => lines.map(segmentsText);
 
@@ -21,7 +22,7 @@ describe('wrapSegments', () => {
   it('is width-aware for wide characters', () => {
     expect(text(wrapSegments([seg('日本語 テキスト', PLAIN)], 8))).toEqual(['日本語', 'テキスト']);
   });
-  it('hardWrap preserves every character', () => {
-    expect(text(hardWrap([seg('  a b  c', PLAIN)], 3))).toEqual(['  a', ' b ', ' c']);
+  it('splitByWidth preserves every character', () => {
+    expect(text(splitByWidth([seg('  a b  c', PLAIN)], 3))).toEqual(['  a', ' b ', ' c']);
   });
 });

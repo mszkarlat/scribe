@@ -110,8 +110,21 @@ const ASCII_PRINTABLE = /^[\x20-\x7e]*$/;
 /** Display width of a string in terminal cells (wide-character aware). */
 export function textWidth(s: string): number {
   if (ASCII_PRINTABLE.test(s)) return s.length;
-  return stringWidth(s);
+  if (s.length > MEMO_MAX_CHARS) return stringWidth(s);
+  // Frame and border pieces (`│ `, `╭─…╮`, `↳ `) are measured several times per row and were the
+  // top self-time of every layout profile; a short non-ASCII string is measured once.
+  let w = widthMemo.get(s);
+  if (w === undefined) {
+    w = stringWidth(s);
+    if (widthMemo.size >= MEMO_ENTRIES) widthMemo.clear();
+    widthMemo.set(s, w);
+  }
+  return w;
 }
+
+const MEMO_MAX_CHARS = 256;
+const MEMO_ENTRIES = 4096;
+const widthMemo = new Map<string, number>();
 
 let segmenter: Intl.Segmenter | undefined;
 
@@ -207,13 +220,14 @@ export function truncateSegments(segs: readonly Segment[], width: number): Segme
   return out;
 }
 
-/** Expand tabs to the next multiple of `size`. */
+/** Expand tabs to the next multiple of `size`; the column starts over at each line break. */
 export function expandTabs(s: string, size = 4): string {
   if (!s.includes('\t')) return s;
   let out = '';
   let col = 0;
   for (const { g, w } of graphemes(s)) {
     if (g === '\t') { const n = size - (col % size); out += ' '.repeat(n); col += n; }
+    else if (g === '\n') { out += g; col = 0; }
     else { out += g; col += w; }
   }
   return out;
