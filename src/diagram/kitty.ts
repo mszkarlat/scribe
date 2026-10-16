@@ -3,6 +3,8 @@ import { DIACRITICS } from '../term/diacritics.js';
 
 const PLACEHOLDER = String.fromCodePoint(0x10eeee);
 const CHUNK = 4096;
+/** The largest PNG handed to the terminal: every image a layout shows is transmitted in one frame, as base64. */
+export const MAX_PNG_BYTES = 8_000_000;
 
 /** Transmit a PNG as a virtual (U=1) image with `cols`×`rows` cells. Quiet: no terminal replies. */
 export function transmitSequence(id: number, png: Buffer, cols: number, rows: number): string {

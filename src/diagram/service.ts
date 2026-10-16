@@ -29,11 +29,15 @@ interface Job { id: number; key: string; source: string; request: RenderRequest 
 /** Entries kept in memory: beyond this, entries the last layout did not ask for are dropped. */
 const MAX_ENTRIES = 64;
 const DEFAULT_TIMEOUT_MS = 20_000;
-/** A fence longer than this is not rendered: a 20 KB flowchart of bare nodes already took the worker to 3 GB. */
+/** A fence longer than this is not rendered: no diagram that size could be read, and it keeps the plainly hopeless out of the queue (the heap limit below is the real guard). */
 const MAX_SOURCE_CHARS = 50_000;
-/** After this many renders have hit the deadline, the document's remaining diagrams are not tried: N slow fences would otherwise pin a core for N × 20 s. */
+/**
+ * After this many renders have hit the deadline, the document's remaining diagrams are not tried:
+ * N slow fences would otherwise pin a core for N × 20 s. The count starts over when a render
+ * succeeds, or when a layout no longer asks for any fence that timed out (the reader fixed it).
+ */
 const MAX_TIMEOUTS = 3;
-/** The worker's heap limit; past it the worker dies, the job fails and the next one gets a fresh worker. (resvg's native memory is bounded by MAX_PIXELS.) */
+/** The worker's heap limit; past it the worker dies, the job fails and the next one gets a fresh worker: a 23 KB flowchart of bare nodes did that. (resvg's native memory is bounded by MAX_PIXELS.) */
 const WORKER_HEAP_MB = 512;
 
 export class DiagramService {
@@ -45,11 +49,16 @@ export class DiagramService {
   private nextJob = 1;
   private nextImage = 1;
   private timeouts = 0;
+  /** Keys whose render timed out, to notice when a layout stops asking for them. */
+  private timedOutKeys = new Set<string>();
+  /** Whether this layout was told "not tried" for a fence it will want once the count starts over. */
+  private deferred = false;
   private readonly cache: DiagramCache;
-  /** Image ids the last layout referenced, so unused images can be freed. */
+  /** What the last completed layout asked for: image ids, so unused images can be freed, and keys, failed ones included, so eviction never forgets a failure the next layout would retry. */
   private inUse = new Set<number>();
-  /** Keys the last layout asked for, failed ones included: eviction must never forget a failure the next layout would retry. */
   private requested = new Set<string>();
+  /** The same, being collected by the layout in progress; swapped in by `endLayout`, so a layout that throws keeps the previous frame's images. */
+  private collecting: { inUse: Set<number>; requested: Set<string> } | null = null;
   private sentIds = new Set<number>();
   private closed = false;
 
@@ -57,30 +66,54 @@ export class DiagramService {
     this.cache = opts.cache ?? new DiagramCache();
   }
 
-  /** Synchronous lookup for layout. A miss enqueues a render and reports `pending`. */
+  /**
+   * Synchronous lookup for layout, between `beginLayout` and `endLayout`. A miss enqueues a render
+   * and reports `pending`; a fence too long to render, or one asked for while the timeout budget
+   * is spent, reports `failed` without an entry, so it is looked at afresh next time.
+   */
   status(source: string, maxCols: number): DiagramStatus {
-    if (source.length > MAX_SOURCE_CHARS) return { state: 'failed', error: `diagram source over ${MAX_SOURCE_CHARS / 1000} KB is not rendered` };
+    if (source.length > MAX_SOURCE_CHARS) return { state: 'failed', error: `diagram source over ${MAX_SOURCE_CHARS.toLocaleString('en')} characters is not rendered` };
     maxCols = Math.min(maxCols, MAX_CELLS);
     const request: RenderRequest = { source, colors: this.opts.colors, maxCols, cellW: this.opts.cellW, cellH: this.opts.cellH };
     const key = cacheKey({ v: CACHE_VERSION, ...request });
-    this.requested.add(key);
+    const sets = this.collecting ?? { inUse: this.inUse, requested: this.requested };
+    sets.requested.add(key);
     let entry = this.entries.get(key);
     if (!entry) {
       const cached = this.cache.get(key);
       if (cached) entry = this.ready(key, cached);
-      else if (this.timeouts >= MAX_TIMEOUTS) entry = this.failed(key, `not tried: ${MAX_TIMEOUTS} diagrams in this document already timed out`);
-      else {
+      else if (this.timeouts >= MAX_TIMEOUTS) {
+        this.deferred = true;
+        return { state: 'failed', error: `not tried: ${MAX_TIMEOUTS} diagrams in this document already timed out` };
+      } else {
         entry = { key, status: { state: 'pending' } };
         this.entries.set(key, entry);
         this.enqueue(key, request);
       }
     }
-    if (entry.status.state === 'ready') this.inUse.add(entry.status.placement.imageId);
+    if (entry.status.state === 'ready') sets.inUse.add(entry.status.placement.imageId);
     return entry.status;
   }
 
-  /** Call before a layout pass; images and entries the new layout does not ask for are released afterwards. */
-  beginLayout(): void { this.inUse.clear(); this.requested.clear(); }
+  /** Call before a layout pass. */
+  beginLayout(): void { this.collecting = { inUse: new Set(), requested: new Set() }; this.deferred = false; }
+
+  /**
+   * Call after the layout pass succeeded: what it asked for is now what is shown, and images and
+   * entries it did not ask for are released by the next `pendingSequences`. When no fence that
+   * timed out is asked for any more, the timeout budget starts over; if this layout was told
+   * "not tried", it is asked to run again so those fences get their turn.
+   */
+  endLayout(): void {
+    if (!this.collecting) return;
+    ({ inUse: this.inUse, requested: this.requested } = this.collecting);
+    this.collecting = null;
+    if (this.timeouts && ![...this.timedOutKeys].some(k => this.requested.has(k))) {
+      this.timeouts = 0;
+      this.timedOutKeys.clear();
+      if (this.deferred) setImmediate(() => { if (!this.closed) this.opts.onReady(); });
+    }
+  }
 
   /** Escape sequences to write before the next frame: new transmissions and releases. */
   pendingSequences(): string {
@@ -123,12 +156,6 @@ export class DiagramService {
   private ready(key: string, rendered: Rendered): Entry {
     const imageId = this.nextImage++;
     const entry: Entry = { key, rendered, imageId, status: { state: 'ready', placement: { imageId, cols: rendered.cols, rows: rendered.rows } } };
-    this.entries.set(key, entry);
-    return entry;
-  }
-
-  private failed(key: string, error: string): Entry {
-    const entry: Entry = { key, status: { state: 'failed', error } };
     this.entries.set(key, entry);
     return entry;
   }
@@ -194,8 +221,10 @@ export class DiagramService {
     const w = this.worker;
     this.worker = null;
     void w?.terminate();
+    this.timedOutKeys.add(job.key);
     if (++this.timeouts >= MAX_TIMEOUTS) {
-      for (const j of this.queue) this.failed(j.key, `not tried: ${MAX_TIMEOUTS} diagrams in this document already timed out`);
+      // The queue is dropped and its entries forgotten: the next layout gets "not tried" for them.
+      for (const j of this.queue) this.entries.delete(j.key);
       this.queue = [];
     }
     this.finish(job, { state: 'failed', error: `gave up after ${Math.round((this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)} s (too many edges to lay out)` });
@@ -219,6 +248,8 @@ export class DiagramService {
       const job = this.stopCurrent()!;
       if (reply.ok) {
         const rendered: Rendered = { png: Buffer.from(reply.png.buffer, reply.png.byteOffset, reply.png.byteLength), cols: reply.cols, rows: reply.rows, width: reply.width, height: reply.height };
+        this.timeouts = 0; // the renderer is keeping up again
+        this.timedOutKeys.clear();
         this.cache.set(job.key, rendered);
         this.finish(job, { state: 'pending' }, rendered);
       } else {

@@ -5,7 +5,7 @@ import { c4ToFlowchart, parseC4 } from './c4.js';
 import { fitViewBoxAspect, inlineSvgVariables, svgSize } from './svg.js';
 import { fontFamily, rasterise } from './raster.js';
 import type { Rendered } from './cache.js';
-import { MAX_CELLS } from './kitty.js';
+import { MAX_CELLS, MAX_PNG_BYTES } from './kitty.js';
 
 export interface RenderRequest {
   source: string;
@@ -18,11 +18,12 @@ export interface RenderRequest {
 
 /** The most pixels one raster may have (RGBA, so 16 M px is 64 MB): a HiDPI cell size and a tall diagram would otherwise ask for 500 MB. */
 const MAX_PIXELS = 16_000_000;
-/** The largest PNG handed to the terminal: every image a layout shows is transmitted in one frame, as base64. */
-const MAX_PNG_BYTES = 8_000_000;
-
-/** resvg reads `<image href="/abs/path">` from disk. beautiful-mermaid emits none; keep it that way whatever the input. */
-const stripImages = (svg: string): string => svg.replace(/<\/?image\b[^>]*>/g, '');
+/**
+ * resvg reads `<image href="/abs/path">` (and `<feImage>`) from disk. beautiful-mermaid escapes
+ * label text and emitted neither for any input tried; this keeps a future version of it from
+ * changing that quietly.
+ */
+const stripImages = (svg: string): string => svg.replace(/<\/?(?:[\w-]+:)?(?:image|feImage)\b[^>]*>/g, '');
 
 /** Mermaid text that beautiful-mermaid can draw (C4 translated to a flowchart). */
 function drawableSource(source: string, colors?: { bg: string; fg: string }): string {
@@ -52,8 +53,9 @@ export function renderDiagram(req: RenderRequest): Rendered {
   svg = fitViewBoxAspect(svg, boxW / (rows * req.cellH));
   // Render at 2× the cell box for crisp text on high-density displays, within the pixel budget.
   // The raster has the fitted drawing's aspect, not the box's: `fitViewBoxAspect` only ever adds
-  // height, so a drawing thinner than one column stays thin and tall (a sequence diagram with
-  // 100k messages asked for 45 M px against a budget computed from the box).
+  // height, so a drawing thinner than one column (`cols` floored at 1) stays thinner than its box
+  // and the terminal stretches it sideways a little; a sequence diagram with 100k messages asked
+  // for 45 M px when the budget was computed from the box.
   const r = rasterise(stripImages(svg), rasterWidth(boxW, svgSize(svg)));
   if (r.png.length > MAX_PNG_BYTES) throw new Error(`image too large to show (${(r.png.length / 1e6).toFixed(0)} MB)`);
   return { png: r.png, cols, rows, width: r.width, height: r.height };

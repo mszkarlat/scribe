@@ -1,7 +1,7 @@
 // Regressions for the security review of 2026-10-16: what a document, a file name or a paste
 // must not be able to do to the terminal, the process or the machine.
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sanitise } from '../src/style/text.js';
@@ -24,7 +24,14 @@ const worker = vi.hoisted(() => ({ answer: true, posted: 0 }));
 vi.mock('node:worker_threads', async () => {
   const { EventEmitter } = await import('node:events');
   class Worker extends EventEmitter {
-    postMessage(m: { id: number }): void { worker.posted++; if (worker.answer) setImmediate(() => this.emit('message', { id: m.id, ok: false, error: 'nope' })); }
+    postMessage(m: { id: number; request: { source: string } }): void {
+      worker.posted++;
+      if (!worker.answer) return;
+      const ok = m.request.source.startsWith('ok');
+      setImmediate(() => this.emit('message', ok
+        ? { id: m.id, ok: true, png: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), cols: 1, rows: 1, width: 1, height: 1 }
+        : { id: m.id, ok: false, error: 'nope' }));
+    }
     unref(): void {}
     async terminate(): Promise<number> { return 0; }
   }
@@ -163,6 +170,16 @@ describe('files', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('reads an oversized cached image as a miss', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
+    try {
+      const big = Buffer.alloc(8_000_001); big.set([0x89, 0x50, 0x4e, 0x47]);
+      writeFileSync(join(dir, 'k.png'), big);
+      writeFileSync(join(dir, 'k.json'), JSON.stringify({ cols: 1, rows: 1, width: 1, height: 1 }));
+      expect(new DiagramCache(dir, true).get('k')).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps the disk cache bounded', () => {
     const dir = mkdtempSync(join(tmpdir(), 'scribe-cache-'));
     try {
@@ -178,6 +195,14 @@ describe('files', () => {
       const byBytes = new DiagramCache(dir, true, { entries: Infinity, bytes: 10 * 1024 });
       byBytes.set('big', entry);
       expect(pngs().length).toBe(10);
+      // Leftovers: a temporary file from a killed process, and a .json without its image.
+      writeFileSync(join(dir, 'x.png.abc.tmp'), 'half');
+      const old = new Date(Date.now() - 120_000);
+      utimesSync(join(dir, 'x.png.abc.tmp'), old, old);
+      writeFileSync(join(dir, 'orphan.json'), '{}');
+      byBytes.set('another', entry);
+      expect(readdirSync(dir)).not.toContain('x.png.abc.tmp');
+      expect(readdirSync(dir)).not.toContain('orphan.json');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
@@ -193,6 +218,37 @@ describe('input', () => {
     expect(d.pending).toBe(false);
   });
 
+  it('delivers a paste that stalled, and still discards the rest of it', () => {
+    const d = new KeyDecoder();
+    expect(names(d.feed('\x1b[200~hello ', 0))).toEqual([]);
+    expect(d.expire(600)).toEqual([]); // a paste in progress is given longer than a key sequence
+    expect(names(d.expire(2100))).toEqual(['paste:6']);
+    expect(names(d.feed('qef\x1b[201~', 2200))).toEqual([]);
+    expect(names(d.feed('j', 2300))).toEqual(['j']);
+  });
+
+  it('leaves discard mode after a quiet moment, so keys are never swallowed for good', () => {
+    const d = new KeyDecoder();
+    d.feed('\x1b[200~' + 'x'.repeat(70_000), 0);
+    expect(names(d.feed('abc', 100))).toEqual([]);
+    expect(d.nextExpiry(100)).toBe(500);
+    expect(d.expire(700)).toEqual([]);
+    expect(names(d.feed('\x03', 800))).toEqual(['c']);
+  });
+
+  it('hands the terminal to an editor with discard mode off', () => {
+    const d = new KeyDecoder();
+    d.feed('\x1b[200~' + 'x'.repeat(70_000));
+    d.flush();
+    expect(names(d.feed('j'))).toEqual(['j']);
+  });
+
+  it('does not count a split end marker as paste text', () => {
+    const d = new KeyDecoder();
+    expect(d.feed('\x1b[200~' + 'x'.repeat(65_533) + '\x1b[201')).toEqual([]);
+    expect(names(d.feed('~'))).toEqual(['paste:65533']);
+  });
+
   it('drops a runaway control sequence instead of holding it forever', () => {
     const d = new KeyDecoder();
     d.feed('\x1b[' + '1;'.repeat(3000));
@@ -205,9 +261,10 @@ describe('diagram rendering', () => {
   const service = (answer: boolean, timeoutMs: number) => {
     worker.answer = answer; worker.posted = 0;
     const svc = new DiagramService({ cellW: 8, cellH: 16, colors, onReady: () => {}, cache: new DiagramCache('/nonexistent', false), timeoutMs });
-    // One layout pass over a document of `n` failing fences, the way the viewer drives the service.
-    const pass = (n: number) => { svc.beginLayout(); const states = Array.from({ length: n }, (_, i) => svc.status(`pie\n${i}`, 80).state); svc.pendingSequences(); return states; };
-    return { svc, pass };
+    // One layout pass over a document of fences, the way the viewer drives the service.
+    const layoutOf = (sources: string[]) => { svc.beginLayout(); const states = sources.map(src => svc.status(src, 80).state); svc.endLayout(); return { states, sequences: svc.pendingSequences() }; };
+    const pass = (n: number) => layoutOf(Array.from({ length: n }, (_, i) => `pie\n${i}`)).states;
+    return { svc, pass, layoutOf };
   };
 
   it('does not render a failed diagram again just because the document has more than 64', async () => {
@@ -231,9 +288,51 @@ describe('diagram rendering', () => {
     await svc.close();
   });
 
+  it('starts the timeout budget over once the slow fences are gone, and asks for another layout', async () => {
+    const { svc, pass, layoutOf } = service(false, 5);
+    pass(5);
+    await sleep(100);
+    expect(worker.posted).toBe(3);
+    // The reader edits every fence: the old ones are no longer asked for.
+    const edited = layoutOf(['pie\nfixed 1', 'pie\nfixed 2']);
+    expect(new Set(edited.states)).toEqual(new Set(['failed'])); // still "not tried" in this layout
+    await sleep(20); // the service asked for another layout (onReady) once the budget reset
+    expect(new Set(layoutOf(['pie\nfixed 1', 'pie\nfixed 2']).states)).toEqual(new Set(['pending']));
+    expect(worker.posted).toBe(4);
+    await svc.close();
+  });
+
+  it('transmits an image once, deletes it when no layout shows it, and again after the terminal lost it', async () => {
+    const { svc, layoutOf } = service(true, 1000);
+    layoutOf(['ok\n1']);
+    await sleep(20);
+    const first = layoutOf(['ok\n1']);
+    expect(first.states).toEqual(['ready']);
+    expect(first.sequences).toMatch(/a=T,.*i=1,/);
+    expect(layoutOf(['ok\n1']).sequences).toBe(''); // already on the terminal
+    expect(layoutOf([]).sequences).toMatch(/a=d,d=I,i=1,/);
+    const again = layoutOf(['ok\n1']);
+    expect(again.states).toEqual(['ready']);
+    expect(again.sequences).toMatch(/a=T,.*i=1,/);
+    svc.forgetTransmissions();
+    expect(layoutOf(['ok\n1']).sequences).toMatch(/a=T,.*i=1,/);
+    await svc.close();
+  });
+
+  it('keeps the previous frame\'s images when a layout fails half way', async () => {
+    const { svc, layoutOf } = service(true, 1000);
+    layoutOf(['ok\n1']);
+    await sleep(20);
+    layoutOf(['ok\n1']);
+    svc.beginLayout(); // a layout that throws before endLayout
+    expect(svc.pendingSequences()).toBe(''); // no delete: the old lines still show the image
+    expect(layoutOf(['ok\n1']).sequences).toBe('');
+    await svc.close();
+  });
+
   it('refuses a fence over 50 KB without queueing it', () => {
     const { svc } = service(false, 1000);
-    expect(svc.status('graph LR\n' + 'a-->b\n'.repeat(10_000), 80)).toMatchObject({ state: 'failed', error: expect.stringContaining('50 KB') });
+    expect(svc.status('graph LR\n' + 'a-->b\n'.repeat(10_000), 80)).toMatchObject({ state: 'failed', error: expect.stringContaining('50,000 characters') });
   });
 
   it('keeps a tall, thin drawing inside the pixel budget', () => {

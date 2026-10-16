@@ -24,7 +24,7 @@ function splitTop(s: string): string[] {
 }
 
 /** `#rgb` or `#rrggbb` as components, or null for anything else (`red`, `rgb(...)`, garbage). */
-export function hexToRgb(c: string): [number, number, number] | null {
+function hexToRgb(c: string): [number, number, number] | null {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c.trim());
   if (!m) return null;
   const h = m[1]!.length === 3 ? [...m[1]!].map(x => x + x).join('') : m[1]!;

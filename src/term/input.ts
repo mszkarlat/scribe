@@ -29,9 +29,18 @@ export const ESC_WAIT_MS = 50;
 export const SEQ_WAIT_MS = 500;
 /** A terminal string longer than this is not a reply we wait for: it is dropped. */
 const MAX_HELD = 4096;
-/** A paste longer than this is dropped: a pager has only the search prompt to paste into. */
+/** A paste longer than this is cut there (the rest is discarded, never read as keys): a pager has only the search prompt to paste into. */
 const MAX_PASTE = 65536;
+const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
+/** A paste still arriving is given this long after its last chunk; then what has arrived is the paste. */
+const PASTE_WAIT_MS = 2000;
+
+/** Length of the longest start of the paste end marker that `s` ends with (0 when none). */
+function partialEnd(s: string): number {
+  for (let n = PASTE_END.length - 1; n > 0; n--) if (s.endsWith(PASTE_END.slice(0, n))) return n;
+  return 0;
+}
 
 /** ESC + one of these opens a string (APC, OSC, DCS, PM, SOS) ended by BEL or ESC \\. */
 const STRING_INTRO = new Set(['_', ']', 'P', '^', 'X']);
@@ -48,12 +57,15 @@ export class KeyDecoder {
   private since = 0;
   /** Inside a paste longer than MAX_PASTE: the rest is dropped up to its end marker, never read as keys. */
   private discarding = false;
+  /** When the last chunk arrived: a paste in progress, and discard mode, are timed from here. */
+  private lastFeed = 0;
 
   /** True when the buffer holds an incomplete escape sequence. */
   get pending(): boolean { return this.buf.length > 0; }
 
   feed(chunk: string, now = Date.now()): Key[] {
     const had = this.buf.length > 0;
+    this.lastFeed = now;
     this.buf += chunk;
     const keys: Key[] = [];
     let i = 0;
@@ -107,7 +119,7 @@ export class KeyDecoder {
           // A paste: everything up to the end marker, held until it has all arrived.
           const end = s.indexOf(PASTE_END, j + 1);
           if (end < 0) {
-            if (s.length - (j + 1) <= MAX_PASTE) break;
+            if (s.length - (j + 1) - partialEnd(s) <= MAX_PASTE) break;
             // Too long: deliver what fits and drop the rest. Dropping it as keys would type it
             // (a copied document can hold `q`, `e` or `f`).
             keys.push({ kind: 'paste', text: s.slice(j + 1, j + 1 + MAX_PASTE) });
@@ -150,30 +162,46 @@ export class KeyDecoder {
     const end = s.indexOf(PASTE_END, from);
     if (end >= 0) { this.discarding = false; return end + PASTE_END.length; }
     this.discarding = true;
-    let keep = 0;
-    for (let n = PASTE_END.length - 1; n > 0; n--) if (s.endsWith(PASTE_END.slice(0, n))) { keep = n; break; }
-    this.buf = s.slice(s.length - keep);
+    this.buf = s.slice(s.length - partialEnd(s));
     return -1;
   }
 
-  /** Milliseconds from `now` until `expire` would act on what is held; null when nothing is. */
+  /**
+   * Milliseconds from `now` until `expire` would act on what is held; null when nothing is. A
+   * paste in progress waits PASTE_WAIT_MS from its last chunk, not SEQ_WAIT_MS from its first byte:
+   * a long paste arrives in many chunks, and a 500 ms re-layout in between must not end it. Discard
+   * mode with nothing held ends after SEQ_WAIT_MS of silence, so keys are never swallowed for good.
+   */
   nextExpiry(now = Date.now()): number | null {
+    if (this.discarding && !this.buf) return Math.max(0, this.lastFeed + SEQ_WAIT_MS - now);
     if (!this.buf) return null;
-    const wait = this.buf === '\x1b' ? ESC_WAIT_MS : SEQ_WAIT_MS;
-    return Math.max(0, this.since + wait - now);
+    if (this.buf.startsWith(PASTE_START)) return Math.max(0, this.lastFeed + PASTE_WAIT_MS - now);
+    return Math.max(0, this.since + (this.buf === '\x1b' ? ESC_WAIT_MS : SEQ_WAIT_MS) - now);
   }
 
-  /** Resolve what is held if its wait is over: a lone ESC becomes Escape; anything else is dropped. */
+  /**
+   * Resolve what is held if its wait is over: a lone ESC becomes Escape; a paste that stalled is
+   * delivered as it stands and the rest of it, whenever it arrives, is still discarded; anything
+   * else is dropped.
+   */
   expire(now = Date.now()): Key[] {
     const left = this.nextExpiry(now);
     if (left === null || left > 0) return [];
+    if (this.buf.startsWith(PASTE_START)) {
+      const text = this.buf.slice(PASTE_START.length, PASTE_START.length + MAX_PASTE);
+      this.buf = '';
+      this.discarding = true;
+      this.lastFeed = now;
+      return [{ kind: 'paste', text }];
+    }
     return this.flush();
   }
 
-  /** Resolve what is buffered now: a lone ESC becomes Escape; anything else is dropped. */
+  /** Resolve what is buffered now: a lone ESC becomes Escape; anything else is dropped, discard mode included. */
   flush(): Key[] {
     const was = this.buf;
     this.buf = '';
+    this.discarding = false;
     return was === '\x1b' ? [{ kind: 'key', name: 'escape' }] : [];
   }
 }

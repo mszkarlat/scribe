@@ -211,6 +211,7 @@ export class Viewer {
       diagramText: this.diagramText,
       wrap: this.wrap,
     });
+    this.diagrams?.endLayout();
     this.layoutGen++;
     if (anchor) this.top = topFor(this.lines, anchor);
     this.top = Math.max(0, Math.min(this.top, this.maxTop));

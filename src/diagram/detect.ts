@@ -4,7 +4,7 @@ export type DiagramType = 'flowchart' | 'state' | 'sequence' | 'class' | 'er' | 
 export interface Detected { type: DiagramType; header: string; c4Kind?: string }
 
 /** First meaningful line: skips blank lines, `%%` comments and a leading `---` config block. */
-export function headerLine(source: string): string {
+function headerLine(source: string): string {
   const lines = source.split('\n');
   let i = 0;
   while (i < lines.length && lines[i]!.trim() === '') i++;

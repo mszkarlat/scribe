@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { MAX_CELLS } from './kitty.js';
+import { MAX_CELLS, MAX_PNG_BYTES } from './kitty.js';
 import { ensureDir, writeFileAtomic } from '../atomic.js';
 
 export interface Rendered { png: Buffer; cols: number; rows: number; width: number; height: number }
 
 /** Part of every cache key: bump it when the translator, the SVG pass, the theme or the font choice changes. */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 /** Images kept in memory per run; older ones are read back from disk if asked for again. */
 const MEMORY_ENTRIES = 64;
 /** The disk cache is pruned to this many images and this many bytes, least recently used first. */
@@ -49,7 +49,7 @@ export class DiagramCache {
       const data = readFileSync(png);
       // A damaged or tampered file must read as a miss, never as a layout that throws.
       if (!validCells(m.cols) || !validCells(m.rows) || !Number.isFinite(m.width) || !Number.isFinite(m.height)) return undefined;
-      if (data.length < 8 || !data.subarray(0, 4).equals(PNG_SIGNATURE)) return undefined;
+      if (data.length < 8 || data.length > MAX_PNG_BYTES || !data.subarray(0, 4).equals(PNG_SIGNATURE)) return undefined;
       const r: Rendered = { cols: m.cols, rows: m.rows, width: m.width!, height: m.height!, png: data };
       this.remember(key, r);
       try { const now = new Date(); utimesSync(png, now, now); } catch { /* read-only cache: pruned by write time instead */ }
@@ -76,15 +76,24 @@ export class DiagramCache {
 
   /**
    * Keep the disk cache bounded: every width, theme and edit of a diagram adds an image, and
-   * nothing else removes one. Another scribe may be pruning at the same time, so a file that has
-   * gone between the listing and its stat is skipped, not an error.
+   * nothing else removes one. Leftovers go too: a temporary file from a process killed mid-write,
+   * and a `.json` whose image is gone. Another scribe may be pruning at the same time, so a file
+   * that has gone between the listing and its stat is skipped, not an error.
    */
   private prune(): void {
     const files: { n: string; used: number; size: number }[] = [];
+    const jsons: string[] = [];
+    const stale = Date.now() - 60_000;
     for (const n of readdirSync(this.dir)) {
-      if (!n.endsWith('.png')) continue;
-      try { const st = statSync(join(this.dir, n)); files.push({ n, used: st.mtimeMs, size: st.size }); } catch { /* pruned by another process */ }
+      try {
+        const st = statSync(join(this.dir, n));
+        if (n.endsWith('.png')) files.push({ n, used: st.mtimeMs, size: st.size });
+        else if (n.endsWith('.json')) jsons.push(n);
+        else if (n.endsWith('.tmp') && st.mtimeMs < stale) rmSync(join(this.dir, n), { force: true });
+      } catch { /* pruned by another process */ }
     }
+    const pngs = new Set(files.map(f => f.n));
+    for (const j of jsons) if (!pngs.has(j.replace(/\.json$/, '.png'))) rmSync(join(this.dir, j), { force: true });
     let count = files.length;
     let bytes = files.reduce((sum, f) => sum + f.size, 0);
     if (count <= this.limits.entries && bytes <= this.limits.bytes) return;
