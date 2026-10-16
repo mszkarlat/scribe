@@ -8,6 +8,9 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 
 - [ ] Search matches only within one rendered line: a phrase split by soft-wrap is not found
 - [ ] Selection is cleared by every file change or `r`, and by a re-layout that changes the line count or the width (resize, a diagram arriving); map it through source positions instead
+- [ ] After a file change that adds a match above the screen, the current search match is looked up by its old ordinal in the new list, so the highlight moves back by one; carry the match by position instead
+- [ ] In no-wrap mode the sideways offset of a wide block is keyed by its first source line and not remapped through the change hunks: an edit above the block loses or misplaces its offset
+- [ ] Two instances quitting at the same moment lose one remembered position (read-modify-write of `positions.json` without a lock; the file itself stays intact)
 - [ ] Keyboard copy without the mouse: a visual mode, `y` on the current search match, and `y` to copy the code block at the top of the screen (the reader has no "focused block" yet, so that needs a rule)
 - [ ] Copy as text, not as drawn: a table copies its `│` borders (copy cells as tab-separated values), a blockquote copies its bar, and a wrapped paragraph copies as separate lines instead of one
 - [ ] No-wrap mode applies to code blocks and tables only; diagram text listings and long URLs in prose still wrap
@@ -23,7 +26,8 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 - [ ] Optional text-art mode using `renderMermaidASCII` for small diagrams that fit the pane
 - [ ] C4: `C4Dynamic`, `C4Deployment` and deployment nodes already parse. Remaining: placement hints (`Rel_U/D/L/R`) are parsed but drawn as plain edges; `RelIndex` order numbers are not shown; `UpdateElementStyle` and the other style macros are silently dropped
 - [ ] Sixel and iTerm2 image protocols for terminals without Kitty graphics
-- [ ] Diagram cache eviction, on disk and in memory: the cache under `~/.cache/scribe/` only grows, and every resize width creates a new in-memory entry and render job. Evict both, and cancel jobs for widths no longer shown
+- [ ] Diagram cache eviction on disk: the cache under `~/.cache/scribe/` only grows (in memory it is bounded, and renders for superseded widths are dropped before they start, since 2026-10-16)
+- [ ] A render that is running when its width is superseded (a drag-resize) still finishes before the current width's render starts; only queued renders are dropped
 - [ ] Keep the last good image for a fence that fails to render mid-edit (needs a block identity that survives edits)
 - [ ] Class and ER diagrams have no text listing: with `--no-images`, or without Kitty graphics, they show their source
 - [ ] Mermaid types the renderer cannot draw (pie, gantt, mindmap, timeline, gitGraph, journey) show highlighted source
@@ -77,15 +81,9 @@ Change markers, jump-to-change mode (`C`) and `{` / `}` are done (Phase 6 in `PL
 
 ## From the code review (2026-10-01, lower priority)
 
-Viewer:
-- [ ] An edit made during the startup window (before the watcher is created) is missed until the next edit
-- [ ] Wrap the watcher callback in try/catch so a layout exception becomes a status message, not an unhandled rejection
-- [ ] Overlapping reads in the watcher: a slow older read can land after a newer one; the empty-file retry flag is not reset on the missing-file branch
-- [ ] Fatal errors are printed inside the alternate screen and erased by the exit handler; leave the screen first
+Viewer: the four items listed here (the startup-window edit, layout exceptions in the watcher callback, overlapping reads, fatal errors under the alternate screen) were fixed in the 2026-10-16 review.
 
-Diagrams:
-- [ ] After a worker crash the queued diagrams stay `failed` and are never retried (the worker itself is restarted on the next cache miss); a worker that exits without an `error` event leaves its jobs pending forever, since there is no `exit` handler
-- [ ] Add a renderer version to the cache key so translator, theme or font fixes invalidate `~/.cache/scribe/`
+Diagrams (the worker crash and cache version items were fixed on 2026-10-16):
 - [ ] Flowchart listing should show dotted and bidirectional edge styles; state listing should group composite states
 - [ ] `}}` closes only one C4 boundary; non-hex theme colours produce NaN in the SVG inliner; `color-mix()` with the percentage on the second argument is not mixed
 
@@ -94,17 +92,21 @@ Diagrams:
 The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-02)"). Left over:
 
 - [ ] A combining mark after a wide character is lost when a style change sits between them (`src/style/cells.ts`)
-- [ ] A large selection sent only by OSC 52 (`SCRIBE_CLIPBOARD=osc52`, or no clipboard tool) can be dropped by the terminal or multiplexer while the status still says `copied`
+- [ ] A large selection sent only by OSC 52 (`SCRIBE_CLIPBOARD=osc52`, or no clipboard tool) can be dropped by the terminal or multiplexer while the status still says `copied` (a clipboard tool that is missing or fails is reported since 2026-10-16)
 - [ ] A code range can have start > end on a row truncated by very deep nesting (`src/layout/index.ts`)
-- [ ] SIGHUP (terminal closed) or a crash saves no position
+- [ ] A crash saves no position (SIGHUP does, since 2026-10-16)
 - [ ] A terminal reply split right after its first ESC, with the halves more than 50 ms apart, still reads as Escape plus typed text (indistinguishable from a real Escape; replies split by the kernel arrive back to back)
 - [ ] A held sequence dropped after 500 ms whose tail arrives later still has that tail typed (same class as the 50 ms limit above; needs a link slower than half a second mid-sequence)
 - [ ] Alt-`]`, Alt-`_`, Alt-`P`, Alt-`^`, Alt-`X` start a terminal string to the key decoder: keys typed in the next 500 ms are dropped with it (Alt keys do nothing in scribe, so only the keys after one are lost)
+- [ ] A terminal that honours `?1002h` but not `?1006h` sends X10 mouse reports (`ESC [ M` plus three raw bytes), which decode as a dropped reply followed by typed keys; such terminals are rare and unconfirmed
+- [ ] An arrow key split across reads with more than 50 ms between the halves (a slow ssh link) decodes as Escape plus typed text
 
 ## Engineering
+
+- [ ] remark is super-linear on some hostile input (a list nested 2,000 deep parses in about two minutes, 200k flat list items in five); layout flattens deep nesting and survives huge blocks, but parsing has no timeout
+- [ ] Mermaid fences ignore no-wrap mode: the source still wraps with `↳` while other code blocks keep their width
 
 - [ ] Incremental layout: re-layout only the blocks whose source changed on reload
 - [ ] Startup: defer shiki until the first code block is on screen; cache compiled grammars so the highlighted second paint lands faster
 - [ ] CI: run `npm test` and `npm run typecheck` on push (there is no CI configuration), and run `spikes/startup-bench.sh` over the fixture corpus there
-- [ ] Add a LICENSE file: `package.json` says MIT and there is none
 - [ ] Rust pivot evaluation if the performance budget in `PLAN.md` section 6 is missed

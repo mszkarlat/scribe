@@ -219,6 +219,20 @@ Added 2026-10-01: step 1 of `TODO.md` "Editing". `e` hands the terminal to the u
     - A file deleted by the editor keeps the last render.
 - **Not done.** The position is not moved to the line the editor was left at, because editors do not report it. A dirty-buffer and conflict story belongs to step 2.
 
+### Review fixes (2026-10-16)
+
+A four-part code review before the first npm release (viewer and entry, rendering pipeline, navigation, diagrams and terminal), then a simplification pass. Each fix has a regression test. The design choices:
+
+- **A document is untrusted, so control characters are removed once, before parsing** (`parseMarkdown`). Line breaks and tabs stay, so line numbers do not move. This closes every route found: link destinations and image urls in `<…>`, fence labels, anchors quoted in status messages, and renderer error text. C1 controls (U+0080–U+009F) are removed too, since some terminals read them as 8-bit CSI/OSC. The status bar sanitises its message a second time, because messages quote link targets after decoding `%1b`.
+- **Layout never overflows the stack.** Array spreads over block lines and table rows became loops (a 150,000-line code block or table crashed at the spread), the definition and fence-language walks are iterative, and block and inline nesting past 100 levels is flattened to text. The first layout, the wrap toggle and piped output report a layout failure instead of exiting; the file-change, resize, diagram-ready and highlight paths keep the last render and say so.
+- **Highlight tokens are cached by language and code** (`Highlighter`, 512 blocks). Tokens do not depend on the width, yet every re-layout rendered every block again: a warm re-layout of a 2,000-line code document went from 477 ms to 44 ms.
+- **The diagram worker has a deadline.** beautiful-mermaid's layout is super-linear in the edge count (0.5 s at 200 edges, 5 s at 400, never returning at 2,000), so renders go through a queue one at a time with a 20 s deadline; past it the worker is terminated and respawned and that fence shows a message. A worker crash fails only the job it was on. Queued renders of the same fence at a superseded width are dropped. Rendered images the last layout did not show are evicted past 64 entries, and rasters have a pixel budget.
+- **Cache entries are validated and versioned.** A `.json` with a row count past the placeholder table made layout throw on every launch until the cache was cleared; cell counts and the PNG signature are checked on read, writes are atomic, and `CACHE_VERSION` is in every key so renderer changes invalidate old images.
+- **Keys come from the terminal.** When stdin is not a terminal (`scribe f.md < /dev/null`, xargs) keys and probe replies are read from `/dev/tty`, as less does. Bracketed paste is on, so pasted text goes to the search prompt and is never run as commands. Piped output ends quietly on EPIPE.
+- **Signals and errors.** SIGHUP quits and saves the position; SIGTERM or SIGHUP while the editor has the terminal quits once it is back, rather than resetting the terminal under the editor. An error that ends the pager is printed after leaving the alternate screen (`leaveAllScreens`), where it stays visible.
+- **The watcher** serialises reads (an older read landing last showed stale contents), reads once when watching begins (a write between the startup read and chokidar becoming ready was missed), and reports read and watch errors by kind.
+- **Simplification.** One grapheme width splitter (`splitByWidth`) replaced three copies; one source-line rule (`exactLines`) replaced two; the viewer sets the top line, reveals a line, applies new content and attaches the input stream in one place each; `cli.ts` adopts new content through one function. Test-only exports left `src`. `npm run typecheck` now covers the tests.
+
 ### Review fixes (2026-10-02)
 
 Ten findings from a code review, each with a regression test (unit tests in `test/`, viewer behaviour in `test/tui-smoke.py`). The design choices:
