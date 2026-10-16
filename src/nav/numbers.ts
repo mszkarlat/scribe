@@ -3,7 +3,7 @@
 // digit input, and the wording of the status messages.
 
 /** More matches than this get no numbers: four-key labels would be slower than `n` and noisier. */
-export const MAX_NUMBERED = 999;
+const MAX_NUMBERED = 999;
 
 /** Digits per label for `count` matches: 1 up to 9, 2 up to 99, 3 up to 999; 0 when unnumbered. */
 export function labelWidth(count: number): number {

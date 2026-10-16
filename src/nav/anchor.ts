@@ -2,7 +2,7 @@
 // back at the top after a re-layout (resize, file change, `w`, a diagram arriving, the highlight
 // pass) and across runs (the remembered position).
 //
-// - Code: the exact source line (as `sourceLineAt` in editor.ts), plus the row within that line's
+// - Code: the exact source line (`exactLines`, which editor.ts also uses), plus the row within that line's
 //   soft-wrap continuation rows.
 // - Any other block (paragraph, list item, table, diagram, heading): the block's first source line
 //   plus the row offset inside the block. When the block's height changed (a resize re-wraps a
@@ -21,9 +21,11 @@ export interface Anchor {
 }
 
 /**
- * The exact source line of every row, in one pass (same rules as `sourceLineAt`): code rows count
- * logical code lines within their block, borders map to the fence lines, other rows to their
- * block's first line. Null for rows with no source.
+ * The exact source line of every row, in one pass: code rows count logical code lines within their
+ * block (soft-wrap continuations count as their line), the top border maps to the opening fence
+ * and the bottom border to the closing one, and every other row to its block's first line (a
+ * wrapped paragraph or table row does not record which source line each screen row came from).
+ * Null for rows with no source (blank separators, the footnote rule).
  */
 export function exactLines(lines: readonly Line[]): (number | null)[] {
   const out: (number | null)[] = new Array(lines.length).fill(null);

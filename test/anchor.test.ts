@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { stripAnsi } from '../src/style/text.js';
+import { stripAnsi } from './helpers.js';
 import { anchorAt, topFor } from '../src/nav/anchor.js';
 
 const lay = (md: string, width = 40, wrap = true): Line[] => layout(parseMarkdown(md), { width, color: false, wrap });

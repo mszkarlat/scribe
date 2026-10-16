@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
 import type { Line } from '../layout/index.js';
+import { exactLines } from './anchor.js';
 
 export interface EditorCommand {
   /** The editor string as the user wrote it ($VISUAL, $EDITOR or `vi`). */
@@ -89,51 +90,17 @@ export function editorCommand(env: NodeJS.ProcessEnv, file: string, line: number
  * Null for lines with no source (blank separators, the footnote rule).
  */
 export function sourceLineAt(lines: readonly Line[], i: number): number | null {
-  const line = lines[i];
-  if (!line?.source) return null;
-  const [start, end] = line.source;
-  if (line.kind !== 'code') return start;
-  // Rows of this block: count logical code lines (rows that are not continuations).
-  let first = i;
-  while (first > 0 && lines[first - 1]!.block === line.block) first--;
-  let last = i;
-  while (last < lines.length - 1 && lines[last + 1]!.block === line.block) last++;
-  let total = 0;
-  let before = -1;
-  for (let k = first; k <= last; k++) {
-    const l = lines[k]!;
-    if (l.code && !l.code.cont) total++;
-    if (k === i) before = total;
-  }
-  // A fenced block spans its code plus the fence lines; an indented one only its code.
-  const offset = end - start + 1 - total >= 1 ? 1 : 0;
-  if (!line.code) return i === first ? start : end; // a border row
-  return Math.min(end, start + offset + Math.max(0, before - 1));
+  return exactLines(lines)[i] ?? null;
 }
 
 /** The source line of the first line at or below `top` that has one; 1 when none does. */
 export function sourceLineFrom(lines: readonly Line[], top: number): number {
+  const exact = exactLines(lines);
   for (let i = Math.max(0, top); i < lines.length; i++) {
-    const s = sourceLineAt(lines, i);
-    if (s !== null) return s;
+    const s = exact[i];
+    if (s !== null && s !== undefined) return s;
   }
   return 1;
-}
-
-/**
- * The line index to put at the top for source line `n`: the first row whose exact line is `n` or
- * later, or the first row of a block whose range contains `n` (a paragraph has no finer rows).
- * Null when `n` is past the end.
- */
-export function indexForLine(lines: readonly Line[], n: number): number | null {
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]!;
-    if (!l.source) continue;
-    const at = sourceLineAt(lines, i)!;
-    if (at >= n) return i;
-    if (l.kind !== 'code' && l.source[0] <= n && n <= l.source[1]) return i;
-  }
-  return null;
 }
 
 export interface EditorExit {

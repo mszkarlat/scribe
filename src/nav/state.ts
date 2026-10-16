@@ -40,11 +40,6 @@ export function loadSavedPosition(file: string, dir = stateDir()): SavedPosition
   return { line: entry.line, row, rows: row ? rows : 1 };
 }
 
-/** The remembered top source line for `file`, or null. */
-export function loadPosition(file: string, dir = stateDir()): number | null {
-  return loadSavedPosition(file, dir)?.line ?? null;
-}
-
 /**
  * Remember a position for `file`: a source line, or a line plus the row inside its block. Null
  * (the very top) forgets it, as does line 1 with no row. Written atomically; never throws.

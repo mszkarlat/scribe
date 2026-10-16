@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { stripAnsi } from '../src/style/text.js';
+import { stripAnsi } from './helpers.js';
 import { diffArrays, diffLines, mapOldLine, splitLines, type Hunk } from '../src/nav/diff.js';
 import { changeMarks, changeStatus, countText, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type MarkKind } from '../src/nav/changes.js';
 import { renderRow } from '../src/nav/row.js';

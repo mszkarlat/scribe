@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import stringWidth from 'string-width';
 import { parseMarkdown } from '../src/document.js';
 import { layout } from '../src/layout/index.js';
-import { stripAnsi } from '../src/style/text.js';
+import { stripAnsi } from './helpers.js';
 import { Highlighter } from '../src/highlight.js';
 import { renderTable } from '../src/layout/table.js';
 import type { Table, TableCell, TableRow } from 'mdast';

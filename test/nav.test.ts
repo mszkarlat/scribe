@@ -5,13 +5,18 @@ import { afterAll, describe, expect, it } from 'vitest';
 import stringWidth from 'string-width';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { cellText, sliceCells, styleCells, truncateCells } from '../src/style/cells.js';
-import { renderSegments, seg, stripAnsi } from '../src/style/text.js';
+import { cellText, overlayCells, parseCells, renderCells, sliceCells, truncateCells } from '../src/style/cells.js';
+import { renderSegments, seg, type Style } from '../src/style/text.js';
+import { stripAnsi } from './helpers.js';
 import { copiedMessage, selectionText, wordAt } from '../src/nav/select.js';
 import { findMatches, firstFrom, isCaseSensitive, matchStatus } from '../src/nav/search.js';
 import { anchorIds, currentHeading, headingCount, headings, nextHeading, prevHeading, slug } from '../src/nav/outline.js';
 import { assignHints, hintPrompt, resolveTarget } from '../src/nav/links.js';
-import { loadPosition, loadSavedPosition, savePosition, stateDir } from '../src/nav/state.js';
+import { loadSavedPosition, savePosition, stateDir } from '../src/nav/state.js';
+
+const loadPosition = (file: string, dir: string) => loadSavedPosition(file, dir)?.line ?? null;
+/** Restyle cells [start, end) of an ANSI string, as the overlays do. */
+const styleCells = (text: string, start: number, end: number, style: Style) => { const cells = parseCells(text); overlayCells(cells, start, end, style); return renderCells(cells); };
 import { renderRow, rowOverflow } from '../src/nav/row.js';
 import { clipboardTool, copyWithTool, osc52 } from '../src/nav/clipboard.js';
 import { feedDigit, groupThousands, labelWidth, matchLabel, missingMessage, numberingStatus, placeLabels, typingPrompt } from '../src/nav/numbers.js';
@@ -58,7 +63,6 @@ describe('ANSI cell ranges', () => {
   it('reads plain text of a cell range and truncates to a width', () => {
     expect(cellText(styled, 2, 6)).toBe('日本');
     expect(stringWidth(plain(truncateCells('日本語のテキスト', 5)))).toBeLessThanOrEqual(5);
-    expect(styleCells('abc', 2, 2, { inverse: true })).toBe('abc');
   });
 });
 

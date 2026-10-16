@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { seg, segmentsText, PLAIN } from '../src/style/text.js';
+import { seg, PLAIN } from '../src/style/text.js';
+import { segmentsText } from './helpers.js';
 import { hardWrap, wrapSegments } from '../src/layout/wrap.js';
 
 const text = (lines: ReturnType<typeof wrapSegments>) => lines.map(segmentsText);

@@ -111,21 +111,15 @@ export function summarize(hunks: readonly Hunk[]): ChangeSummary {
   return { changed, removed };
 }
 
-const lines = (n: number) => `${groupThousands(n)} ${n === 1 ? 'line' : 'lines'}`;
-
-/** "3 lines changed", "1 line changed, 2 removed", "2 lines removed"; '' for nothing. */
-export function countText(s: ChangeSummary): string {
-  if (s.changed && s.removed) return `${lines(s.changed)} changed, ${groupThousands(s.removed)} removed`;
-  if (s.changed) return `${lines(s.changed)} changed`;
-  if (s.removed) return `${lines(s.removed)} removed`;
-  return '';
-}
-
-/** "3 changed, 2 removed": the same without the word "lines". */
-function shortCountText(s: ChangeSummary): string {
-  if (s.changed && s.removed) return `${groupThousands(s.changed)} changed, ${groupThousands(s.removed)} removed`;
-  if (s.changed) return `${groupThousands(s.changed)} changed`;
-  if (s.removed) return `${groupThousands(s.removed)} removed`;
+/**
+ * "3 lines changed", "1 line changed, 2 removed", "2 lines removed"; '' for nothing. The short
+ * form ("3 changed, 2 removed") drops the word "lines" for a narrow status bar.
+ */
+export function countText(s: ChangeSummary, short = false): string {
+  const first = (n: number) => short ? groupThousands(n) : `${groupThousands(n)} ${n === 1 ? 'line' : 'lines'}`;
+  if (s.changed && s.removed) return `${first(s.changed)} changed, ${groupThousands(s.removed)} removed`;
+  if (s.changed) return `${first(s.changed)} changed`;
+  if (s.removed) return `${first(s.removed)} removed`;
   return '';
 }
 
@@ -166,7 +160,7 @@ export function changeStatus(n: ChangeNote, width: number): string {
     candidates.push(`${n.lead}, no changes`, `${n.short}, no changes`, n.short);
   } else {
     const full = countText(n.summary);
-    const short = shortCountText(n.summary);
+    const short = countText(n.summary, true);
     candidates.push(`${n.lead}${tail(full)}`, `${n.short}${tail(full)}`, `${n.short}${tail(short)}`);
     if (n.where && full) candidates.push(`${n.short}, changes ${n.where}`);
     candidates.push(n.short);

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseMarkdown } from '../src/document.js';
 import { layout, type Line } from '../src/layout/index.js';
-import { editorCommand, editOutcome, indexForLine, shellWords, sourceLineAt, sourceLineFrom } from '../src/nav/editor.js';
+import { editorCommand, editOutcome, shellWords, sourceLineAt, sourceLineFrom } from '../src/nav/editor.js';
 
 const lay = (md: string, width = 40, wrap = true): Line[] => layout(parseMarkdown(md), { width, color: false, wrap });
 
@@ -103,12 +103,6 @@ describe('source line of a screen row', () => {
     expect(conts.length).toBeGreaterThan(0);
     for (const [, i] of conts) expect(sourceLineAt(w, i)).toBe(3);
     expect(sourceLineAt(w, w.findIndex(l => l.text.includes('after')))).toBe(4);
-  });
-  it('finds the row for a source line: inside code exactly, inside a paragraph at its start', () => {
-    expect(indexForLine(lines, 8)).toBe(at('const b'));
-    expect(indexForLine(lines, 4)).toBe(at('Para one'));
-    expect(indexForLine(lines, 13)).toBe(at('indented 2'));
-    expect(indexForLine(lines, 99)).toBeNull();
   });
 });
 

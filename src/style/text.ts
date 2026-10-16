@@ -40,7 +40,7 @@ export function merge(a: Style, b: Style): Style {
   return { ...a, ...b };
 }
 
-export function sameStyle(a: Style, b: Style): boolean {
+function sameStyle(a: Style, b: Style): boolean {
   return (
     a.fg === b.fg && a.bg === b.bg && !!a.bold === !!b.bold && !!a.dim === !!b.dim &&
     !!a.italic === !!b.italic && !!a.underline === !!b.underline && !!a.strike === !!b.strike &&
@@ -68,7 +68,7 @@ export function sgr(s: Style): string {
   return params.length ? `\x1b[${params.join(';')}m` : '';
 }
 
-const RESET = '\x1b[0m';
+export const RESET = '\x1b[0m';
 
 /**
  * Render segments to one ANSI string. Every styled run is closed with a full reset,
@@ -105,12 +105,6 @@ export function segmentsWidth(segs: readonly Segment[]): number {
   return w;
 }
 
-export function segmentsText(segs: readonly Segment[]): string {
-  let t = '';
-  for (const s of segs) t += s.text;
-  return t;
-}
-
 const ASCII_PRINTABLE = /^[\x20-\x7e]*$/;
 
 /** Display width of a string in terminal cells (wide-character aware). */
@@ -134,12 +128,6 @@ export function graphemes(s: string): Grapheme[] {
   const out: Grapheme[] = [];
   for (const { segment } of segmenter.segment(s)) out.push({ g: segment, w: stringWidth(segment) });
   return out;
-}
-
-/** Strip ANSI escape sequences (used by tests and by the plain renderer). */
-export function stripAnsi(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 }
 
 /** Pad segments with spaces on the right to `width` cells. */
@@ -169,6 +157,33 @@ export function maxOf(nums: readonly number[], floor = 0): number {
   let m = floor;
   for (const n of nums) if (n > m) m = n;
   return m;
+}
+
+/**
+ * Break segments by display width, never inside a grapheme: the first line gets `first` cells,
+ * later ones `rest`. Every character is kept, and a grapheme wider than the limit still gets a
+ * line of its own. An empty input gives one empty line.
+ */
+export function splitByWidth(segs: readonly Segment[], first: number, rest = first): Segment[][] {
+  const lines: Segment[][] = [];
+  let line: Segment[] = [];
+  let w = 0;
+  let limit = Math.max(1, first);
+  for (const s of segs) {
+    if (!s.text) continue;
+    let cur = '';
+    for (const g of graphemes(s.text)) {
+      if (w + g.w > limit && w > 0) {
+        if (cur) line.push(seg(cur, s.style));
+        lines.push(line);
+        line = []; w = 0; cur = ''; limit = Math.max(1, rest);
+      }
+      cur += g.g; w += g.w;
+    }
+    if (cur) line.push(seg(cur, s.style));
+  }
+  lines.push(line);
+  return lines;
 }
 
 /** Cut segments to at most `width` cells (a last-resort guard; layout should never need it). */

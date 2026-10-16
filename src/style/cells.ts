@@ -4,7 +4,7 @@
 // A line is parsed into one entry per terminal column. A wide character fills its first column;
 // the second holds a filler, so column arithmetic stays simple. Each column remembers the SGR state
 // that was active when it was drawn, and an optional overlay SGR applied on top of it.
-import { graphemes, sgr, type Style } from './text.js';
+import { graphemes, RESET, sgr, type Style } from './text.js';
 
 export interface Cell {
   /** The grapheme, '' for the filler half of a wide character. */
@@ -17,7 +17,6 @@ export interface Cell {
   over: string;
 }
 
-const RESET = '\x1b[0m';
 // eslint-disable-next-line no-control-regex
 const ESCAPE = /\x1b\[([0-9;?]*)([A-Za-z])/g;
 
@@ -113,14 +112,6 @@ export function sliceParsed(cells: readonly Cell[], start: number, end: number):
     else out.push(c);
   }
   return out;
-}
-
-/** Restyle the cells [start, end) of an ANSI string; existing styles stay underneath. */
-export function styleCells(text: string, start: number, end: number, style: Style): string {
-  if (end <= start) return text;
-  const cells = parseCells(text);
-  overlayCells(cells, start, end, style);
-  return renderCells(cells);
 }
 
 /** The cells [start, end) of an ANSI string, styles kept, wide characters never split. */

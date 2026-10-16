@@ -1,5 +1,5 @@
 // Width-aware wrapping of styled segments.
-import { graphemes, pushAll, seg, textWidth, type Segment, type Style } from '../style/text.js';
+import { pushAll, seg, segmentsWidth, splitByWidth, textWidth, type Segment, type Style } from '../style/text.js';
 
 interface Atom { text: string; style: Style; width: number; space: boolean }
 
@@ -15,27 +15,6 @@ function atomise(segs: readonly Segment[]): Atom[] {
     }
   }
   return atoms;
-}
-
-/** Split a word that is wider than `width` into pieces by grapheme. Each piece is Segment[]. */
-function hardSplit(parts: Atom[], width: number): Segment[][] {
-  const lines: Segment[][] = [];
-  let line: Segment[] = [];
-  let w = 0;
-  for (const p of parts) {
-    let cur = '';
-    for (const g of graphemes(p.text)) {
-      if (w + g.w > width && w > 0) {
-        if (cur) line.push(seg(cur, p.style));
-        lines.push(line);
-        line = []; w = 0; cur = '';
-      }
-      cur += g.g; w += g.w;
-    }
-    if (cur) line.push(seg(cur, p.style));
-  }
-  if (line.length) lines.push(line);
-  return lines;
 }
 
 /**
@@ -75,10 +54,10 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
     if (!word.length) break; // trailing spaces: drop
     if (lineW === 0) {
       if (wordW > width) {
-        const parts = hardSplit(word, width);
+        const parts = splitByWidth(word, width);
         const last = parts.pop()!;
         pushAll(lines, parts);
-        line = last; lineW = textWidthOf(last);
+        line = last; lineW = segmentsWidth(last);
       } else {
         line.push(...word.map(a => seg(a.text, a.style))); lineW = wordW;
       }
@@ -90,10 +69,10 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
       lines.push(line);
       line = []; lineW = 0;
       if (wordW > width) {
-        const parts = hardSplit(word, width);
+        const parts = splitByWidth(word, width);
         const last = parts.pop()!;
         pushAll(lines, parts);
-        line = last; lineW = textWidthOf(last);
+        line = last; lineW = segmentsWidth(last);
       } else {
         line.push(...word.map(a => seg(a.text, a.style))); lineW = wordW;
       }
@@ -103,31 +82,7 @@ function wrapParagraph(segs: Segment[], width: number): Segment[][] {
   return lines;
 }
 
-function textWidthOf(segs: Segment[]): number {
-  let w = 0;
-  for (const s of segs) w += textWidth(s.text);
-  return w;
-}
-
 /** Break segments purely by width, preserving every character (for code and verbatim text). */
 export function hardWrap(segs: readonly Segment[], width: number): Segment[][] {
-  width = Math.max(1, width);
-  const lines: Segment[][] = [];
-  let line: Segment[] = [];
-  let w = 0;
-  for (const s of segs) {
-    if (!s.text) continue;
-    let cur = '';
-    for (const g of graphemes(s.text)) {
-      if (w + g.w > width && w > 0) {
-        if (cur) line.push(seg(cur, s.style));
-        lines.push(line);
-        line = []; w = 0; cur = '';
-      }
-      cur += g.g; w += g.w;
-    }
-    if (cur) line.push(seg(cur, s.style));
-  }
-  lines.push(line);
-  return lines;
+  return splitByWidth(segs, width);
 }

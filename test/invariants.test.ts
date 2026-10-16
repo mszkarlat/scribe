@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import stringWidth from 'string-width';
 import type { Root, RootContent } from 'mdast';
 import { parseMarkdown } from '../src/document.js';
-import { stripAnsi } from '../src/style/text.js';
+import { stripAnsi } from './helpers.js';
 import type { Line } from '../src/layout/index.js';
 import { commonmark, fixtureFiles, gfm, readFixture, render } from './helpers.js';
 

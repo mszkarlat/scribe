@@ -23,7 +23,7 @@ function typedThrough(p: CapsProbe, d: KeyDecoder, chunk: string): string {
   }
   return typed;
 }
-import { segmentsText, stripAnsi } from '../src/style/text.js';
+import { segmentsText, stripAnsi } from './helpers.js';
 import { parseMarkdown } from '../src/document.js';
 import { layout } from '../src/layout/index.js';
 

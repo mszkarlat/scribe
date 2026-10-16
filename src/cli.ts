@@ -85,30 +85,22 @@ async function main(): Promise<void> {
   // Declared before the viewer starts: `e` and `r` can be pressed before the watcher exists.
   let watcher: Watcher | null = null;
   let shown = source;
-  // `r`: re-read and parse, tell the watcher (so the same content is not reported again as
-  // "updated"), and load any new fence languages. Called only on a key press, so `highlightPass`
-  // below is defined by then.
-  const reload = async () => {
-    const next = await readFile(path, 'utf8');
+  // New contents from `r`, from the editor, or from the watcher: parse, tell the watcher (so the
+  // same content is not reported again as "updated"), and load any new fence languages. The key
+  // paths run only on a key press, so `highlightPass` below is defined by then.
+  const adopt = (next: string) => {
     tree = parseMarkdown(next);
     shown = next;
     watcher?.prime(next);
     void highlightPass();
-    return { tree, source: next };
+    return tree;
   };
-  // After the editor exits: parse what it wrote, tell the watcher (so the change is not reported a
-  // second time as "updated"), and load any new fence languages. Called only on a key press, so
-  // `highlightPass` below is defined by then.
-  const edited = (next: string) => {
-    const t = parseMarkdown(next);
-    tree = t;
-    shown = next;
-    watcher?.prime(next);
-    void highlightPass();
-    return t;
+  const reload = async () => {
+    const next = await readFile(path, 'utf8');
+    return { tree: adopt(next), source: next };
   };
   const initial = args.restore ? loadSavedPosition(path) : null;
-  const viewer = new Viewer(path, tree, { mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited, source });
+  const viewer = new Viewer(path, tree, { mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited: adopt, source });
   const done = viewer.run();
   mark('first paint');
   if (initial) viewer.notify(`back at line ${initial.line}, where you left off`);
@@ -158,10 +150,7 @@ async function main(): Promise<void> {
   watcher = args.watch && !viewer.isClosed
     ? watchFile(path, {
         onChange: (next) => {
-          try { tree = parseMarkdown(next); } catch { return; }
-          shown = next;
-          viewer.update(tree, next);
-          void highlightPass();
+          try { viewer.update(adopt(next), next); } catch { /* keep the last render */ }
         },
         onError: (message) => viewer.notify(message, 4000),
       })

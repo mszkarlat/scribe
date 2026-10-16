@@ -77,7 +77,7 @@ export function selectionText(lines: readonly Line[], sel: Selection, margin = 2
 }
 
 /** Characters as a reader counts them: grapheme clusters. */
-export function countChars(text: string): number {
+function countChars(text: string): number {
   return graphemes(text).length;
 }
 

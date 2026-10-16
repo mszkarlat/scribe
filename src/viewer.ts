@@ -20,7 +20,7 @@ import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
 import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
 import { copyWithTool, osc52 } from './nav/clipboard.js';
 import { editorCommand, editOutcome, runEditor, sourceLineAt, sourceLineFrom, type EditorExit } from './nav/editor.js';
-import { anchorAt, topFor } from './nav/anchor.js';
+import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
@@ -248,13 +248,15 @@ export class Viewer {
   update(tree: Root, source: string): void {
     // While the editor runs, its own saves land here: `e` re-reads the file when it returns.
     if (this.suspended || this.closed) return;
-    this.guarded(() => {
-      const busy = this.interacting(); // before takeContent, which ends a drag
-      const hunks = this.takeContent(tree, source);
-      if (hunks.length && !busy) this.jumpToChange();
-      const time = clock();
-      this.notifyChange(`updated ${time}`, 'updated', hunks, 3000);
-    });
+    this.guarded(() => this.applyContent(tree, source, `updated ${clock()}`, 'updated'));
+  }
+
+  /** New content from disk: show it, in jump mode go to the change (unless mid-interaction), and say so. */
+  private applyContent(tree: Root, source: string, lead: string, short: string): void {
+    const busy = this.interacting(); // before takeContent, which ends a drag
+    const hunks = this.takeContent(tree, source);
+    if (hunks.length && !busy) this.jumpToChange();
+    this.notifyChange(lead, short, hunks, 3000);
   }
 
   /**
@@ -296,11 +298,7 @@ export class Viewer {
   private revealTarget(index: number): void {
     const t = this.marks?.targets[index];
     if (!t) return;
-    const h = this.bodyHeight;
-    if (t.last < this.top || t.first >= this.top + h) {
-      this.top = Math.max(0, Math.min(this.maxTop, t.first - Math.floor(h / 3)));
-      if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
-    }
+    if (t.last < this.top || t.first >= this.top + this.bodyHeight) this.setTop(t.first - Math.floor(this.bodyHeight / 3));
   }
 
   /** The status message for a content change, worded from the hunks and fitted when drawn. */
@@ -363,11 +361,9 @@ export class Viewer {
     this.screen.enter();
     if (this.guarded(() => this.relayout()) && this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
-    this.input.setRawMode?.(true);
-    this.input.resume();
     this.input.setEncoding('utf8');
+    this.attachInput();
     this.screen.write(this.probe.query());
-    this.input.on('data', this.onData);
     process.stdout.on('resize', this.onResize);
     process.on('SIGTERM', this.onSigterm);
     process.on('SIGHUP', this.onSigterm);
@@ -378,17 +374,29 @@ export class Viewer {
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
         this.stopEdgeScroll();
-        this.input.off('data', this.onData);
         process.stdout.off('resize', this.onResize);
         process.off('SIGTERM', this.onSigterm);
         process.off('SIGHUP', this.onSigterm);
         process.off('SIGINT', this.onSigint);
-        this.input.setRawMode?.(false);
-        this.input.pause();
+        this.detachInput();
         this.screen.leave(this.diagrams ? deleteAllSequence : '');
         resolve();
       };
     });
+  }
+
+  /** Read keys: raw mode (no echo, no line buffering) and our data listener. */
+  private attachInput(): void {
+    this.input.setRawMode?.(true);
+    this.input.on('data', this.onData);
+    this.input.resume();
+  }
+
+  /** Stop reading keys and give the terminal its cooked mode back (for a child, or at the end). */
+  private detachInput(): void {
+    this.input.off('data', this.onData);
+    this.input.setRawMode?.(false);
+    this.input.pause();
   }
 
   private readonly onData = (raw: string): void => {
@@ -434,9 +442,20 @@ export class Viewer {
     this.resolveDone = null;
   }
 
-  private scrollTo(top: number): void {
+  /** Set the top line, clamped. Scrolling up while following pauses follow mode (F resumes it). */
+  private setTop(top: number): void {
     this.top = Math.max(0, Math.min(this.maxTop, top));
     if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
+  }
+
+  /** Bring line `i` on screen a third of the way down, unless it already is (a jump keeps context). */
+  private revealLine(i: number): void {
+    const h = this.bodyHeight;
+    if (i < this.top || i >= this.top + h) this.setTop(i - Math.floor(h / 3));
+  }
+
+  private scrollTo(top: number): void {
+    this.setTop(top);
     this.paint();
   }
 
@@ -504,10 +523,7 @@ export class Viewer {
     try {
       const { tree, source } = await this.opts.reload();
       if (this.closed || this.suspended) return;
-      const busy = this.interacting();
-      const hunks = this.takeContent(tree, source);
-      if (hunks.length && !busy) this.jumpToChange();
-      this.notifyChange('reloaded', 'reloaded', hunks, 3000);
+      this.applyContent(tree, source, 'reloaded', 'reloaded');
     } catch (err) {
       this.notify(`reload failed: ${(err as Error).message}`);
     }
@@ -519,7 +535,8 @@ export class Viewer {
   private editLine(): number {
     const end = Math.min(this.lines.length, this.top + this.bodyHeight);
     if (this.clickSource !== null) {
-      for (let i = this.top; i < end; i++) if (sourceLineAt(this.lines, i) === this.clickSource) return this.clickSource;
+      const exact = exactLines(this.lines);
+      for (let i = this.top; i < end; i++) if (exact[i] === this.clickSource) return this.clickSource;
     }
     return sourceLineFrom(this.lines, this.top);
   }
@@ -581,18 +598,14 @@ export class Viewer {
     if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
     this.decoder.flush(); // a half-received sequence is dropped, not replayed later
     this.clearSelection();
-    this.input.off('data', this.onData);
+    this.detachInput();
     this.screen.leave(this.diagrams ? deleteAllSequence : '');
-    this.input.setRawMode?.(false);
-    this.input.pause();
   }
 
   /** Take the terminal back: alternate screen, mouse (unless --no-mouse), raw mode, input. */
   private takeBack(): void {
     this.screen.enter();
-    this.input.setRawMode?.(true);
-    this.input.on('data', this.onData);
-    this.input.resume();
+    this.attachInput();
     // The images were deleted on the way out (and the editor may have cleared them): send them again.
     this.diagrams?.forgetTransmissions();
   }
@@ -708,10 +721,9 @@ export class Viewer {
     this.edgeDir = dir;
     const tick = () => {
       if (this.closed || !this.dragging || this.mode !== 'normal') return this.stopEdgeScroll();
-      const next = Math.max(0, Math.min(this.maxTop, this.top + dir));
-      if (next === this.top) return;
-      this.top = next;
-      if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
+      const was = this.top;
+      this.setTop(this.top + dir);
+      if (this.top === was) return;
       this.extendTo(this.lastPointer.row, this.lastPointer.col);
       this.paint();
     };
@@ -818,11 +830,7 @@ export class Viewer {
   private reveal(): void {
     const m = this.search?.matches[this.search.current];
     if (!m) return this.paint();
-    const h = this.bodyHeight;
-    if (m.line < this.top || m.line >= this.top + h) {
-      this.top = Math.max(0, Math.min(this.maxTop, m.line - Math.floor(h / 3)));
-      if (this.follow === 'on' && this.top < this.maxTop) this.follow = 'paused';
-    }
+    this.revealLine(m.line);
     const line = this.lines[m.line]!;
     if (!this.wrap && line.scrollFrom !== undefined) {
       const from = line.scrollFrom;
