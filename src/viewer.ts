@@ -3,7 +3,7 @@ import { basename, resolve as resolvePath } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
-import { fitTail, fitText, PLAIN, renderSegments, seg, textWidth, type Segment } from './style/text.js';
+import { fitTail, fitText, PLAIN, renderSegments, sanitise, seg, textWidth, type Segment } from './style/text.js';
 import { truncateCells } from './style/cells.js';
 import { theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
@@ -14,7 +14,7 @@ import type { DiagramService } from './diagram/service.js';
 import { deleteAllSequence } from './diagram/kitty.js';
 import { copiedMessage, lineRange, selectionText, wordAt, type Pos, type Selection } from './nav/select.js';
 import { findMatches, firstFrom, matchStatus, type Match } from './nav/search.js';
-import { currentHeading, headingCount, headings, nextHeading, prevHeading, slug, type Heading } from './nav/outline.js';
+import { anchorIds, currentHeading, headingCount, headings, nextHeading, prevHeading, type Heading } from './nav/outline.js';
 import { assignHints, hintCount, hintPrompt, openExternal, resolveTarget, type Hint } from './nav/links.js';
 import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
 import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
@@ -27,6 +27,8 @@ import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, step
 
 export interface ViewerOptions {
   mouse: boolean;
+  /** Where keys and terminal replies come from (default: stdin). */
+  input?: NodeJS.ReadStream;
   highlight?: HighlightFn | undefined;
   /** Called on `r`: must return the file's contents and their freshly parsed tree. */
   reload?: () => Promise<{ tree: Root; source: string }>;
@@ -94,6 +96,9 @@ export class Viewer {
   private message: { text: string | ((width: number) => string); until: number } | null = null;
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
+  private readonly input: NodeJS.ReadStream;
+  /** A SIGTERM or SIGHUP arrived while the editor had the terminal: quit once it is back. */
+  private quitWhenBack = false;
   private resolveDone: (() => void) | null = null;
   private running = false;
   private closed = false;
@@ -156,7 +161,20 @@ export class Viewer {
   constructor(private readonly path: string, tree: Root, private readonly opts: ViewerOptions) {
     this.tree = tree;
     this.source = opts.source ?? '';
+    this.input = opts.input ?? process.stdin;
     this.screen = new Screen(process.stdout, { mouse: opts.mouse });
+  }
+
+  /** Re-lay out and repaint. A layout failure keeps the last render and says so, rather than killing the reader. */
+  refresh(): void {
+    if (this.guarded(() => this.relayout())) this.paint();
+  }
+
+  private guarded(step: () => void): boolean {
+    try { step(); return true; } catch (err) {
+      this.notify(`layout failed, keeping last render: ${(err as Error).message}`, 4000);
+      return false;
+    }
   }
 
   private get bodyHeight(): number { return Math.max(1, this.screen.rows - 1); }
@@ -169,8 +187,7 @@ export class Viewer {
   setDiagrams(service: DiagramService | null, text: 'source' | 'listing'): void {
     this.diagrams = service;
     this.diagramText = text;
-    this.relayout();
-    this.paint();
+    this.refresh();
   }
 
   /**
@@ -224,14 +241,6 @@ export class Viewer {
   }
   private layoutCols = 0;
 
-  setTree(tree: Root): void {
-    this.tree = tree;
-    this.clickSource = null;
-    this.clearSelection();
-    this.relayout();
-    this.paint();
-  }
-
   /**
    * The file changed on disk: re-render, keep the position (or follow the end, or in jump mode go
    * to the change), mark what changed, and say so.
@@ -239,11 +248,13 @@ export class Viewer {
   update(tree: Root, source: string): void {
     // While the editor runs, its own saves land here: `e` re-reads the file when it returns.
     if (this.suspended || this.closed) return;
-    const busy = this.interacting(); // before takeContent, which ends a drag
-    const hunks = this.takeContent(tree, source);
-    if (hunks.length && !busy) this.jumpToChange();
-    const time = clock();
-    this.notifyChange(`updated ${time}`, 'updated', hunks, 3000);
+    this.guarded(() => {
+      const busy = this.interacting(); // before takeContent, which ends a drag
+      const hunks = this.takeContent(tree, source);
+      if (hunks.length && !busy) this.jumpToChange();
+      const time = clock();
+      this.notifyChange(`updated ${time}`, 'updated', hunks, 3000);
+    });
   }
 
   /**
@@ -353,13 +364,14 @@ export class Viewer {
     this.relayout();
     if (this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
-    process.stdin.setRawMode?.(true);
-    process.stdin.resume();
-    process.stdin.setEncoding('utf8');
+    this.input.setRawMode?.(true);
+    this.input.resume();
+    this.input.setEncoding('utf8');
     this.screen.write(this.probe.query());
-    process.stdin.on('data', this.onData);
+    this.input.on('data', this.onData);
     process.stdout.on('resize', this.onResize);
     process.on('SIGTERM', this.onSigterm);
+    process.on('SIGHUP', this.onSigterm);
     process.on('SIGINT', this.onSigint);
     return new Promise<void>(resolve => {
       this.resolveDone = () => {
@@ -367,12 +379,13 @@ export class Viewer {
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
         this.stopEdgeScroll();
-        process.stdin.off('data', this.onData);
+        this.input.off('data', this.onData);
         process.stdout.off('resize', this.onResize);
         process.off('SIGTERM', this.onSigterm);
+        process.off('SIGHUP', this.onSigterm);
         process.off('SIGINT', this.onSigint);
-        process.stdin.setRawMode?.(false);
-        process.stdin.pause();
+        this.input.setRawMode?.(false);
+        this.input.pause();
         this.screen.leave(this.diagrams ? deleteAllSequence : '');
         resolve();
       };
@@ -411,8 +424,9 @@ export class Viewer {
       });
     }, wait);
   }
-  private readonly onResize = (): void => { this.relayout(); this.paint(); };
-  private readonly onSigterm = (): void => this.quit();
+  private readonly onResize = (): void => this.refresh();
+  /** While the editor has the terminal, quitting would reset its modes under it: quit on return. */
+  private readonly onSigterm = (): void => { if (this.suspended) this.quitWhenBack = true; else this.quit(); };
   /** Ctrl-C typed in the editor reaches the whole foreground group, scribe included: ignore it then. */
   private readonly onSigint = (): void => { if (!this.suspended) this.quit(); };
 
@@ -472,7 +486,7 @@ export class Viewer {
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
-      case 'e': if (!key.ctrl) void this.edit(); return;
+      case 'e': void this.edit(); return;
       case '/': this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
       case 'N': return this.step(-1);
@@ -542,6 +556,7 @@ export class Viewer {
         this.suspended = false;
       }
     }
+    if (this.quitWhenBack) return this.quit();
     if (this.closed) return;
     const changed = source !== null && source !== before;
     let parseError = '';
@@ -567,18 +582,18 @@ export class Viewer {
     if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
     this.decoder.flush(); // a half-received sequence is dropped, not replayed later
     this.clearSelection();
-    process.stdin.off('data', this.onData);
+    this.input.off('data', this.onData);
     this.screen.leave(this.diagrams ? deleteAllSequence : '');
-    process.stdin.setRawMode?.(false);
-    process.stdin.pause();
+    this.input.setRawMode?.(false);
+    this.input.pause();
   }
 
   /** Take the terminal back: alternate screen, mouse (unless --no-mouse), raw mode, input. */
   private takeBack(): void {
     this.screen.enter();
-    process.stdin.setRawMode?.(true);
-    process.stdin.on('data', this.onData);
-    process.stdin.resume();
+    this.input.setRawMode?.(true);
+    this.input.on('data', this.onData);
+    this.input.resume();
     // The images were deleted on the way out (and the editor may have cleared them): send them again.
     this.diagrams?.forgetTransmissions();
   }
@@ -722,7 +737,7 @@ export class Viewer {
     const text = selectionText(this.lines, this.selection, MARGIN);
     if (text) {
       this.screen.write(osc52(text));
-      copyWithTool(text);
+      void copyWithTool(text).then(problem => { if (problem) this.notify(`${copiedMessage(text)} by OSC 52 only: ${problem}`, 4000); });
     }
     this.notify(copiedMessage(text));
   }
@@ -926,7 +941,8 @@ export class Viewer {
   private openLink(url: string): void {
     const t = resolveTarget(url, this.path);
     if (t.kind === 'anchor') {
-      const h = headings(this.lines).find(x => slug(x.text) === t.id.toLowerCase());
+      const hs = headings(this.lines);
+      const h = hs[anchorIds(hs).indexOf(t.id.toLowerCase())];
       if (!h) return this.notify(`no heading for #${t.id}`);
       return this.scrollTo(h.line);
     }
@@ -1137,6 +1153,8 @@ export class Viewer {
     let msgText = typeof live === 'function' ? live(Math.max(0, cols - fixed - 2)) : live;
     if (this.mode === 'hints') msgText = hintPrompt(hintCount(this.hints), this.hintTyped);
     else if (this.numberTyped && this.search) msgText = typingPrompt(this.numberTyped, this.search.matches.length);
+    // Messages quote link targets and anchors from the document: nothing in them may reach the terminal raw.
+    msgText = sanitise(msgText);
     const msg = msgText ? ` ${msgText} ` : '';
     const left: Segment[] = [seg(name, theme.statusKey), seg(follow, theme.statusKey), seg(jump, theme.statusKey), seg(nowrap, theme.statusKey), seg(found, theme.statusKey), seg(msg, theme.statusBar)];
     const used = fixed + textWidth(msg);

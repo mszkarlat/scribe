@@ -10,7 +10,7 @@ function viewer() {
   const v = new Viewer('test.md', parseMarkdown(doc), { mouse: false });
   v.relayout();
   const quit = vi.spyOn(v, 'quit');
-  const any = v as unknown as { handle(k: object): void; message: { text: string } | null; mode: string; search: unknown; numberTyped: string };
+  const any = v as unknown as { handle(k: object): void; message: { text: string } | null; mode: string; search: unknown; numberTyped: string; statusBar(): string; openLink(url: string): void };
   const key = (name: string, mods: { ctrl?: boolean; alt?: boolean } = {}) => any.handle({ kind: 'key', name, ...mods });
   const type = (s: string) => { for (const ch of s) key(ch); };
   return { v, quit, any, key, type };
@@ -259,5 +259,35 @@ describe('change markers and jump to change', () => {
     await vi.waitFor(() => expect(any.marks?.targets).toHaveLength(1));
     const t = any.message!.text;
     expect(typeof t === 'function' ? t(60) : t).toBe('reloaded, 1 line changed');
+  });
+});
+
+// Review fix (2026-10-16): link targets and anchors are quoted in status messages without being
+// sanitised, so a crafted link could send OSC 52 (set clipboard) or any other sequence to the terminal.
+describe('status messages from document content', () => {
+  const OSC = '\x1b]52;c;aGk=\x07';
+  it('strips control characters from a message before it reaches the terminal', () => {
+    vi.useFakeTimers();
+    const { v, any } = viewer();
+    v.notify(`no heading for #${OSC}x`);
+    const bar = any.statusBar();
+    expect(bar).not.toMatch(/\x1b\]/); // no OSC introducer survives
+    expect(bar).not.toContain('\x07');
+    expect(bar).toContain('no heading for #');
+  });
+  it('shows a crafted in-page link target without its escapes', () => {
+    vi.useFakeTimers();
+    const { any } = viewer();
+    any.openLink('#%1b]52;c;aGk=%07nowhere');
+    expect(any.message?.text).toContain(OSC); // the target is quoted as written…
+    expect(any.statusBar()).not.toMatch(/\x1b\]|\x07/); // …but drawn without the control characters
+  });
+  it('resolves repeated headings by their numbered anchors', () => {
+    vi.useFakeTimers();
+    const { any } = viewer();
+    any.openLink('#two');
+    expect(any.message).toBeNull();
+    any.openLink('#two-1');
+    expect(any.message?.text).toBe('no heading for #two-1');
   });
 });

@@ -16,6 +16,13 @@ export interface ScreenOptions {
   mouse: boolean;
 }
 
+const activeScreens = new Set<Screen>();
+
+/** Restore every active screen: for printing an error after the pager failed, before exiting. */
+export function leaveAllScreens(): void {
+  for (const s of activeScreens) s.leave();
+}
+
 export class Screen {
   private active = false;
   private readonly restore = () => this.leave();
@@ -28,6 +35,7 @@ export class Screen {
   enter(): void {
     if (this.active) return;
     this.active = true;
+    activeScreens.add(this);
     this.out.write(ALT_ON + CURSOR_HIDE + (this.opts.mouse ? MOUSE_ON : '') + '\x1b[2J');
     process.on('exit', this.restore);
   }
@@ -38,6 +46,7 @@ export class Screen {
   leave(extra = ''): void {
     if (!this.active) return;
     this.active = false;
+    activeScreens.delete(this);
     process.off('exit', this.restore);
     // Synchronous write so the terminal is restored even on abrupt exit.
     const seq = extra + (this.opts.mouse ? MOUSE_OFF : '') + '\x1b[0m' + CURSOR_SHOW + ALT_OFF;

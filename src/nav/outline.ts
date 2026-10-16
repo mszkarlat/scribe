@@ -32,6 +32,17 @@ export function slug(text: string): string {
   return text.toLowerCase().trim().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
 
+/** The anchor id of each heading as GitHub makes them: the slug, with `-1`, `-2`… on repeats. */
+export function anchorIds(hs: readonly Heading[]): string[] {
+  const seen = new Map<string, number>();
+  return hs.map(h => {
+    const s = slug(h.text);
+    const n = seen.get(s) ?? 0;
+    seen.set(s, n + 1);
+    return n ? `${s}-${n}` : s;
+  });
+}
+
 /** "3 headings", "1 heading", "no headings". */
 export function headingCount(n: number): string {
   return n === 0 ? 'no headings' : `${n} heading${n === 1 ? '' : 's'}`;

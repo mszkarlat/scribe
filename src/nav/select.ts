@@ -1,6 +1,6 @@
 // Mouse selection held in document coordinates (line index, cell column), and its text.
 import type { Line } from '../layout/index.js';
-import { cellText, parseCells } from '../style/cells.js';
+import { parseCells, sliceParsed, type Cell } from '../style/cells.js';
 import { graphemes } from '../style/text.js';
 
 export interface Pos { line: number; col: number }
@@ -28,6 +28,17 @@ export function lineRange(sel: Selection, i: number): [number, number] | null {
   return end > start ? [start, end] : null;
 }
 
+/** The text of cells [start, end), widened outwards so a wide character the range touches is whole. */
+function graphemeText(cells: readonly Cell[], start: number, end: number): string {
+  let s = start;
+  let e = end;
+  while (s > 0 && cells[s]?.w === 0) s--;
+  while (e < cells.length && cells[e]?.w === 0) e++;
+  let out = '';
+  for (const c of sliceParsed(cells, s, e)) if (c.w > 0) out += c.g;
+  return out;
+}
+
 /**
  * The text of a selection: ANSI stripped, the left margin and trailing spaces removed. Inside framed
  * blocks only the code is taken (no `│`, `↳` or borders), and a soft-wrapped code line is re-joined,
@@ -44,10 +55,11 @@ export function selectionText(lines: readonly Line[], sel: Selection, margin = 2
     const framed = line.kind === 'code' || line.kind === 'diagram';
     if (framed && !line.code) { prevCodeBlock = null; continue; } // frame border rows
     let text: string;
+    const cells = parseCells(line.text);
     if (line.code) {
       const s = Math.max(r[0], line.code.start);
       const e = Math.min(r[1], line.code.end);
-      text = e > s ? cellText(line.text, s, e) : ''; // trimmed per logical line below
+      text = e > s ? graphemeText(cells, s, e) : ''; // trimmed per logical line below
       if (line.code.cont && prevCodeBlock === line.block && parts.length) {
         parts[parts.length - 1] += text;
         continue;
@@ -57,7 +69,7 @@ export function selectionText(lines: readonly Line[], sel: Selection, margin = 2
       prevCodeBlock = null;
       const s = Math.max(r[0], margin);
       const e = Math.min(r[1], line.width);
-      text = e > s ? cellText(line.text, s, e).trimEnd() : '';
+      text = e > s ? graphemeText(cells, s, e).trimEnd() : '';
     }
     parts.push(text);
   }

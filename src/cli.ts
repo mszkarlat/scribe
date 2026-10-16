@@ -5,6 +5,9 @@ import { parseMarkdown, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
+import { leaveAllScreens } from './term/screen.js';
+import { openSync } from 'node:fs';
+import { ReadStream as TtyReadStream } from 'node:tty';
 import { watchFile, type Watcher } from './watch.js';
 import type { Caps } from './term/caps.js';
 import { DiagramService } from './diagram/service.js';
@@ -12,11 +15,28 @@ import { DiagramCache, cacheDir } from './diagram/cache.js';
 import { loadSavedPosition, savePosition } from './nav/state.js';
 import { parseArgs, USAGE, type Args } from './args.js';
 
+/** The package manifest, from the build (dist/src/cli.js) or from the source (src/cli.ts under tsx). */
+function packageJson(): { version: string } {
+  const req = createRequire(import.meta.url);
+  try { return req('../../package.json') as { version: string }; } catch { return req('../package.json') as { version: string }; }
+}
+
+/**
+ * The stream keys are read from. When stdin is not a terminal (`scribe f.md < /dev/null`, or
+ * under xargs) the keys and the probe replies still come from the terminal, so read /dev/tty as
+ * less does; without one there is nobody to read keys from.
+ */
+function keyInput(): NodeJS.ReadStream {
+  if (process.stdin.isTTY) return process.stdin;
+  try { return new TtyReadStream(openSync('/dev/tty', 'r')); }
+  catch { console.error('scribe: stdin is not a terminal and /dev/tty cannot be opened; pipe the output instead (scribe FILE.md | less -R)'); process.exit(2); }
+}
+
 function parseArgsOrExit(argv: string[]): Args {
   const r = parseArgs(argv);
   if (r.kind === 'help') { console.log(USAGE); process.exit(0); }
   if (r.kind === 'version') {
-    const pkg = createRequire(import.meta.url)('../../package.json') as { version: string };
+    const pkg = packageJson();
     console.log(`scribe ${pkg.version}`); process.exit(0);
   }
   if (r.kind === 'error') { console.error(`${r.message}\n\n${USAGE}`); process.exit(2); }
@@ -46,6 +66,8 @@ async function main(): Promise<void> {
   const langs = () => fenceLanguages(tree).map(l => hl.resolve(l)).filter((x): x is string => !!x);
 
   if (!process.stdout.isTTY) {
+    // A reader that stops early (`| head`) closes the pipe: end quietly, as any filter does.
+    process.stdout.on('error', (err: NodeJS.ErrnoException) => { if (err.code === 'EPIPE') process.exit(0); throw err; });
     await hlInit;
     await hl.ensure(langs());
     const color = args.color ?? false;
@@ -84,7 +106,7 @@ async function main(): Promise<void> {
     return t;
   };
   const initial = args.restore ? loadSavedPosition(path) : null;
-  const viewer = new Viewer(path, tree, { mouse: args.mouse, highlight: hl.highlight, reload, initial, edited, source });
+  const viewer = new Viewer(path, tree, { mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited, source });
   const done = viewer.run();
   mark('first paint');
   if (initial) viewer.notify(`back at line ${initial.line}, where you left off`);
@@ -100,7 +122,7 @@ async function main(): Promise<void> {
         cellW: caps.cellW,
         cellH: caps.cellH,
         colors: { bg: caps.bg ?? '#0d1117', fg: caps.fg ?? '#e6edf3' },
-        onReady: () => { viewer.relayout(); viewer.paint(); },
+        onReady: () => viewer.refresh(),
         cache: new DiagramCache(cacheDir(), args.cache),
       });
       viewer.setDiagrams(diagrams, 'source');
@@ -113,11 +135,14 @@ async function main(): Promise<void> {
 
   // Highlight languages the document uses; re-paint if anything new was loaded.
   const highlightPass = async () => {
-    await hlInit;
-    if (await hl.ensure(langs())) {
-      await new Promise(resolve => setImmediate(resolve)); // let pending input (probe replies, keys) through first
-      viewer.relayout();
-      viewer.paint();
+    try {
+      await hlInit;
+      if (await hl.ensure(langs())) {
+        await new Promise(resolve => setImmediate(resolve)); // let pending input (probe replies, keys) through first
+        viewer.refresh();
+      }
+    } catch (err) {
+      viewer.notify(`syntax highlighting failed: ${(err as Error).message}`, 4000);
     }
   };
   // Every await before `done` races it: a quit during startup (q, Ctrl-C, SIGINT, SIGTERM)
@@ -136,7 +161,7 @@ async function main(): Promise<void> {
           viewer.update(tree, next);
           void highlightPass();
         },
-        onMissing: () => viewer.notify('file missing, keeping last render'),
+        onError: (message) => viewer.notify(message, 4000),
       })
     : null;
   watcher?.prime(shown);
@@ -155,6 +180,7 @@ async function main(): Promise<void> {
 }
 
 main().catch(err => {
+  leaveAllScreens(); // printed on the normal screen, or the exit hook would wipe it with the alternate one
   console.error(`scribe: ${(err as Error).stack ?? err}`);
   process.exit(1);
 });

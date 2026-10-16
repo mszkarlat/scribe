@@ -9,11 +9,11 @@ import { cellText, sliceCells, styleCells, truncateCells } from '../src/style/ce
 import { renderSegments, seg, stripAnsi } from '../src/style/text.js';
 import { copiedMessage, selectionText, wordAt } from '../src/nav/select.js';
 import { findMatches, firstFrom, isCaseSensitive, matchStatus } from '../src/nav/search.js';
-import { currentHeading, headingCount, headings, nextHeading, prevHeading, slug } from '../src/nav/outline.js';
+import { anchorIds, currentHeading, headingCount, headings, nextHeading, prevHeading, slug } from '../src/nav/outline.js';
 import { assignHints, hintPrompt, resolveTarget } from '../src/nav/links.js';
 import { loadPosition, loadSavedPosition, savePosition, stateDir } from '../src/nav/state.js';
 import { renderRow, rowOverflow } from '../src/nav/row.js';
-import { clipboardTool, osc52 } from '../src/nav/clipboard.js';
+import { clipboardTool, copyWithTool, osc52 } from '../src/nav/clipboard.js';
 import { feedDigit, groupThousands, labelWidth, matchLabel, missingMessage, numberingStatus, placeLabels, typingPrompt } from '../src/nav/numbers.js';
 
 // Real files and symlinks for resolveTarget (it checks what a link really points at).
@@ -71,6 +71,15 @@ describe('selection text', () => {
   it('takes the columns between the end points on the first and last line', () => {
     const lines = lay('Hello world here.');
     expect(selectionText(lines, { anchor: { line: 1, col: 8 }, head: { line: 1, col: 2 } })).toBe('Hello w'); // both end cells included
+  });
+  // Review fix (2026-10-16): a wide character covered by only one of its two cells was dropped.
+  it('copies a wide character whole when the selection touches either half of it', () => {
+    const lines = lay('日本語 text'); // 日 at cells 2-3, 本 at 4-5, 語 at 6-7
+    const sel = (a: number, b: number) => selectionText(lines, { anchor: { line: 1, col: a }, head: { line: 1, col: b } });
+    expect(sel(2, 2)).toBe('日');
+    expect(sel(3, 4)).toBe('日本');
+    expect(sel(4, 6)).toBe('本語');
+    expect(sel(5, 5)).toBe('本');
   });
   it('copies code without the frame and re-joins soft-wrapped lines', () => {
     const long = 'const x = ' + '1 + '.repeat(15) + '1;';
@@ -152,6 +161,8 @@ describe('outline', () => {
   });
   it('makes GitHub-style slugs and counts headings', () => {
     expect(slug('Third section: the end!')).toBe('third-section-the-end');
+    const twice = headings(lay('# Usage\n\ntext\n\n## Usage\n\n## Other\n\n### Usage'));
+    expect(anchorIds(twice)).toEqual(['usage', 'usage-1', 'other', 'usage-2']);
     expect(headingCount(0)).toBe('no headings');
     expect(headingCount(1)).toBe('1 heading');
     expect(headingCount(4)).toBe('4 headings');
@@ -307,6 +318,19 @@ describe('remembered positions', () => {
     expect(loadPosition('a.md', dir)).toBe(12);
     expect(Array.isArray(JSON.parse(readFileSync(join(dir, 'positions.json'), 'utf8')).files)).toBe(false);
   });
+  // Review fix (2026-10-16): once over the limit, pruning read `.at` on a damaged entry and threw,
+  // and the catch-all then stopped every save for good.
+  it('still saves and prunes when the file holds a damaged entry', () => {
+    const files: Record<string, unknown> = { '/damaged.md': null, '/no-at.md': { line: 2 } };
+    for (let i = 0; i < 510; i++) files[`/f${i}.md`] = { line: 5, at: 1000 + i };
+    writeFileSync(join(dir, 'positions.json'), JSON.stringify({ version: 1, files }));
+    savePosition('a.md', 9, dir);
+    expect(loadSavedPosition('a.md', dir)?.line).toBe(9);
+    const kept = JSON.parse(readFileSync(join(dir, 'positions.json'), 'utf8')).files;
+    expect(Object.keys(kept).length).toBe(500);
+    expect(kept['/damaged.md']).toBeUndefined();
+    expect(kept['/no-at.md']).toBeUndefined();
+  });
   it('keeps the row inside a block, and reads old line-only entries', () => {
     savePosition('p.md', { line: 1, row: 4, rows: 9 }, dir);    // deep in a paragraph on line 1: kept
     expect(loadSavedPosition('p.md', dir)).toEqual({ line: 1, row: 4, rows: 9 });
@@ -325,6 +349,12 @@ describe('clipboard', () => {
     expect(clipboardTool({ DISPLAY: ':0' }, 'linux')).toEqual(['xclip', ['-selection', 'clipboard']]);
     expect(clipboardTool({}, 'linux')).toBeNull();
     expect(clipboardTool({ SCRIBE_CLIPBOARD: 'osc52' }, 'darwin')).toBeNull();
+  });
+  it('reports a clipboard tool that is missing, and nothing when there is none', async () => {
+    expect(await copyWithTool('x', null)).toBeNull();
+    expect(await copyWithTool('x', ['scribe-no-such-clipboard-tool', []])).toBe('scribe-no-such-clipboard-tool not found');
+    expect(await copyWithTool('x', ['true', []])).toBeNull();
+    expect(await copyWithTool('x', ['false', []])).toBe('false failed (status 1)');
   });
 });
 

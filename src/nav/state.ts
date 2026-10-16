@@ -58,7 +58,9 @@ export function savePosition(file: string, pos: number | SavedPosition | null, d
     else state.files[key] = p.row > 0 ? { line: p.line, row: p.row, rows: p.rows, at: Date.now() } : { line: p.line, at: Date.now() };
     const keys = Object.keys(state.files);
     if (keys.length > MAX_ENTRIES) {
-      keys.sort((a, b) => state.files[b]!.at - state.files[a]!.at);
+      // A damaged entry (null, or without `at`) sorts oldest, so it is pruned first instead of throwing.
+      const at = (k: string) => { const e: unknown = state.files[k]; return isPlainObject(e) && typeof e['at'] === 'number' ? e['at'] : 0; };
+      keys.sort((a, b) => at(b) - at(a));
       for (const k of keys.slice(MAX_ENTRIES)) delete state.files[k];
     }
     mkdirSync(dir, { recursive: true });

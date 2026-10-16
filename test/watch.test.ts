@@ -60,6 +60,14 @@ describe('watchFile', () => {
     expect(changes).not.toContain('');
   });
 
+  // Review fix (2026-10-16): a write before chokidar was ready was never reported.
+  it('reports a write made before watching had begun', async () => {
+    const { file, next } = setup('# one\n');
+    const p = next();
+    writeFileSync(file, '# two\n'); // synchronously: the watcher cannot be ready yet
+    expect(await p).toBe('# two\n');
+  });
+
   it('ignores a write that leaves the contents unchanged', async () => {
     const { file, changes } = setup('# one\n');
     await settle(200);

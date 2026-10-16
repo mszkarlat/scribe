@@ -8,7 +8,7 @@ export const USAGE = `usage: scribe [options] FILE.md
   --no-images    show mermaid diagrams as text listings instead of images
   --no-cache     do not read or write the diagram cache ($XDG_CACHE_HOME/scribe, default ~/.cache/scribe)
   --color        keep ANSI colour when piping
-  --no-color     strip colour (also honours $NO_COLOR)
+  --no-color     strip colour when piping (the default)
   --timing       print startup timings to stderr on exit
   --             end of options (for a file name that starts with -)
   -v, --version  print the version
