@@ -34,8 +34,27 @@ export function footnoteNumber(ctx: InlineContext, identifier: string): number {
   return n;
 }
 
+const isBlank = (c: string | undefined): boolean => c === ' ' || c === '\t';
+
+/**
+ * Soft line breaks become one space, with the blanks around them dropped. Done by hand: a regex
+ * such as `[ \t]*\n[ \t]*` is quadratic in a run of blanks that has no newline after it, and a
+ * paragraph of 100k spaces then froze every layout for seconds.
+ */
 function normaliseText(s: string): string {
-  return sanitise(s).replace(/[ \t]*\n[ \t]*/g, ' ').replace(/\t/g, ' ');
+  s = sanitise(s);
+  if (s.includes('\n')) {
+    const parts = s.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]!;
+      let a = 0, b = p.length;
+      if (i > 0) while (a < b && isBlank(p[a])) a++;
+      if (i < parts.length - 1) while (b > a && isBlank(p[b - 1])) b--;
+      parts[i] = p.slice(a, b);
+    }
+    s = parts.join(' ');
+  }
+  return s.includes('\t') ? s.replace(/\t/g, ' ') : s;
 }
 
 export function renderInline(nodes: readonly PhrasingContent[], style: Style, ctx: InlineContext): Segment[] {

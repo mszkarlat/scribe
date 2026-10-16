@@ -42,11 +42,14 @@ export type Parsed =
   /** A usage error: print `message` to stderr and exit with status 2. */
   | { kind: 'error'; message: string };
 
+/** The widest layout accepted: past this a rule or a frame row is pure padding, and 10 M columns took 20 s and 800 MB. */
+export const MAX_WIDTH = 10_000;
+
 /** A width is a positive integer; anything else (missing, empty, `abc`, `0`, `2.5`) is an error. */
 function width(value: string | undefined): number | string {
   if (value === undefined) return 'option --width needs a value (a positive whole number of columns)';
   if (!/^[1-9][0-9]*$/.test(value)) return `invalid --width value "${value}": expected a positive whole number of columns`;
-  return Number(value);
+  return Math.min(Number(value), MAX_WIDTH);
 }
 
 /**

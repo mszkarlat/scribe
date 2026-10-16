@@ -26,7 +26,7 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 - [ ] Optional text-art mode using `renderMermaidASCII` for small diagrams that fit the pane
 - [ ] C4: `C4Dynamic`, `C4Deployment` and deployment nodes already parse. Remaining: placement hints (`Rel_U/D/L/R`) are parsed but drawn as plain edges; `RelIndex` order numbers are not shown; `UpdateElementStyle` and the other style macros are silently dropped
 - [ ] Sixel and iTerm2 image protocols for terminals without Kitty graphics
-- [ ] Diagram cache eviction on disk: the cache under `~/.cache/scribe/` only grows (in memory it is bounded, and renders for superseded widths are dropped before they start, since 2026-10-16)
+- [x] Diagram cache eviction on disk (2026-10-16: pruned to 256 images / 200 MB, least recently used first)
 - [ ] A render that is running when its width is superseded (a drag-resize) still finishes before the current width's render starts; only queued renders are dropped
 - [ ] Keep the last good image for a fence that fails to render mid-edit (needs a block identity that survives edits)
 - [ ] Class and ER diagrams have no text listing: with `--no-images`, or without Kitty graphics, they show their source
@@ -110,3 +110,13 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] Startup: defer shiki until the first code block is on screen; cache compiled grammars so the highlighted second paint lands faster
 - [ ] CI: run `npm test` and `npm run typecheck` on push (there is no CI configuration), and run `spikes/startup-bench.sh` over the fixture corpus there
 - [ ] Rust pivot evaluation if the performance budget in `PLAN.md` section 6 is missed
+
+## Security, deferred (review of 2026-10-16)
+
+- [ ] Open `.md`/`.txt` links inside scribe instead of handing them to the desktop: the registered app is whatever the system has (an editor, or a markdown app with its own HTML handling), and on Linux generic `xdg-open` may type a `.txt` file by content and give an HTML body to the browser as `file://`
+- [ ] The path handed to `open` is checked and then opened a moment later; a local attacker racing in a writable directory could swap it for a directory or bundle in between (re-check right before the spawn, or accept)
+- [ ] Transmit only the images near the viewport: every image the layout shows is sent in one frame, so a document with dozens of multi-megabyte diagrams builds a very large string at paint (bounded today by the 8 MB per-image cap)
+- [ ] remark's list parsing is quadratic (100k items, 1.3 MB: 24 s), like the deferred table case; cap the document size or parse off the main thread, and report upstream
+- [ ] A FIFO or device named as the document, or swapped in under the watcher, blocks a read for ever (`stat` and refuse anything but a regular file)
+- [ ] Invisible characters (zero-width joiners, U+FEFF, U+00AD) still pass through and ride along in copied code; cosmetic, since the bidi controls are now stripped
+

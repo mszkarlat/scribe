@@ -100,8 +100,9 @@ export function resolveTarget(url: string, docPath: string, fs: TargetFs = nodeF
   if (url.startsWith('//')) return { kind: 'open', target: 'https:' + url };
   const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
   if (scheme) {
-    if (OPEN_SCHEMES.has(scheme)) return { kind: 'open', target: url };
-    return { kind: 'refused', target: url, reason: `${scheme}: links are not opened` };
+    if (!OPEN_SCHEMES.has(scheme)) return { kind: 'refused', target: url, reason: `${scheme}: links are not opened` };
+    const safe = webTarget(url);
+    return safe ? { kind: 'open', target: safe } : { kind: 'refused', target: url, reason: 'malformed URL' };
   }
   const target = resolve(dirname(resolve(docPath)), decode(url.replace(/[?#].*$/, '')));
   const named = typeRefusal(target);
@@ -115,12 +116,51 @@ export function resolveTarget(url: string, docPath: string, fs: TargetFs = nodeF
   return { kind: 'open', target: real };
 }
 
-/** Hand a URL or path to the desktop: `open` on macOS, `xdg-open` elsewhere. Never through a shell. */
+/** The parameters a mail client needs; anything else is dropped (some clients have honoured `attach=` and attached a local file). */
+const MAILTO_PARAMS = ['subject', 'body', 'cc', 'bcc'];
+
+/**
+ * A web or mail URL in its canonical form (`new URL` serialisation: spaces and quotes percent-encoded,
+ * host lower-cased), or null when it does not parse. For mailto, only the address and the allowed
+ * parameters survive.
+ */
+function webTarget(url: string): string | null {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  if (u.protocol === 'mailto:') {
+    const kept = MAILTO_PARAMS.flatMap(k => { const v = u.searchParams.get(k); return v === null ? [] : [`${k}=${encodeURIComponent(v)}`]; });
+    return `mailto:${u.pathname}${kept.length ? '?' + kept.join('&') : ''}`;
+  }
+  return u.hostname ? u.href : null;
+}
+
+const isUrl = (target: string): boolean => /^(https?|mailto):/i.test(target);
+
+/**
+ * What to tell the user is being opened. For a web URL the host comes first: a status line is
+ * truncated at the right, and `https://accounts.google.com/<long path>@evil.example/` must not
+ * read as Google.
+ */
+export function describeTarget(target: string): string {
+  if (!isUrl(target)) return target;
+  const u = new URL(target);
+  if (u.protocol === 'mailto:') return `mail to ${u.pathname}`;
+  return `${u.hostname} (${target})`;
+}
+
+/**
+ * Hand a URL or path to the desktop: `open` on macOS, `xdg-open` elsewhere. Never through a shell.
+ * A URL goes to `open -u` and from `/`: plain `open URL` prefers a file when the string also names
+ * one relative to the working directory, so a repository holding `https:/x.command` could make its
+ * README's `[Setup](https://x.command)` run the script. Local targets are absolute real paths.
+ */
 export async function openExternal(target: string): Promise<void> {
   const { spawn } = await import('node:child_process');
-  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const [cmd, args] = process.platform === 'darwin'
+    ? ['open', isUrl(target) ? ['-u', target] : [target]]
+    : ['xdg-open', [target]];
   await new Promise<void>((resolveDone, reject) => {
-    const child = spawn(cmd, [target], { stdio: 'ignore', detached: true });
+    const child = spawn(cmd, args, { stdio: 'ignore', detached: true, cwd: '/' });
     child.on('error', reject);
     child.on('spawn', () => { child.unref(); resolveDone(); });
   });

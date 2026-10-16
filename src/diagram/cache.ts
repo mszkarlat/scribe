@@ -1,9 +1,10 @@
 // Rendered diagrams, keyed by content hash: in memory for this run, on disk across runs.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_CELLS } from './kitty.js';
+import { ensureDir, writeFileAtomic } from '../atomic.js';
 
 export interface Rendered { png: Buffer; cols: number; rows: number; width: number; height: number }
 
@@ -11,6 +12,9 @@ export interface Rendered { png: Buffer; cols: number; rows: number; width: numb
 export const CACHE_VERSION = 2;
 /** Images kept in memory per run; older ones are read back from disk if asked for again. */
 const MEMORY_ENTRIES = 64;
+/** The disk cache is pruned to this many images and this many bytes, least recently used first. */
+const DISK_ENTRIES = 256;
+const DISK_BYTES = 200 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 
 /** A cell count the placeholder table can address; anything else in a cache file is damage. */
@@ -44,6 +48,7 @@ export class DiagramCache {
       if (data.length < 8 || !data.subarray(0, 4).equals(PNG_SIGNATURE)) return undefined;
       const r: Rendered = { cols: m.cols, rows: m.rows, width: m.width!, height: m.height!, png: data };
       this.remember(key, r);
+      try { const now = new Date(); utimesSync(png, now, now); } catch { /* read-only cache: pruned by write time instead */ }
       return r;
     } catch {
       return undefined;
@@ -54,24 +59,35 @@ export class DiagramCache {
     this.remember(key, r);
     if (!this.disk) return;
     try {
-      mkdirSync(this.dir, { recursive: true });
+      ensureDir(this.dir);
       // Written whole or not at all (two readers of one document may render the same key at once).
       const { png: _png, ...meta } = r;
-      this.writeAtomic(`${key}.png`, r.png);
-      this.writeAtomic(`${key}.json`, JSON.stringify(meta));
+      writeFileAtomic(join(this.dir, `${key}.png`), r.png);
+      writeFileAtomic(join(this.dir, `${key}.json`), JSON.stringify(meta));
+      this.prune();
     } catch {
       // A cache write failure is never an error for the reader.
+    }
+  }
+
+  /** Keep the disk cache bounded: every width, theme and edit of a diagram adds an image, and nothing else removes one. */
+  private prune(): void {
+    const names = readdirSync(this.dir).filter(n => n.endsWith('.png'));
+    if (names.length <= DISK_ENTRIES) return;
+    const files = names.map(n => { const st = statSync(join(this.dir, n)); return { n, used: st.mtimeMs, size: st.size }; });
+    files.sort((a, b) => a.used - b.used);
+    let count = files.length;
+    let bytes = files.reduce((sum, f) => sum + f.size, 0);
+    for (const f of files) {
+      if (count <= DISK_ENTRIES && bytes <= DISK_BYTES) break;
+      rmSync(join(this.dir, f.n), { force: true });
+      rmSync(join(this.dir, f.n.replace(/\.png$/, '.json')), { force: true });
+      count--; bytes -= f.size;
     }
   }
 
   private remember(key: string, r: Rendered): void {
     this.memory.set(key, r);
     if (this.memory.size > MEMORY_ENTRIES) this.memory.delete(this.memory.keys().next().value!);
-  }
-
-  private writeAtomic(name: string, data: Buffer | string): void {
-    const tmp = join(this.dir, `${name}.${process.pid}.tmp`);
-    writeFileSync(tmp, data);
-    renameSync(tmp, join(this.dir, name));
   }
 }

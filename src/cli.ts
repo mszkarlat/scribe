@@ -13,7 +13,14 @@ import type { Caps } from './term/caps.js';
 import { DiagramService } from './diagram/service.js';
 import { DiagramCache, cacheDir } from './diagram/cache.js';
 import { loadSavedPosition, savePosition } from './nav/state.js';
-import { parseArgs, USAGE, type Args } from './args.js';
+import { MAX_WIDTH, parseArgs, USAGE, type Args } from './args.js';
+import { sanitise } from './style/text.js';
+
+/** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
+function die(message: string, code = 1): never {
+  console.error(sanitise(`scribe: ${message}`));
+  process.exit(code);
+}
 
 /** The package manifest, from the build (dist/src/cli.js) or from the source (src/cli.ts under tsx). */
 function packageJson(): { version: string } {
@@ -29,7 +36,7 @@ function packageJson(): { version: string } {
 function keyInput(): NodeJS.ReadStream {
   if (process.stdin.isTTY) return process.stdin;
   try { return new TtyReadStream(openSync('/dev/tty', 'r')); }
-  catch { console.error('scribe: stdin is not a terminal and /dev/tty cannot be opened; pipe the output instead (scribe FILE.md | less -R)'); process.exit(2); }
+  catch { die('stdin is not a terminal and /dev/tty cannot be opened; pipe the output instead (scribe FILE.md | less -R)', 2); }
 }
 
 function parseArgsOrExit(argv: string[]): Args {
@@ -39,7 +46,7 @@ function parseArgsOrExit(argv: string[]): Args {
     const pkg = packageJson();
     console.log(`scribe ${pkg.version}`); process.exit(0);
   }
-  if (r.kind === 'error') { console.error(`${r.message}\n\n${USAGE}`); process.exit(2); }
+  if (r.kind === 'error') { console.error(`${sanitise(r.message)}\n\n${USAGE}`); process.exit(2); }
   return r.args;
 }
 
@@ -60,7 +67,7 @@ async function main(): Promise<void> {
   const hlInit = hl.init();
   let source: string;
   try { source = await readFile(path, 'utf8'); }
-  catch (err) { console.error(`scribe: cannot read ${path}: ${(err as Error).message}`); process.exit(1); }
+  catch (err) { die(`cannot read ${path}: ${(err as Error).message}`); }
   let tree = parseMarkdown(source);
   mark('parse');
   const langs = () => fenceLanguages(tree).map(l => hl.resolve(l)).filter((x): x is string => !!x);
@@ -71,11 +78,12 @@ async function main(): Promise<void> {
     await hlInit;
     await hl.ensure(langs());
     const color = args.color ?? false;
-    const width = args.width ?? (Number(process.env['COLUMNS']) || 80);
+    const columns = Number(process.env['COLUMNS']);
+    const width = args.width ?? (Number.isInteger(columns) && columns > 0 ? Math.min(columns, MAX_WIDTH) : 80);
     mark('languages');
     let lines: ReturnType<typeof layout>;
     try { lines = layout(tree, { width, color, highlight: hl.highlight }); }
-    catch (err) { console.error(`scribe: cannot lay out ${path}: ${(err as Error).message}`); process.exit(1); }
+    catch (err) { die(`cannot lay out ${path}: ${(err as Error).message}`); }
     mark('layout');
     process.stdout.write(lines.map(l => l.text).join('\n') + '\n');
     printTimings();
@@ -172,6 +180,5 @@ async function main(): Promise<void> {
 
 main().catch(err => {
   leaveAllScreens(); // printed on the normal screen, or the exit hook would wipe it with the alternate one
-  console.error(`scribe: ${(err as Error).stack ?? err}`);
-  process.exit(1);
+  die(String((err as Error).stack ?? err));
 });

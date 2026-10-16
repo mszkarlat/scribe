@@ -79,7 +79,8 @@ export function parseC4(source: string): C4Model {
     if (line === '{') { if (pending) stack.push(pending); pending = null; continue; }
     if (line === '}' || line === '}}') { stack.pop(); pending = null; continue; }
     pending = null;
-    const m = /^(\w+)\s*\((.*)\)\s*(\{)?\s*$/.exec(line);
+    // The line is trimmed, so one `\s*` suffices: two around the optional brace backtracked quadratically.
+    const m = /^(\w+)\s*\((.*)\)\s*(\{)?$/.exec(line);
     if (!m) { model.unknown.push(line); continue; }
     const name = m[1]!;
     const { positional: args, named } = splitArgs(m[2]!);

@@ -46,6 +46,8 @@ export class KeyDecoder {
   private buf = '';
   /** When the sequence now held began (the clock of `feed`). */
   private since = 0;
+  /** Inside a paste longer than MAX_PASTE: the rest is dropped up to its end marker, never read as keys. */
+  private discarding = false;
 
   /** True when the buffer holds an incomplete escape sequence. */
   get pending(): boolean { return this.buf.length > 0; }
@@ -56,6 +58,10 @@ export class KeyDecoder {
     const keys: Key[] = [];
     let i = 0;
     const s = this.buf;
+    if (this.discarding) {
+      i = this.skipPaste(s, 0);
+      if (i < 0) { this.since = now; return keys; }
+    }
     while (i < s.length) {
       const ch = s[i]!;
       if (ch !== '\x1b') {
@@ -94,13 +100,21 @@ export class KeyDecoder {
       if (next === '[' || next === 'O') {
         let j = i + 2;
         while (j < s.length && !(s.charCodeAt(j) >= 0x40 && s.charCodeAt(j) <= 0x7e)) j++;
-        if (j >= s.length) break; // incomplete sequence: wait
+        if (j >= s.length) { if (s.length - i > MAX_HELD) i = s.length; break; } // incomplete: wait, unless it is runaway
         const body = s.slice(i + 2, j + 1);
         const whole = s.slice(i, j + 1);
         if (body === '200~') {
           // A paste: everything up to the end marker, held until it has all arrived.
           const end = s.indexOf(PASTE_END, j + 1);
-          if (end < 0) { if (s.length - i > MAX_PASTE) i = s.length; break; }
+          if (end < 0) {
+            if (s.length - (j + 1) <= MAX_PASTE) break;
+            // Too long: deliver what fits and drop the rest. Dropping it as keys would type it
+            // (a copied document can hold `q`, `e` or `f`).
+            keys.push({ kind: 'paste', text: s.slice(j + 1, j + 1 + MAX_PASTE) });
+            this.skipPaste(s, j + 1 + MAX_PASTE);
+            this.since = now;
+            return keys;
+          }
           keys.push({ kind: 'paste', text: s.slice(j + 1, end) });
           i = end + PASTE_END.length;
           continue;
@@ -126,6 +140,20 @@ export class KeyDecoder {
     // keeps its start time, a new one (or one after decoded input) starts the clock again.
     if (this.buf && (!had || i > 0)) this.since = now;
     return keys;
+  }
+
+  /**
+   * Skip the rest of an oversized paste. Returns the index after its end marker, or -1 when the
+   * marker has not arrived: then only a possible start of it is held, and the rest is dropped.
+   */
+  private skipPaste(s: string, from: number): number {
+    const end = s.indexOf(PASTE_END, from);
+    if (end >= 0) { this.discarding = false; return end + PASTE_END.length; }
+    this.discarding = true;
+    let keep = 0;
+    for (let n = PASTE_END.length - 1; n > 0; n--) if (s.endsWith(PASTE_END.slice(0, n))) { keep = n; break; }
+    this.buf = s.slice(s.length - keep);
+    return -1;
   }
 
   /** Milliseconds from `now` until `expire` would act on what is held; null when nothing is. */

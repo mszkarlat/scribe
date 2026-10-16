@@ -76,6 +76,15 @@ export type HighlightFn = (code: string, lang: string) => Segment[][] | null;
 
 /** Blocks kept in the token cache; a document rarely has more, and a resize re-highlights all of them. */
 const CACHE_BLOCKS = 512;
+/**
+ * Highlighting runs on the UI thread and TextMate grammars are super-linear on some input (one
+ * 100 KB line of `a a a` took 85 s in java), so big blocks and long lines are shown plain, and
+ * shiki stops working on a line after this many milliseconds (a grammar's first line, with its
+ * regexes still cold, takes about 50 ms; past the limit the rest of the line is plain).
+ */
+const MAX_HIGHLIGHT_CHARS = 64 * 1024;
+const MAX_LINE_CHARS = 2000;
+const LINE_TIME_MS = 200;
 
 export class Highlighter {
   private core: HighlighterCore | null = null;
@@ -132,15 +141,15 @@ export class Highlighter {
     return loadedAny;
   }
 
-  /** Highlight `code` in language `lang` (a fence info string). Null if not highlightable yet. */
+  /** Highlight `code` in language `lang` (a fence info string). Null if not highlightable yet, or too big to try. */
   highlight: HighlightFn = (code, lang) => {
     const id = this.resolve(lang);
-    if (!id || !this.core || !this.isLoaded(id)) return null;
+    if (!id || !this.core || !this.isLoaded(id) || code.length > MAX_HIGHLIGHT_CHARS) return null;
     const key = `${id}\0${code}`;
     const hit = this.cache.get(key);
     if (hit) return hit;
     try {
-      const lines = this.core.codeToTokensBase(code, { lang: id, theme: THEME_NAME });
+      const lines = this.core.codeToTokensBase(code, { lang: id, theme: THEME_NAME, tokenizeMaxLineLength: MAX_LINE_CHARS, tokenizeTimeLimit: LINE_TIME_MS });
       const segs = lines.map(toks => toks.map(t => seg(t.content, decode(t.color, t.fontStyle))));
       if (this.cache.size >= CACHE_BLOCKS) this.cache.delete(this.cache.keys().next().value!);
       this.cache.set(key, segs);

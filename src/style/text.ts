@@ -137,11 +137,14 @@ export function padRight(segs: Segment[], width: number, style: Style = PLAIN): 
   return [...segs, seg(' '.repeat(width - w), style)];
 }
 
-// C0 (except \n and \t), DEL, and the C1 range, which some terminals read as 8-bit CSI/OSC.
+// C0 (except \n and \t), DEL, and the C1 range, which some terminals read as 8-bit CSI/OSC; the
+// bidi embedding, override and isolate controls, which reverse displayed text (a URL can be made
+// to read as another, "Trojan Source" style) in terminals that apply them; and U+10EEEE, Kitty's
+// image placeholder, which would let a document place its own diagrams anywhere on screen.
 // eslint-disable-next-line no-control-regex
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f]/g;
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f\u0080-\u009f\u202a-\u202e\u2066-\u2069]|\u{10eeee}/gu;
 
-/** Remove control characters a document must not be able to send to the terminal (keeps \n and \t). */
+/** Remove characters a document must not be able to send to the terminal (keeps \n and \t). */
 export function sanitise(s: string): string {
   CONTROL.lastIndex = 0;
   return CONTROL.test(s) ? s.replace(CONTROL, '') : s;

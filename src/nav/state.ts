@@ -1,9 +1,10 @@
 // Remembered reading positions per file, under $XDG_STATE_HOME/scribe/: the exact source line at
 // the top (see nav/anchor.ts) and, inside a block, the row offset and the block's height then.
 // Every error is swallowed: a state file must never stop the reader from opening or quitting.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { ensureDir, writeFileAtomic } from '../atomic.js';
 
 const MAX_ENTRIES = 500;
 
@@ -58,10 +59,7 @@ export function savePosition(file: string, pos: number | SavedPosition | null, d
       keys.sort((a, b) => at(b) - at(a));
       for (const k of keys.slice(MAX_ENTRIES)) delete state.files[k];
     }
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, 'positions.json');
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state));
-    renameSync(tmp, path);
+    ensureDir(dir);
+    writeFileAtomic(join(dir, 'positions.json'), JSON.stringify(state));
   } catch { /* read-only home, full disk: forget it */ }
 }

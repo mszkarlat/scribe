@@ -74,10 +74,12 @@ export function inlineSvgVariables(svg: string): string {
   }
   const style = /<style>([\s\S]*?)<\/style>/.exec(svg)?.[1] ?? '';
   for (const m of style.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[m[1]!] = resolve(m[2]!.trim(), vars);
-  // Only where CSS lives: attribute values and <style> blocks. Label text may say "var(" too.
-  let out = svg.replace(/@import[^;]+;/g, '');
-  out = out.replace(/="([^"]*(?:var\(|color-mix\()[^"]*)"/g, (_, v: string) => `="${resolve(v, vars)}"`);
-  out = out.replace(/<style>[\s\S]*?<\/style>/g, block => block.replace(/:\s*([^;{}]*(?:var\(|color-mix\()[^;{}]*);/g, (_, v: string) => `: ${resolve(v, vars)};`));
+  // Only where CSS lives: attribute values and <style> blocks. Label text may say "var(" or
+  // "@import" too, and a label must never splice the markup after it.
+  let out = svg.replace(/="([^"]*(?:var\(|color-mix\()[^"]*)"/g, (_, v: string) => `="${resolve(v, vars)}"`);
+  out = out.replace(/<style>[\s\S]*?<\/style>/g, block => block
+    .replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')[^;]*;/g, '') // a web font: resvg cannot fetch it
+    .replace(/:\s*([^;{}]*(?:var\(|color-mix\()[^;{}]*);/g, (_, v: string) => `: ${resolve(v, vars)};`));
   return out;
 }
 

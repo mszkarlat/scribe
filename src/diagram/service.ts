@@ -24,11 +24,17 @@ export interface DiagramServiceOptions {
 }
 
 interface Entry { key: string; status: DiagramStatus; rendered?: Rendered; imageId?: number; transmitted?: boolean }
-interface Job { id: number; key: string; request: RenderRequest }
+interface Job { id: number; key: string; source: string; request: RenderRequest }
 
-/** Entries kept in memory: beyond this, rendered images the last layout did not show are dropped. */
+/** Entries kept in memory: beyond this, entries the last layout did not ask for are dropped. */
 const MAX_ENTRIES = 64;
 const DEFAULT_TIMEOUT_MS = 20_000;
+/** A fence longer than this is not rendered: a 20 KB flowchart of bare nodes already took the worker to 3 GB. */
+const MAX_SOURCE_CHARS = 50_000;
+/** After this many renders have hit the deadline, the document's remaining diagrams are not tried: N slow fences would otherwise pin a core for N × 20 s. */
+const MAX_TIMEOUTS = 3;
+/** The worker's heap limit; past it the worker dies, the job fails and the next one gets a fresh worker. (resvg's native memory is bounded by MAX_PIXELS.) */
+const WORKER_HEAP_MB = 512;
 
 export class DiagramService {
   private entries = new Map<string, Entry>();
@@ -38,9 +44,12 @@ export class DiagramService {
   private current: { job: Job; timer: NodeJS.Timeout } | null = null;
   private nextJob = 1;
   private nextImage = 1;
+  private timeouts = 0;
   private readonly cache: DiagramCache;
   /** Image ids the last layout referenced, so unused images can be freed. */
   private inUse = new Set<number>();
+  /** Keys the last layout asked for, failed ones included: eviction must never forget a failure the next layout would retry. */
+  private requested = new Set<string>();
   private sentIds = new Set<number>();
   private closed = false;
 
@@ -50,13 +59,16 @@ export class DiagramService {
 
   /** Synchronous lookup for layout. A miss enqueues a render and reports `pending`. */
   status(source: string, maxCols: number): DiagramStatus {
+    if (source.length > MAX_SOURCE_CHARS) return { state: 'failed', error: `diagram source over ${MAX_SOURCE_CHARS / 1000} KB is not rendered` };
     maxCols = Math.min(maxCols, MAX_CELLS);
     const request: RenderRequest = { source, colors: this.opts.colors, maxCols, cellW: this.opts.cellW, cellH: this.opts.cellH };
     const key = cacheKey({ v: CACHE_VERSION, ...request });
+    this.requested.add(key);
     let entry = this.entries.get(key);
     if (!entry) {
       const cached = this.cache.get(key);
       if (cached) entry = this.ready(key, cached);
+      else if (this.timeouts >= MAX_TIMEOUTS) entry = this.failed(key, `not tried: ${MAX_TIMEOUTS} diagrams in this document already timed out`);
       else {
         entry = { key, status: { state: 'pending' } };
         this.entries.set(key, entry);
@@ -67,8 +79,8 @@ export class DiagramService {
     return entry.status;
   }
 
-  /** Call before a layout pass; images not referenced by the new layout are released afterwards. */
-  beginLayout(): void { this.inUse.clear(); }
+  /** Call before a layout pass; images and entries the new layout does not ask for are released afterwards. */
+  beginLayout(): void { this.inUse.clear(); this.requested.clear(); }
 
   /** Escape sequences to write before the next frame: new transmissions and releases. */
   pendingSequences(): string {
@@ -115,12 +127,22 @@ export class DiagramService {
     return entry;
   }
 
-  /** Drop rendered images the last layout did not show, oldest first, once there are many (a long live-reload session). */
+  private failed(key: string, error: string): Entry {
+    const entry: Entry = { key, status: { state: 'failed', error } };
+    this.entries.set(key, entry);
+    return entry;
+  }
+
+  /**
+   * Drop entries the last layout did not ask for, oldest first, once there are many (a long
+   * live-reload session). Only those: evicting a failed entry the layout still shows made the
+   * next layout render it again, fail again, and lay out again, without end.
+   */
   private evict(): void {
     if (this.entries.size <= MAX_ENTRIES) return;
     for (const [key, e] of this.entries) {
       if (this.entries.size <= MAX_ENTRIES) break;
-      if (e.status.state === 'pending' || (e.imageId !== undefined && this.inUse.has(e.imageId))) continue;
+      if (e.status.state === 'pending' || this.requested.has(key)) continue;
       this.entries.delete(key);
     }
   }
@@ -129,12 +151,14 @@ export class DiagramService {
     if (this.closed) return;
     // A render of the same fence at another width (a drag-resize) is stale before it starts: drop
     // it, and forget its entry so that width is rendered afresh if it is ever asked for again.
+    // Fences are compared by hash: comparing thousands of long sources was itself quadratic.
+    const source = cacheKey(request.source);
     this.queue = this.queue.filter(j => {
-      if (j.request.source !== request.source) return true;
+      if (j.source !== source) return true;
       this.entries.delete(j.key);
       return false;
     });
-    this.queue.push({ id: this.nextJob++, key, request });
+    this.queue.push({ id: this.nextJob++, key, source, request });
     this.pump();
   }
 
@@ -170,6 +194,10 @@ export class DiagramService {
     const w = this.worker;
     this.worker = null;
     void w?.terminate();
+    if (++this.timeouts >= MAX_TIMEOUTS) {
+      for (const j of this.queue) this.failed(j.key, `not tried: ${MAX_TIMEOUTS} diagrams in this document already timed out`);
+      this.queue = [];
+    }
     this.finish(job, { state: 'failed', error: `gave up after ${Math.round((this.opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) / 1000)} s (too many edges to lay out)` });
     this.pump();
   }
@@ -185,7 +213,7 @@ export class DiagramService {
   private getWorker(): Worker {
     if (this.worker) return this.worker;
     const ext = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
-    const w = new Worker(new URL(`./worker.${ext}`, import.meta.url));
+    const w = new Worker(new URL(`./worker.${ext}`, import.meta.url), { resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB } });
     w.on('message', (reply: WorkerReply) => {
       if (this.current?.job.id !== reply.id) return;
       const job = this.stopCurrent()!;

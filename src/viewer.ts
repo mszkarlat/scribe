@@ -15,7 +15,7 @@ import { deleteAllSequence } from './diagram/kitty.js';
 import { copiedMessage, lineRange, selectionText, wordAt, type Pos, type Selection } from './nav/select.js';
 import { findMatches, firstFrom, matchStatus, type Match } from './nav/search.js';
 import { anchorIds, currentHeading, headingCount, headings, nextHeading, prevHeading, type Heading } from './nav/outline.js';
-import { assignHints, hintCount, hintPrompt, openExternal, resolveTarget, type Hint } from './nav/links.js';
+import { assignHints, describeTarget, hintCount, hintPrompt, openExternal, resolveTarget, type Hint } from './nav/links.js';
 import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
 import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
 import { copyWithTool, osc52 } from './nav/clipboard.js';
@@ -962,7 +962,7 @@ export class Viewer {
       return this.scrollTo(h.line);
     }
     if (t.kind === 'refused') return this.notify(`not opened (${t.reason}): ${t.target}`, 4000);
-    this.notify(`opening ${t.target}`);
+    this.notify(`opening ${describeTarget(t.target)}`);
     openExternal(t.target).catch((err: Error) => this.notify(`could not open link: ${err.message}`));
   }
 
@@ -1158,7 +1158,7 @@ export class Viewer {
       return truncateCells(renderSegments(segs), cols);
     }
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);
-    const name = ` ${basename(this.path)} `;
+    const name = ` ${sanitise(basename(this.path))} `; // a file name may contain anything, ESC included
     const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
     const jump = this.jump ? ' JUMP ' : '';
     const nowrap = this.wrap ? '' : ' NOWRAP ';

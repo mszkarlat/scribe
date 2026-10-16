@@ -110,8 +110,9 @@ function c4Listing(model: C4Model): Segment[][] {
 
 // An actor is words separated by single runs of spaces: `[\w"' ]+?` followed by `\s*` could both
 // take the spaces, and a long line with no arrow then backtracked quadratically (seconds per re-layout).
+// The arrow head is one token for the same reason: `[>x)]+` overlapped the `x` of the next actor.
 const ACTOR = `[\\w"']+(?: +[\\w"']+)*`;
-const MESSAGE = new RegExp(`^\\s*(${ACTOR})\\s*(-{1,2}[>x)]+|-{1,2}>>)\\s*([+-]?)\\s*(${ACTOR})\\s*:\\s*(.*)$`);
+const MESSAGE = new RegExp(`^\\s*(${ACTOR})\\s*(-{1,2}(?:>>|[>x)]))\\s*([+-]?)\\s*(${ACTOR})\\s*:\\s*(.*)$`);
 
 function sequenceListing(source: string): Segment[][] {
   const out: Segment[][] = [];
