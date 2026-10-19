@@ -43,8 +43,8 @@ export function parseMarkdown(source: string): Root {
 /** Extensions shown as source code rather than markdown, with the fence language they highlight as. */
 const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh' };
 
-/** A shell named on a `#!` line, directly or through `env` (`#!/bin/sh`, `#!/usr/bin/env -S bash -e`). */
-const SHEBANG = /^#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(sh|bash|zsh|dash|ksh)(?![\w.-])/;
+/** A shell named on a `#!` line, directly or through `env` (`#!/bin/sh`, `#!/usr/bin/env -S bash -e`); a BOM may come first. */
+const SHEBANG = /^\uFEFF?#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(sh|bash|zsh|dash|ksh)(?![\w./-])/;
 
 /**
  * The language a file is shown as code in, or null for markdown. The extension decides; a file

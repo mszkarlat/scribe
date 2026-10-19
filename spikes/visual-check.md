@@ -398,7 +398,7 @@ With `--no-mouse` the terminal keeps the mouse: dragging uses its own selection 
 
 ### 12.2 Search
 
-Press `/`, type `needle` and press Enter. Every match in this document turns yellow and the current one green; the status bar shows `/needle 1/N`. Press `n` and `N` to step; past the last match the status says `search wrapped to the top`. While the prompt is open, typed letters go into the query (typing `q` does not quit). Search for `Needle` with a capital: only exact-case occurrences are found, such as the one in the line below and the one in this sentence, not `needle` or `NEEDLE` (smart case). Search for a word that is not in this file: the status says `no matches for "..."` with your word. `Esc` clears the highlights.
+Press `/`, type `needle` and press Enter. Every match in this document turns yellow and the current one green; the status bar shows `/needle 1/N`. Press `n` and `N` to step; past the last match the status says `search wrapped to the top`. While the prompt is open, typed letters go into the query (typing `q` does not quit). Search for `Needle` with a capital: case is ignored, so it finds the same matches as `needle`, including all three in the line below. Search for a word that is not in this file: the status says `no matches for "..."` with your word. `Esc` clears the highlights.
 
 A needle, a NEEDLE and a Needle.
 

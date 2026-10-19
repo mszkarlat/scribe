@@ -29,6 +29,8 @@ describe('file kind', () => {
     expect(codeLanguage('.envrc', '#!/bin/dash\n')).toBe('sh');
     expect(codeLanguage('deploy', '#!/usr/bin/env python3\n')).toBeNull();
     expect(codeLanguage('deploy', '#!/bin/bash-like\n')).toBeNull();
+    expect(codeLanguage('deploy', '#!/opt/sh/python\n')).toBeNull(); // a directory named like a shell
+    expect(codeLanguage('deploy', '\uFEFF#!/bin/sh\n')).toBe('sh');
     expect(codeLanguage('deploy', 'echo hi\n#!/bin/sh\n')).toBeNull();
     expect(codeLanguage('NOTES', '# Notes\n')).toBeNull();
   });
