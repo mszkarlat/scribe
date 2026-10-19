@@ -1,4 +1,5 @@
-// Parse markdown into mdast.
+// Parse a file into mdast: markdown, or source code shown whole as one code block.
+import { basename } from 'node:path';
 import type { Root, RootContent } from 'mdast';
 import { unified, type Processor } from 'unified';
 import remarkParse from 'remark-parse';
@@ -37,6 +38,45 @@ export function parseMarkdown(source: string): Root {
     for (const f of TEXT_FIELDS) if (typeof any[f] === 'string') any[f] = sanitise(any[f] as string);
   }
   return tree;
+}
+
+/** Extensions shown as source code rather than markdown, with the fence language they highlight as. */
+const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh' };
+
+/** A shell named on a `#!` line, directly or through `env` (`#!/bin/sh`, `#!/usr/bin/env -S bash -e`). */
+const SHEBANG = /^#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(sh|bash|zsh|dash|ksh)(?![\w.-])/;
+
+/**
+ * The language a file is shown as code in, or null for markdown. The extension decides; a file
+ * with none (`deploy`, `.envrc`) is code only when its first line is a shell `#!` line.
+ */
+export function codeLanguage(path: string, source: string): string | null {
+  const name = basename(path);
+  const dot = name.lastIndexOf('.');
+  if (dot > 0) return CODE_EXTENSIONS[name.slice(dot + 1).toLowerCase()] ?? null;
+  const shell = SHEBANG.exec(source)?.[1];
+  if (!shell) return null;
+  return shell === 'bash' || shell === 'zsh' ? shell : 'sh';
+}
+
+/**
+ * A whole file as one code block, so it gets the highlighting, frame, search, selection and
+ * no-wrap of a fence. The node spans lines 1..N with one row per line, so `e`, change markers and
+ * the reading position map row k to line k (no fence lines, see `exactLines`).
+ */
+export function parseCode(source: string, lang: string): Root {
+  const clean = sanitise(source.replace(/\r\n?/g, '\n'));
+  // A final newline ends the last line, as the line diff counts it.
+  const value = clean.endsWith('\n') ? clean.slice(0, -1) : clean;
+  const lines = value === '' ? 1 : value.split('\n').length;
+  const position = { start: { line: 1, column: 1 }, end: { line: lines, column: 1 } };
+  return { type: 'root', children: [{ type: 'code', lang, meta: null, value, position }], position };
+}
+
+/** Parse a file by its kind: source code (see `codeLanguage`) or markdown. */
+export function parseFile(path: string, source: string): Root {
+  const lang = codeLanguage(path, source);
+  return lang ? parseCode(source, lang) : parseMarkdown(source);
 }
 
 /** Every node of the tree, parents before children, without recursion (nesting is unbounded). */

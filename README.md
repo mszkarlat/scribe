@@ -2,6 +2,8 @@
 
 A terminal markdown reader in the spirit of [glow](https://github.com/charmbracelet/glow), with three things glow lacks: rendered mermaid diagrams, code blocks that read as blocks, and live reload of the file on disk. Colours come from your terminal's own palette, so it matches any Ghostty theme.
 
+Shell scripts (`.sh`, `.bash`, `.zsh`, or a file with no extension that starts with a shell `#!` line) are shown whole as one highlighted code block, with search, selection, no-wrap, live reload, change markers and `e` working line by line. Any other file is read as markdown.
+
 Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in [TODO.md](https://github.com/mszkarlat/scribe/blob/main/TODO.md); parked ideas and known limitations are in [BACKLOG.md](https://github.com/mszkarlat/scribe/blob/main/BACKLOG.md).
 
 ## Install

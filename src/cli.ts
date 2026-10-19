@@ -1,7 +1,7 @@
-// scribe FILE.md — terminal markdown reader.
+// scribe FILE — terminal markdown reader; shell scripts are shown as highlighted code.
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { parseMarkdown, fenceLanguages } from './document.js';
+import { parseFile, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
@@ -68,7 +68,7 @@ async function main(): Promise<void> {
   let source: string;
   try { source = await readFile(path, 'utf8'); }
   catch (err) { die(`cannot read ${path}: ${(err as Error).message}`); }
-  let tree = parseMarkdown(source);
+  let tree = parseFile(path, source);
   mark('parse');
   const langs = () => fenceLanguages(tree).map(l => hl.resolve(l)).filter((x): x is string => !!x);
 
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
   // same content is not reported again as "updated"), and load any new fence languages. The key
   // paths run only on a key press, so `highlightPass` below is defined by then.
   const adopt = (next: string) => {
-    tree = parseMarkdown(next);
+    tree = parseFile(path, next);
     shown = next;
     watcher?.prime(next);
     void highlightPass();

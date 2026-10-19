@@ -1,0 +1,90 @@
+// Files other than markdown: shell scripts are shown whole as one highlighted code block.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { codeLanguage, fenceLanguages, parseFile } from '../src/document.js';
+import { Highlighter } from '../src/highlight.js';
+import { layout, type Line } from '../src/layout/index.js';
+import { exactLines } from '../src/nav/anchor.js';
+import { changeMarks } from '../src/nav/changes.js';
+import { diffLines } from '../src/nav/diff.js';
+import { findMatches } from '../src/nav/search.js';
+
+const SCRIPT = readFileSync(join(import.meta.dirname, 'fixtures', 'code', 'script.sh'), 'utf8');
+const lay = (path: string, source: string, width = 80, wrap = true): Line[] =>
+  layout(parseFile(path, source), { width, color: false, wrap });
+
+describe('file kind', () => {
+  it('goes by extension: .sh, .bash and .zsh are code, anything else is markdown', () => {
+    expect(codeLanguage('/d/install.sh', '')).toBe('sh');
+    expect(codeLanguage('x.BASH', '')).toBe('bash');
+    expect(codeLanguage('rc.zsh', '')).toBe('zsh');
+    expect(codeLanguage('README.md', '#!/bin/sh\n')).toBeNull();
+    expect(codeLanguage('notes.txt', '#!/bin/sh\n')).toBeNull();
+  });
+  it('reads a shell #! line only when there is no extension', () => {
+    expect(codeLanguage('deploy', '#!/bin/bash\necho hi\n')).toBe('bash');
+    expect(codeLanguage('deploy', '#!/usr/bin/env zsh\n')).toBe('zsh');
+    expect(codeLanguage('deploy', '#! /usr/bin/env -S bash -e\n')).toBe('bash');
+    expect(codeLanguage('.envrc', '#!/bin/dash\n')).toBe('sh');
+    expect(codeLanguage('deploy', '#!/usr/bin/env python3\n')).toBeNull();
+    expect(codeLanguage('deploy', '#!/bin/bash-like\n')).toBeNull();
+    expect(codeLanguage('deploy', 'echo hi\n#!/bin/sh\n')).toBeNull();
+    expect(codeLanguage('NOTES', '# Notes\n')).toBeNull();
+  });
+});
+
+describe('shell script', () => {
+  it('is one code block in the file\'s language, not markdown', () => {
+    const tree = parseFile('script.sh', SCRIPT);
+    expect(tree.children).toHaveLength(1);
+    expect(tree.children[0]!.type).toBe('code');
+    expect(fenceLanguages(tree)).toEqual(['sh']);
+  });
+  it('keeps comments as comments and lines as they are', () => {
+    const text = lay('script.sh', SCRIPT).map(l => l.text);
+    expect(text.join('\n')).toMatchSnapshot();
+    expect(text.some(l => l.includes('━'))).toBe(false); // no heading rules
+    expect(text.filter(l => l.includes('    git'))).toHaveLength(1);
+  });
+  it('is highlighted', async () => {
+    const hl = new Highlighter();
+    const tree = parseFile('script.sh', SCRIPT);
+    await hl.ensure(fenceLanguages(tree).map(l => hl.resolve(l)!));
+    const lines = layout(tree, { width: 80, color: true, highlight: hl.highlight });
+    expect(lines.find(l => l.text.includes('# CONFIGURATION'))!.text).toMatch(/\x1b\[2m# CONFIGURATION/);
+  });
+  it('maps row k to source line k, for e and the reading position', () => {
+    const lines = lay('script.sh', SCRIPT);
+    const exact = exactLines(lines);
+    const rows = lines.flatMap((l, i) => (l.code && !l.code.cont ? [i] : []));
+    const count = SCRIPT.split('\n').length - 1;
+    expect(rows).toHaveLength(count);
+    expect(rows.map(i => exact[i])).toEqual(Array.from({ length: count }, (_, k) => k + 1));
+    expect(lines[rows[13]!]!.text).toContain('local name="$1"'); // line 14
+  });
+  it('maps soft-wrapped continuations to their line', () => {
+    const lines = lay('script.sh', SCRIPT, 40);
+    const exact = exactLines(lines);
+    const first = lines.findIndex(l => l.text.includes('echo "installing'));
+    expect(lines[first + 1]!.code?.cont).toBe(true);
+    expect(exact[first]).toBe(15);
+    expect(exact[first + 1]).toBe(15);
+  });
+  it('marks exactly the changed line', () => {
+    const next = SCRIPT.replace('    curl', '    wget');
+    const lines = lay('script.sh', next);
+    const marks = changeMarks(lines, diffLines(SCRIPT, next).hunks);
+    expect([...marks.rows.entries()]).toEqual([[lines.findIndex(l => l.text.includes('wget')), 'change']]);
+  });
+  it('handles CR LF, no final newline, and an empty file', () => {
+    expect(lay('a.sh', 'echo a\r\necho b').filter(l => l.kind === 'code' && l.code).map(l => l.text.trim()))
+      .toEqual(['│ echo a                                                                   │', '│ echo b                                                                   │']);
+    const exact = exactLines(lay('a.sh', 'echo a\r\necho b'));
+    expect(exact.filter(x => x !== null)).toEqual([1, 1, 2, 2]);
+    expect(lay('empty.sh', '').filter(l => l.code)).toEqual([]);
+  });
+  it('is searchable', () => {
+    expect(findMatches(lay('script.sh', SCRIPT), 'PACKAGES')).toHaveLength(2);
+  });
+});

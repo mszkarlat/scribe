@@ -291,6 +291,14 @@ Added 2026-10-01, from `TODO.md` "Live reload". Every content change marks the r
 - **`r` now behaves like a watcher update.** It also re-primes the watcher (so the same content is not reported again as `updated`) and runs the highlight pass for new fence languages. That closes the matching review TODO item.
 - **Unchanged:** piped output (the layout is untouched, markers live only in the viewer), snapshots, follow mode apart from the exclusion, and nothing paints while suspended or after quit (`update()` returns early in both cases, as before).
 
+### Other files: shell scripts (2026-10-19)
+
+Reading a `.sh` file parsed it as markdown: `#` comments became headings with rules and lines were re-flowed into paragraphs. Decisions and why:
+
+- **The whole file becomes one fenced code block** (`parseFile` in `src/document.ts`: a `code` node whose `lang` is the file's language). Highlighting, the frame, search, selection, no-wrap and copy already work on code rows, so nothing else needed a second path. The node spans lines 1..N with one row per line (one trailing newline dropped, as the line diff counts lines), so `exactLines` gives no fence offset and `e`, change markers and the reading position are exact per line.
+- **The kind is decided by extension** (`.sh`, `.bash`, `.zsh`; a table, so the next languages are one entry each). A file with no extension (`deploy`, `.envrc`) is code only when its first line is a shell `#!` line; an extension other than those is always markdown, as before. Re-decided on every reload.
+- **Limits.** Highlighting stops at 64 KB per block, which is the whole file here, so a larger script is shown plain. Dotfiles such as `.bashrc` have no `#!` line and are still read as markdown (`BACKLOG.md`).
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.

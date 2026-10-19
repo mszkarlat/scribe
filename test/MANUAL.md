@@ -30,6 +30,12 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] Shift-drag still gives the terminal's own selection; with `--no-mouse` plain dragging does.
 - [ ] `Esc` clears a selection without quitting.
 
+## Other files
+
+- [ ] `scribe` on a `.sh` file shows it as one framed, highlighted `sh` block: `#` comments stay comments (no headings or rules), indentation and line breaks are kept.
+- [ ] A script with no extension and a `#!/usr/bin/env bash` line is shown the same way, labelled `bash`.
+- [ ] In a script, `e` opens the editor at the line on screen, and an edit marks exactly the changed line.
+
 ## Search
 
 - [ ] `/` opens a prompt in the status bar; typed keys (including `q`, `j`) go into the query; Backspace edits; `Esc` cancels.

@@ -1,5 +1,8 @@
 // Command-line arguments: parsed into a result, never exiting, so the rules have unit tests.
-export const USAGE = `usage: scribe [options] FILE.md
+export const USAGE = `usage: scribe [options] FILE
+
+  FILE is markdown, or a shell script (.sh, .bash, .zsh, or no extension and a shell #! line),
+  shown whole as highlighted code
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
