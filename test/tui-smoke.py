@@ -265,7 +265,7 @@ mouse(0, col + 1, r + 1); mouse(0, col + 1, r + 1, True); mouse(0, col + 1, r + 
 checks['selection: double click copies the word'] = copies()[-1:] == ['Alpha']
 key(b'\x1b', 0.2)                                  # Esc clears the selection, does not quit
 
-# search: smart case, n steps, wrap-around, no matches
+# search: ignores case, n steps, wrap-around, no matches
 for k in [b'/', b'n', b'e', b'e', b'd', b'l', b'e', b'\r']: key(k, 0.05)
 drain(0.2)
 checks['search: lower-case query matches any case (1/3)'] = '/needle 1/3' in last_frame()[-1]
@@ -276,8 +276,8 @@ checks['search: wraps around to 1/3'] = '/needle 1/3' in last_frame()[-1] and 'w
 checks['search: current match highlighted'] = b'\x1b[30;102;1m' in out or b'\x1b[1;30;102m' in out
 for k in [b'/', b'N', b'E', b'E', b'D', b'L', b'E', b'\r']: key(k, 0.05)
 drain(0.2)
-checks['search: upper case is case-sensitive (1/1)'] = '/NEEDLE 1/1' in last_frame()[-1]
-checks['numbers: one match labelled 1 just before it, word fully visible'] = any('with1NEEDLE one' in r for r in last_frame()[:-1])
+checks['search: upper-case query also ignores case (1/3)'] = '/NEEDLE 1/3' in last_frame()[-1]
+checks['numbers: first match labelled 1 just before it, word fully visible'] = any('with1NEEDLE one' in r for r in last_frame()[:-1])
 checks['numbers: label does not cover the match (no "1EEDLE")'] = not any('1EEDLE' in r for r in last_frame()[:-1])
 for k in [b'/', b'q', b'z', b'q', b'\r']: key(k, 0.05)
 drain(0.2)

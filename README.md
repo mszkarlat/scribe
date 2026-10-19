@@ -24,7 +24,7 @@ To try it without installing: `npx scribe-md FILE.md`.
 | `d` `u` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
-| `/` `n` `N` | search (smart case: a capital letter makes it case-sensitive); next, previous match |
+| `/` `n` `N` | search (ignores case); next, previous match |
 | `1`-`999` | while a search is active every match shows its number just before it (the match stays readable); type it to jump there (`7`, `07` or `007`, as drawn: no Enter). With 1,000 or more matches there are no numbers |
 | `o` | outline: list the headings, Enter jumps to one |
 | `[` `]` | previous, next heading |

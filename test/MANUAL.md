@@ -34,7 +34,7 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 
 - [ ] `/` opens a prompt in the status bar; typed keys (including `q`, `j`) go into the query; Backspace edits; `Esc` cancels.
 - [ ] Enter highlights all matches, the current one distinctly, with `/query 1/N` in the status bar; `n` / `N` step and wrap around with a `search wrapped` message.
-- [ ] A lower-case query ignores case; one with a capital matches case exactly.
+- [ ] Search ignores case: `needle`, `Needle` and `NEEDLE` find the same matches.
 - [ ] A query with no matches says `no matches for "query"`.
 - [ ] Resize the window or edit the file: the highlights and counts follow the new layout.
 

@@ -14,7 +14,7 @@ const cellText = (text: string, start: number, end: number): string => slicePars
 import { renderSegments, seg, type Style } from '../src/style/text.js';
 import { stripAnsi } from './helpers.js';
 import { copiedMessage, selectionText, wordAt } from '../src/nav/select.js';
-import { findMatches, firstFrom, isCaseSensitive, matchStatus } from '../src/nav/search.js';
+import { findMatches, firstFrom, matchStatus } from '../src/nav/search.js';
 import { anchorIds, currentHeading, headingCount, headings, nextHeading, prevHeading, slug } from '../src/nav/outline.js';
 import { assignHints, hintPrompt, resolveTarget } from '../src/nav/links.js';
 import { loadSavedPosition, savePosition, stateDir } from '../src/nav/state.js';
@@ -127,12 +127,10 @@ describe('selection text', () => {
 
 describe('search', () => {
   const lines = lay('Needle one.\n\nneedle two, NEEDLE three.\n\n日本 needle');
-  it('is smart-case', () => {
-    expect(isCaseSensitive('needle')).toBe(false);
-    expect(isCaseSensitive('Needle')).toBe(true);
+  it('ignores case, whatever the case of the query', () => {
     expect(findMatches(lines, 'needle')).toHaveLength(4);
-    expect(findMatches(lines, 'NEEDLE')).toHaveLength(1);
-    expect(findMatches(lines, 'Needle')).toHaveLength(1);
+    expect(findMatches(lines, 'NEEDLE')).toHaveLength(4);
+    expect(findMatches(lines, 'Needle')).toHaveLength(4);
   });
   it('reports cell columns, wide characters counted as two', () => {
     const last = findMatches(lines, 'needle').pop()!;

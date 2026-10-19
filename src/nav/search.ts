@@ -1,14 +1,9 @@
-// Smart-case substring search over the visible text of the laid-out lines.
+// Case-insensitive substring search over the visible text of the laid-out lines.
 import type { Line } from '../layout/index.js';
 import { parseCells } from '../style/cells.js';
 import { isPlaceholderRow } from './select.js';
 
 export interface Match { line: number; start: number; end: number }
-
-/** Smart case: a query with an upper-case letter matches case-sensitively, otherwise it ignores case. */
-export function isCaseSensitive(query: string): boolean {
-  return /\p{Lu}/u.test(query);
-}
 
 /** Lower-case without changing the string's length, so indices still line up with the original. */
 function fold(s: string): string {
@@ -23,8 +18,7 @@ function fold(s: string): string {
 /** Every non-overlapping occurrence of `query`, as cell ranges, in document order. */
 export function findMatches(lines: readonly Line[], query: string): Match[] {
   if (!query) return [];
-  const sensitive = isCaseSensitive(query);
-  const needle = sensitive ? query : fold(query);
+  const needle = fold(query);
   const out: Match[] = [];
   lines.forEach((line, li) => {
     if (!line.text || isPlaceholderRow(line)) return;
@@ -37,7 +31,7 @@ export function findMatches(lines: readonly Line[], query: string): Match[] {
       for (let k = 0; k < c.g.length; k++) { startCol.push(col); endCol.push(col + c.w); }
       plain += c.g;
     });
-    const hay = sensitive ? plain : fold(plain);
+    const hay = fold(plain);
     let from = 0;
     for (;;) {
       const i = hay.indexOf(needle, from);
