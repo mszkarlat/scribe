@@ -296,8 +296,8 @@ Added 2026-10-01, from `TODO.md` "Live reload". Every content change marks the r
 Reading a `.sh` file parsed it as markdown: `#` comments became headings with rules and lines were re-flowed into paragraphs. Decisions and why:
 
 - **The whole file becomes one fenced code block** (`parseFile` in `src/document.ts`: a `code` node whose `lang` is the file's language). Highlighting, the frame, search, selection, no-wrap and copy already work on code rows, so nothing else needed a second path. The node spans lines 1..N with one row per line (one trailing newline dropped, as the line diff counts lines), so `exactLines` gives no fence offset and `e`, change markers and the reading position are exact per line.
-- **The kind is decided by extension** (`.sh`, `.bash`, `.zsh`; a table, so the next languages are one entry each). A file with no extension (`deploy`, `.envrc`) is code only when its first line is a shell `#!` line; an extension other than those is always markdown, as before. Re-decided on every reload.
-- **Limits.** Highlighting stops at 64 KB per block, which is the whole file here, so a larger script is shown plain. Dotfiles such as `.bashrc` have no `#!` line and are still read as markdown (`BACKLOG.md`).
+- **The file name decides** (amended the same day, at the owner's call: markdown files end in `.md`). Markdown extensions (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are markdown. Shell extensions (`.sh`, `.bash`, `.zsh`) and shell startup files by name (`.bashrc`, `.zshrc`, `.profile`, `.envrc` and the like, which seldom have a `#!` line) are shell. Any other file is shell when its first line is a shell `#!` line, and plain text (`text`, unhighlighted) otherwise, so a `.txt` file or a `README` without an extension is no longer re-flowed as markdown. Tables, so the next languages are one entry each. The `#!` check is re-done on every reload.
+- **Limits.** Highlighting stops at 64 KB per block, which is the whole file here, so a larger script is shown plain.
 
 ### After Phase 6
 

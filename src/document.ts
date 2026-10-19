@@ -40,22 +40,41 @@ export function parseMarkdown(source: string): Root {
   return tree;
 }
 
-/** Extensions shown as source code rather than markdown, with the fence language they highlight as. */
+/** Extensions read as markdown. Any other file is shown as code (plain text when its language is unknown). */
+const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn']);
+
+/** Extensions shown as highlighted code, with the fence language they highlight as. */
 const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh' };
+
+/** Shell startup files, which have no extension and seldom a `#!` line. */
+const SHELL_DOTFILES: Readonly<Record<string, string>> = {
+  '.bashrc': 'bash', '.bash_profile': 'bash', '.bash_login': 'bash', '.bash_logout': 'bash', '.bash_aliases': 'bash',
+  '.zshrc': 'zsh', '.zshenv': 'zsh', '.zprofile': 'zsh', '.zlogin': 'zsh', '.zlogout': 'zsh',
+  '.profile': 'sh', '.envrc': 'bash',
+};
 
 /** A shell named on a `#!` line, directly or through `env` (`#!/bin/sh`, `#!/usr/bin/env -S bash -e`); a BOM may come first. */
 const SHEBANG = /^\uFEFF?#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(sh|bash|zsh|dash|ksh)(?![\w./-])/;
 
+/** The fence language of plain text: no highlighting. */
+export const PLAIN_TEXT = 'text';
+
 /**
- * The language a file is shown as code in, or null for markdown. The extension decides; a file
- * with none (`deploy`, `.envrc`) is code only when its first line is a shell `#!` line.
+ * The language a file is shown as code in, or null for markdown. The name decides: markdown
+ * extensions are markdown, shell extensions and startup files (`.bashrc`) are shell. Any other
+ * file is shell when its first line is a shell `#!` line, and plain text otherwise.
  */
 export function codeLanguage(path: string, source: string): string | null {
   const name = basename(path);
+  const dotfile = SHELL_DOTFILES[name];
+  if (dotfile) return dotfile;
   const dot = name.lastIndexOf('.');
-  if (dot > 0) return CODE_EXTENSIONS[name.slice(dot + 1).toLowerCase()] ?? null;
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  if (MARKDOWN_EXTENSIONS.has(ext)) return null;
+  const lang = CODE_EXTENSIONS[ext];
+  if (lang) return lang;
   const shell = SHEBANG.exec(source)?.[1];
-  if (!shell) return null;
+  if (!shell) return PLAIN_TEXT;
   return shell === 'bash' || shell === 'zsh' ? shell : 'sh';
 }
 
@@ -73,7 +92,7 @@ export function parseCode(source: string, lang: string): Root {
   return { type: 'root', children: [{ type: 'code', lang, meta: null, value, position }], position };
 }
 
-/** Parse a file by its kind: source code (see `codeLanguage`) or markdown. */
+/** Parse a file by its kind: markdown, or source code and plain text (see `codeLanguage`). */
 export function parseFile(path: string, source: string): Root {
   const lang = codeLanguage(path, source);
   return lang ? parseCode(source, lang) : parseMarkdown(source);

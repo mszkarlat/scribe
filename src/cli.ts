@@ -1,4 +1,4 @@
-// scribe FILE — terminal markdown reader; shell scripts are shown as highlighted code.
+// scribe FILE — terminal markdown reader; other files are shown whole as (highlighted) code.
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { parseFile, fenceLanguages } from './document.js';

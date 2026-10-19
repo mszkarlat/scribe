@@ -40,7 +40,6 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 ## Other files
 
 - [ ] More languages by extension (the table in `src/document.ts`): Python, JS/TS, JSON, YAML, TOML, Dockerfile, Makefile
-- [ ] Shell dotfiles without a `#!` line (`.bashrc`, `.zshrc`, `.profile`) are read as markdown; recognise them by name
 - [ ] A script over 64 KB is shown plain (the per-block highlight cap); highlight a whole-file view in chunks
 
 ## Reading

@@ -1,8 +1,8 @@
 // Command-line arguments: parsed into a result, never exiting, so the rules have unit tests.
 export const USAGE = `usage: scribe [options] FILE
 
-  FILE is markdown, or a shell script (.sh, .bash, .zsh, or no extension and a shell #! line),
-  shown whole as highlighted code
+  FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code:
+  shell for .sh, .bash, .zsh, startup files such as .bashrc, or a shell #! line; plain text otherwise
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)

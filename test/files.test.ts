@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { codeLanguage, fenceLanguages, parseFile } from '../src/document.js';
+import { codeLanguage, fenceLanguages, parseFile, PLAIN_TEXT } from '../src/document.js';
 import { Highlighter } from '../src/highlight.js';
 import { layout, type Line } from '../src/layout/index.js';
 import { exactLines } from '../src/nav/anchor.js';
@@ -15,24 +15,41 @@ const lay = (path: string, source: string, width = 80, wrap = true): Line[] =>
   layout(parseFile(path, source), { width, color: false, wrap });
 
 describe('file kind', () => {
-  it('goes by extension: .sh, .bash and .zsh are code, anything else is markdown', () => {
+  it('reads markdown extensions as markdown, whatever the first line says', () => {
+    for (const f of ['README.md', 'a.MD', 'b.markdown', 'c.mdown', 'd.mkd', 'e.mkdn']) expect(codeLanguage(f, '#!/bin/sh\n'), f).toBeNull();
+  });
+  it('shows .sh, .bash and .zsh as shell', () => {
     expect(codeLanguage('/d/install.sh', '')).toBe('sh');
     expect(codeLanguage('x.BASH', '')).toBe('bash');
     expect(codeLanguage('rc.zsh', '')).toBe('zsh');
-    expect(codeLanguage('README.md', '#!/bin/sh\n')).toBeNull();
-    expect(codeLanguage('notes.txt', '#!/bin/sh\n')).toBeNull();
   });
-  it('reads a shell #! line only when there is no extension', () => {
+  it('shows shell startup files as shell, with or without a #! line', () => {
+    expect(codeLanguage('/home/me/.bashrc', 'alias ll="ls -l"\n')).toBe('bash');
+    expect(codeLanguage('.bash_profile', '')).toBe('bash');
+    expect(codeLanguage('.zshrc', '# zsh config\n')).toBe('zsh');
+    expect(codeLanguage('.profile', '')).toBe('sh');
+    expect(codeLanguage('.envrc', '#!/bin/dash\n')).toBe('bash');
+    expect(codeLanguage('.bashrc.md', '')).toBeNull(); // the extension still wins over a look-alike name
+  });
+  it('shows any other file as shell when it starts with a shell #! line, else as plain text', () => {
     expect(codeLanguage('deploy', '#!/bin/bash\necho hi\n')).toBe('bash');
-    expect(codeLanguage('deploy', '#!/usr/bin/env zsh\n')).toBe('zsh');
+    expect(codeLanguage('run.command', '#!/usr/bin/env zsh\n')).toBe('zsh');
     expect(codeLanguage('deploy', '#! /usr/bin/env -S bash -e\n')).toBe('bash');
-    expect(codeLanguage('.envrc', '#!/bin/dash\n')).toBe('sh');
-    expect(codeLanguage('deploy', '#!/usr/bin/env python3\n')).toBeNull();
-    expect(codeLanguage('deploy', '#!/bin/bash-like\n')).toBeNull();
-    expect(codeLanguage('deploy', '#!/opt/sh/python\n')).toBeNull(); // a directory named like a shell
+    expect(codeLanguage('deploy', '#!/bin/dash\n')).toBe('sh');
     expect(codeLanguage('deploy', '\uFEFF#!/bin/sh\n')).toBe('sh');
-    expect(codeLanguage('deploy', 'echo hi\n#!/bin/sh\n')).toBeNull();
-    expect(codeLanguage('NOTES', '# Notes\n')).toBeNull();
+    expect(codeLanguage('deploy', '#!/usr/bin/env python3\n')).toBe(PLAIN_TEXT);
+    expect(codeLanguage('deploy', '#!/bin/bash-like\n')).toBe(PLAIN_TEXT);
+    expect(codeLanguage('deploy', '#!/opt/sh/python\n')).toBe(PLAIN_TEXT); // a directory named like a shell
+    expect(codeLanguage('deploy', 'echo hi\n#!/bin/sh\n')).toBe(PLAIN_TEXT);
+    expect(codeLanguage('NOTES', '# Notes\n')).toBe(PLAIN_TEXT);
+    expect(codeLanguage('notes.txt', '# Notes\n')).toBe(PLAIN_TEXT);
+  });
+  it('shows plain text as it is, unhighlighted, in a frame', () => {
+    const text = lay('NOTES', '# Notes\n\n* not a list\n').map(l => l.text);
+    expect(text[1]).toContain('─ text ─');
+    expect(text.some(l => l.includes('│ # Notes'))).toBe(true);
+    expect(text.some(l => l.includes('│ * not a list'))).toBe(true);
+    expect(fenceLanguages(parseFile('NOTES', 'x'))).toEqual([PLAIN_TEXT]);
   });
 });
 
