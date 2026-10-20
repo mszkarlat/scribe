@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows an explorer on the left, a collapsible tree of every file and folder, and the file under its cursor on the right as the cursor moves. Tab moves the keys between the two, `t` hides the explorer. In the explorer, `space` opens and closes a folder, as Enter does.
+Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows an explorer on the left, a collapsible tree of every file and folder, and the file under its cursor on the right as the cursor moves. Tab moves the keys between the two, `t` hides the explorer. In the explorer, `space` opens and closes a folder, as Enter does, and `/` searches file and folder names in the open folders (`n` / `N` step, the file under the cursor is shown); the document's search is kept apart. `o` in the explorer (or `p` anywhere) finds a file anywhere in the folder by name, in a box that narrows as you type; in a git repo it lists git's files, so ignored folders such as `node_modules` are left out.
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 

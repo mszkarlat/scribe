@@ -1,6 +1,7 @@
 // The explorer pane on the left of browse mode: a cursor over the file tree, its keys, and its rows.
 import { basename } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
+import { listFiles, type FileList } from './files.js';
 import { fitText, renderSegments, sanitise, seg, textWidth, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
 
@@ -10,6 +11,15 @@ export interface ExplorerAction {
   preview?: string;
   /** Move the focus to the viewer (Enter or `l` on a file). */
   focusViewer?: boolean;
+}
+
+/** Where a search in the explorer landed: match `index` of `total` (0 when nothing matches). */
+export interface ExplorerFound {
+  action: ExplorerAction;
+  index: number;
+  total: number;
+  /** The step went past the last (or first) match and came round. */
+  wrapped: boolean;
 }
 
 /**
@@ -46,11 +56,60 @@ export class Explorer {
     return (files.find(r => README.test(r.name)) ?? files.find(r => !r.name.startsWith('.')) ?? files[0])?.path ?? null;
   }
 
-  /** Put the cursor on `path`, opening the folders above it. */
-  select(path: string): void {
+  /** Put the cursor on `path`, opening the folders above it; with `height`, scrolled into view. */
+  select(path: string, height?: number): void {
     this.tree.reveal(path);
     const i = this.rows.findIndex(r => r.path === path && r.kind !== 'error');
     if (i >= 0) this.cursor = i;
+    if (height !== undefined) this.keepVisible(height);
+  }
+
+  /** Every file under the root, for the find-a-file box: listed once, again after `refresh`. */
+  private fileList: Promise<FileList> | null = null;
+  private listing: AbortController | null = null;
+
+  files(): Promise<FileList> {
+    if (this.fileList) return this.fileList;
+    this.listing = new AbortController();
+    const listing = listFiles(this.tree.root, this.listing.signal);
+    this.fileList = listing;
+    // A failed listing is not kept: the next `p` tries again.
+    listing.catch(() => { if (this.fileList === listing) this.fileList = null; });
+    return listing;
+  }
+
+  /** The explorer's search term (`/` while it has the focus); '' when there is none. */
+  query = '';
+
+  /** `/` in the explorer: search names for `query` and move to the first match after the cursor. */
+  find(query: string, height: number): ExplorerFound {
+    this.query = query;
+    return this.step(1, height);
+  }
+
+  /**
+   * `n` / `N`: move to the next / previous row whose name contains the query, ignoring case,
+   * wrapping round. Only rows on the tree are searched: closed folders are not read.
+   */
+  step(dir: 1 | -1, height: number): ExplorerFound {
+    const needle = this.query.toLowerCase();
+    const matches: number[] = [];
+    this.rows.forEach((r, i) => {
+      if (r.kind !== 'error' && r.name.toLowerCase().includes(needle)) matches.push(i);
+    });
+    if (!needle || !matches.length) return { action: {}, index: -1, total: 0, wrapped: false };
+    let k = dir > 0 ? matches.findIndex(i => i > this.cursor) : matches.findLastIndex(i => i < this.cursor);
+    const wrapped = k < 0;
+    if (wrapped) k = dir > 0 ? 0 : matches.length - 1;
+    const action = this.moveTo(matches[k]!, height);
+    return { action, index: k, total: matches.length, wrapped };
+  }
+
+  /** Stop a listing in flight and forget the list (on quit, a running walk would keep scribe alive). */
+  stopListing(): void {
+    this.listing?.abort();
+    this.listing = null;
+    this.fileList = null;
   }
 
   /** Rows available for the tree under the header. */
@@ -138,6 +197,7 @@ export class Explorer {
   refresh(height: number): void {
     const at = this.current?.path;
     this.tree.refresh();
+    this.stopListing();
     let i = -1;
     for (let p: string | null | undefined = at; p && i < 0; p = this.tree.parentOf(p)) i = this.rows.findIndex(r => r.path === p && r.kind !== 'error');
     this.cursor = Math.max(0, i);

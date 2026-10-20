@@ -248,6 +248,7 @@ async function main(): Promise<void> {
   startWatching();
 
   await done;
+  explorer?.stopListing();
   // Save before the slower closes below, so nothing can lose the position.
   savePositionNow();
   stopWatching();

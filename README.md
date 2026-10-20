@@ -30,7 +30,7 @@ To try it without installing: `npx scribe-md FILE.md`.
 | `g` `G` `Home` `End` | top, bottom |
 | `/` `n` `N` | search (ignores case); next, previous match |
 | `1`-`999` | while a search is active every match shows its number just before it (the match stays readable); type it to jump there (`7`, `07` or `007`, as drawn: no Enter). With 1,000 or more matches there are no numbers |
-| `o` | outline: list the headings, Enter jumps to one |
+| `o` | outline: list the headings, Enter jumps to one (in browse mode, while the file has the keys) |
 | `[` `]` | previous, next heading |
 | `f` | number the links on screen; type a number to open it (in-page links jump). Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML) and really are such a file: symlinks are resolved and checked, directories, app bundles and missing files are refused with the reason. HTML, SVG and CSV are not opened (they can run scripts or formulas) |
 | `w` | no-wrap mode: code blocks and tables keep their width instead of wrapping |
@@ -52,10 +52,12 @@ When browsing a folder:
 |---|---|
 | `Tab` | move the keys between the explorer and the file (a click in either does the same) |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
+| `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
 | `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
 | `l` `→` `Enter` `space` | in the explorer: open a folder (`l` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
 | `h` `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
 | `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
+| `/` `n` `N` | in the explorer: search file and folder names (in open folders), ignoring case; next / previous match. `Esc` clears it |
 
 Every other key acts on the file shown, whichever side has the keys. A search stays when another file is shown, so a term can be followed from file to file. Positions are remembered per file as usual.
 
@@ -86,4 +88,4 @@ node spikes/kitty-scroll.mjs         # Spike A: images in Ghostty / herdr (run b
 scribe spikes/visual-check.md        # one document that shows every rendering case, with what to expect
 ```
 
-Layout: `src/explorer/` is browse mode (the file tree, the explorer pane, loading a picked file), `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).
+Layout: `src/explorer/` is browse mode (the file tree, the explorer pane, loading a picked file, and the find-a-file box with its file lister), `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).

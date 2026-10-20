@@ -29,7 +29,7 @@ keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N nex
       to select and copy. Lines changed on disk are marked in the left margin until Esc
 explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
       in it j/k move (showing each file), l/Enter/space open a folder (Enter or space again closes it), h closes it or goes up, r reads
-      the folders again
+      the folders again, / n N search names in open folders; o or p finds a file anywhere in the folder
 
 position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
 clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;

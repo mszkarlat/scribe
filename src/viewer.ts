@@ -1,5 +1,5 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
-import { basename, relative, resolve as resolvePath } from 'node:path';
+import { basename, join, relative, resolve as resolvePath } from 'node:path';
 import { readRegular } from './readfile.js';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
@@ -23,7 +23,8 @@ import { editorCommand, editOutcome, runEditor, type EditorExit } from './nav/ed
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
-import { oneLine, type Explorer } from './explorer/pane.js';
+import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
+import { Finder } from './explorer/finder.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
@@ -58,7 +59,7 @@ export const ESC_HINT = 'press q to quit';
 
 /** Browse mode's keys, shown at the top of the help. */
 const EXPLORER_HELP: [string, string][] = [
-  ['Tab  t', 'explorer: switch focus to / from it; hide it'],
+  ['Tab  t  o p', 'explorer: switch focus; hide it; find a file by name'],
   ['j k h l Enter space', 'explorer: move (shows the file); close / open'],
 ];
 
@@ -67,9 +68,9 @@ const HELP: [string, string][] = [
   ['j k ↓ ↑', 'scroll one line'],
   ['d u  space b PgDn PgUp', 'half page / page, down / up'],
   ['g G Home End', 'top / bottom'],
-  ['/ n N', 'search; next / previous match'],
+  ['/ n N', 'search; next / previous match (in the explorer: names)'],
   ['1-999', 'during a search: type a match\'s number to jump'],
-  ['o [ ]', 'outline; previous / next heading'],
+  ['o [ ]', 'outline (in the file); previous / next heading'],
   ['f', 'number the links on screen, type one to open it'],
   ['c', 'copy the whole file (its text as on disk)'],
   ['drag, 2 / 3 clicks', 'select text / a word / a line; copied'],
@@ -96,7 +97,7 @@ const EXPLORER_MIN_COLS = 50;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
 const MULTI_CLICK_MS = 400;
 
-type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints';
+type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints' | 'finder';
 
 /** HH:MM:SS, local time. */
 function clock(now = new Date()): string {
@@ -150,9 +151,13 @@ export class Viewer {
   // Search.
   private prompt = '';
   private search: { query: string; matches: Match[]; byLine: Map<number, number[]>; current: number } | null = null;
+  /** What the open search prompt searches: the document, or (browse mode) the explorer's names. */
+  private searchTarget: 'document' | 'explorer' = 'document';
   /** Digits of a search-result number typed so far (normal mode, search active). */
   private numberTyped = '';
 
+  // Browse mode: the find-a-file box (`p`).
+  private finder: Finder | null = null;
   // Outline.
   private outline: { items: Heading[]; sel: number; scroll: number } | null = null;
 
@@ -547,6 +552,7 @@ export class Viewer {
       case 'search': return this.searchKey(key);
       case 'outline': return this.outlineKey(key);
       case 'hints': return this.hintKey(key);
+      case 'finder': return this.finderKey(key);
       case 'normal': break;
     }
     const digit = /^[0-9]$/.test(key.name) && !key.alt && !key.ctrl;
@@ -562,7 +568,10 @@ export class Viewer {
     if (this.explorer) {
       if (key.name === 'tab') return this.toggleFocus();
       if (key.name === 't') return this.toggleExplorer();
-      // The explorer's own keys; any other key (q, ?, /, e, w ...) acts on the document as usual.
+      // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.
+      if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder();
+      if (this.explorerFocused && this.explorerSearchKey(key.name)) return;
+      // The explorer's own keys; any other key (q, ?, e, w ...) acts on the document as usual.
       if (this.explorerFocused && this.explorerKey(key.name)) return;
     }
     const h = this.bodyHeight;
@@ -589,7 +598,7 @@ export class Viewer {
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
       case 'e': void this.edit(); return;
-      case '/': this.setMode('search'); this.prompt = ''; return this.paint();
+      case '/': this.searchTarget = 'document'; this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
       case 'N': return this.step(-1);
       case 'o': return this.openOutline();
@@ -640,6 +649,117 @@ export class Viewer {
     // and asking again is what cancels it (the caller skips a file already shown).
     if (action.preview) this.opts.select?.(action.preview);
     this.paint();
+  }
+
+  /** `/`, `n`, `N` and Esc while the explorer has the keys search its names: true when taken. */
+  private explorerSearchKey(name: string): boolean {
+    const explorer = this.explorer!;
+    switch (name) {
+      case '/':
+        this.searchTarget = 'explorer';
+        this.setMode('search');
+        this.prompt = '';
+        this.paint();
+        return true;
+      case 'n': case 'N':
+        if (!explorer.query) { this.notify('no search: press / to search'); return true; }
+        this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.bodyHeight));
+        return true;
+      case 'escape':
+        // Esc clears the explorer's search first; with none, it acts as in the document.
+        if (!explorer.query) return false;
+        explorer.query = '';
+        this.paint();
+        return true;
+    }
+    return false;
+  }
+
+  /** Enter on a search prompt opened in the explorer. */
+  private findInExplorer(query: string): void {
+    const explorer = this.explorer!;
+    if (!query) { explorer.query = ''; return this.paint(); }
+    this.showFound(query, explorer.find(query, this.bodyHeight));
+  }
+
+  /** Move to an explorer match (showing the file) and say which one it is. */
+  private showFound(query: string, found: ExplorerFound): void {
+    if (!found.total) {
+      this.explorer!.query = '';
+      return this.notify(`no names match "${query}" in the open folders`);
+    }
+    this.explorerAction(found.action);
+    const status = matchStatus(query, found.total, found.index);
+    this.notify(found.wrapped && found.total > 1 ? `${status}, wrapped` : status);
+  }
+
+  // ---- browse mode: find a file by name ----
+
+  /** `p`: the find-a-file box over the window; the files are listed in the background. */
+  private openFinder(): void {
+    const finder = new Finder();
+    this.finder = finder;
+    this.setMode('finder');
+    this.paint();
+    void this.listForFinder(finder);
+  }
+
+  private async listForFinder(finder: Finder): Promise<void> {
+    try {
+      const list = await this.explorer!.files();
+      if (this.finder !== finder) return;
+      finder.setList(list);
+    } catch (err) {
+      if (this.finder !== finder) return;
+      finder.error = `cannot list the files: ${(err as Error).message}`;
+    }
+    this.paint();
+  }
+
+  private closeFinder(): void {
+    this.finder = null;
+    this.mode = 'normal';
+  }
+
+  /** Typing narrows the list; arrows (and Ctrl-N / Ctrl-P) move; Enter opens; Esc closes. */
+  private finderKey(key: Key & { kind: 'key' }): void {
+    const finder = this.finder;
+    if (!finder) { this.mode = 'normal'; return this.paint(); }
+    const page = Math.max(1, this.finderRows() - 1);
+    if (key.ctrl) {
+      if (key.name === 'u') finder.setQuery('');
+      else if (key.name === 'n') finder.move(1);
+      else if (key.name === 'p') finder.move(-1);
+      else return;
+      return this.paint();
+    }
+    switch (key.name) {
+      case 'escape': this.closeFinder(); return this.paint();
+      case 'enter': return this.pickFound(finder);
+      case 'down': finder.move(1); return this.paint();
+      case 'up': finder.move(-1); return this.paint();
+      case 'pgdn': finder.move(page); return this.paint();
+      case 'pgup': finder.move(-page); return this.paint();
+      case 'backspace': finder.setQuery([...finder.query].slice(0, -1).join('')); return this.paint();
+    }
+    if (key.alt || key.name.length !== 1) return;
+    finder.setQuery(finder.query + key.name);
+    this.paint();
+  }
+
+  /** Enter: show the selected file, reveal it in the explorer, and give the keys to the viewer. */
+  private pickFound(finder: Finder): void {
+    const rel = finder.selected();
+    if (!rel) return;
+    this.closeFinder();
+    const path = join(this.explorer!.tree.root, rel);
+    this.explorer!.select(path, this.bodyHeight);
+    this.explorerAction({ preview: path, focusViewer: true });
+  }
+
+  /** Rows of matches the box shows. */
+  private finderRows(): number {
+    return Math.max(1, Math.min(20, this.bodyHeight - 4));
   }
 
   /** Browse mode: if the explorer's cursor is on a file other than the one shown, show it. */
@@ -764,7 +884,7 @@ export class Viewer {
   // ---- mouse: wheel and selection ----
 
   private onWheel(key: Key & { kind: 'wheel' }): void {
-    if (this.mode === 'help' || this.mode === 'outline') return;
+    if (this.mode === 'help' || this.mode === 'outline' || this.mode === 'finder') return;
     if (key.x - 1 < this.paneLeft) {
       // Over the explorer: scroll its list.
       if (key.dir === 'up' || key.dir === 'down') { this.explorer!.wheel(key.dir === 'down' ? 3 : -3, this.bodyHeight); this.paint(); }
@@ -934,6 +1054,10 @@ export class Viewer {
 
   /** Pasted text goes into the search prompt (its first line) and nowhere else: it is never keystrokes. */
   private onPaste(text: string): void {
+    if (this.mode === 'finder' && this.finder) {
+      this.finder.setQuery(this.finder.query + sanitise(text.split('\n')[0]!.replace(/\t/g, ' ')));
+      return this.paint();
+    }
     if (this.mode !== 'search') return;
     this.prompt += sanitise(text.split('\n')[0]!.replace(/\t/g, ' '));
     this.paint();
@@ -944,6 +1068,7 @@ export class Viewer {
     if (key.name === 'enter') {
       this.mode = 'normal';
       const q = this.prompt;
+      if (this.searchTarget === 'explorer') return this.findInExplorer(q);
       if (!q) { this.clearSearch(); return this.paint(); }
       this.setMatches(q, true);
       if (!this.search!.matches.length) {
@@ -1235,6 +1360,7 @@ export class Viewer {
     }
     // The help is about the whole window, explorer included: drawn over both, at full width.
     if (this.mode === 'help') this.overlayHelp(body);
+    if (this.mode === 'finder') this.overlayFinder(body);
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
   }
 
@@ -1288,6 +1414,38 @@ export class Viewer {
     const keyW = Math.max(...help.map(([k]) => k.length));
     const rows = help.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
     this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]), this.screen.cols);
+  }
+
+  /** The find-a-file box, over the whole window: long paths need the width. */
+  private overlayFinder(body: string[]): void {
+    const finder = this.finder!;
+    const inner = Math.min(this.screen.cols - 2, 100);
+    const visible = this.finderRows();
+    finder.keepVisible(visible);
+    const line = (text: string, style = theme.helpBox): Segment[] => {
+      const fitted = fitText(text, inner);
+      return [seg(fitted + ' '.repeat(Math.max(0, inner - textWidth(fitted))), style)];
+    };
+    const list = finder.list;
+    let count = 'listing files…';
+    if (finder.error) count = 'failed';
+    else if (list) {
+      const limit = list.partial ? `, stopped at ${list.paths.length.toLocaleString('en')}` : '';
+      count = `${finder.matches.length.toLocaleString('en')} of ${list.paths.length.toLocaleString('en')} files${limit}`;
+    }
+    // The query is typed text: nothing in it reaches the terminal raw. The plain cell is the cursor.
+    const prompt = ` find: ${oneLine(finder.query)}`;
+    const gap = Math.max(1, inner - textWidth(prompt) - 1 - textWidth(count) - 1);
+    const rows: Segment[][] = [[seg(prompt, theme.helpBox), seg(' ', PLAIN), seg(' '.repeat(gap) + count + ' ', theme.helpBox)]];
+    for (let k = 0; k < visible; k++) {
+      if (k === 0 && finder.error) { rows.push(line(` ${oneLine(finder.error)}`)); continue; }
+      const m = finder.matches[finder.scroll + k];
+      if (!list || m === undefined) { rows.push(line('')); continue; }
+      const style = finder.scroll + k === finder.sel ? theme.outlineSelected : theme.helpBox;
+      rows.push(line(` ${oneLine(list.paths[m]!)}`, style));
+    }
+    rows.push(line(' ↑/↓ move  Enter open  Esc close'));
+    this.drawBox(body, rows, this.screen.cols);
   }
 
   private overlayOutline(body: string[]): void {

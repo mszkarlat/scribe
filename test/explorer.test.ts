@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
 import { Explorer } from '../src/explorer/pane.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
+import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
+import { Finder } from '../src/explorer/finder.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
@@ -104,6 +106,19 @@ describe('explorer pane', () => {
     expect(e.key(' ', 20)).toEqual({ focusViewer: true });
   });
 
+  it('searches names on the tree, ignoring case, and n / N wrap round', () => {
+    const e = new Explorer(root);
+    // Rows: .git, docs, .env, file2.md, file10.md, README.md
+    expect(e.find('FILE', 20)).toEqual({ action: { preview: join(root, 'file2.md') }, index: 0, total: 2, wrapped: false });
+    expect(e.step(1, 20).action).toEqual({ preview: join(root, 'file10.md') });
+    expect(e.step(1, 20)).toMatchObject({ index: 0, wrapped: true });
+    expect(e.step(-1, 20)).toMatchObject({ index: 1, wrapped: true });
+    // Closed folders are not searched; opened, their entries are.
+    expect(e.find('guide', 20).total).toBe(0);
+    e.tree.expand(join(root, 'docs'));
+    expect(e.find('guide', 20).action).toEqual({ preview: join(root, 'docs', 'guide.md') });
+  });
+
   it('keeps the cursor on screen and draws exactly the width asked for', () => {
     for (let i = 0; i < 30; i++) writeFileSync(join(root, `f${String(i).padStart(2, '0')}-${'long'.repeat(5)}.md`), '');
     const e = new Explorer(root);
@@ -148,6 +163,42 @@ describe('explorer pane', () => {
     mkdirSync(join(root, 'docs', 'deep'), { recursive: true });
     e.refresh(20);
     expect(e.tree.isOpen(join(root, 'docs'))).toBe(false);
+  });
+});
+
+describe('find a file (p)', () => {
+  it('in a git repo lists what git does: ignored folders left out, untracked files in', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', 'pkg', 'readme.md'), '');
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n.env\n');
+    const list = await gitFiles(root, 1000);
+    expect(list?.paths.sort()).toEqual(['.gitignore', 'README.md', 'docs/deep/x.sh', 'docs/guide.md', 'file10.md', 'file2.md']);
+    expect(list?.partial).toBe(false);
+    expect((await gitFiles(root, 2))?.partial).toBe(true);
+    // A folder git ignores lists nothing from git: it is walked instead.
+    expect((await listFiles(join(root, 'node_modules'), new AbortController().signal)).paths).toEqual(['pkg/readme.md']);
+  });
+
+  it('outside a repo walks the folders, skipping .git and node_modules, up to the limit', async () => {
+    mkdirSync(join(root, 'node_modules'));
+    writeFileSync(join(root, 'node_modules', 'x.md'), '');
+    writeFileSync(join(root, '.git', 'config'), '');
+    expect(await gitFiles(root, 1000)).toBeNull(); // not a work tree
+    const list = await walkFiles(root, 1000);
+    expect(list.paths).toEqual(['.env', 'README.md', 'file10.md', 'file2.md', 'docs/guide.md', 'docs/deep/x.sh']);
+    expect(await walkFiles(root, 3)).toMatchObject({ paths: ['.env', 'README.md', 'file10.md'], partial: true });
+    // Stopped (scribe quitting): the walk ends instead of reading on.
+    await expect(walkFiles(root, 1000, AbortSignal.abort())).rejects.toThrow();
+  });
+
+  it('narrows by file name, ignoring case, not by folder', () => {
+    const f = new Finder();
+    f.setList({ paths: ['docs/guide.md', 'guides/a.md', 'GUIDE-2.md'], from: 'walk', partial: false });
+    f.setQuery('guide');
+    expect(f.matches.map(i => f.list!.paths[i])).toEqual(['docs/guide.md', 'GUIDE-2.md']);
+    f.move(5);
+    expect(f.selected()).toBe('GUIDE-2.md');
   });
 });
 
@@ -233,6 +284,38 @@ describe('viewer in browse mode', () => {
     // The kept search counts from where the file opened, not from its top.
     const s = any.search as unknown as { matches: { line: number }[]; current: number };
     expect(s.matches[s.current]!.line).toBeGreaterThanOrEqual(any.top);
+  });
+
+  it('/ in the explorer searches its names and shows the match; the document search is kept apart', () => {
+    const { any, key, select } = browse();
+    key('tab');
+    key('/'); for (const c of 'paragraph') key(c); key('enter');
+    key('tab'); // back to the explorer
+    key('/'); for (const c of 'readme') key(c); key('enter');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'README.md'));
+    expect(any.search?.matches.length).toBe(80);
+    key('/'); for (const c of 'file') key(c); key('enter');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'file2.md'));
+    key('n');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
+    key('escape'); // clears the explorer's search only
+    expect(any.search?.matches.length).toBe(80);
+    key('n');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
+  });
+
+  it('p finds a file anywhere: Enter shows it, reveals it in the tree and gives the keys to the viewer', async () => {
+    const { any, key, select } = browse();
+    const explorer = (any as unknown as { explorer: Explorer }).explorer;
+    key('o'); // the explorer has the keys: o opens the finder, not the outline
+    expect((any as unknown as { mode: string }).mode).toBe('finder');
+    await explorer.files();
+    await new Promise(r => setImmediate(r));
+    for (const c of 'x.s') key(c);
+    key('enter');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'docs', 'deep', 'x.sh'));
+    expect(explorer.current?.path).toBe(join(root, 'docs', 'deep', 'x.sh'));
+    expect(any.focus).toBe('viewer');
   });
 
   it('asks for the file under the cursor even when it is shown, so a load in flight is cancelled', () => {
