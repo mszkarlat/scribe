@@ -1,9 +1,9 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
-import { basename, resolve as resolvePath } from 'node:path';
+import { basename, relative, resolve as resolvePath } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
-import { fitTail, fitText, PLAIN, renderSegments, sanitise, seg, textWidth, type Segment } from './style/text.js';
+import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment } from './style/text.js';
 import { truncateCells } from './style/cells.js';
 import { theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
@@ -23,6 +23,7 @@ import { editorCommand, editOutcome, runEditor, type EditorExit } from './nav/ed
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
+import type { Explorer } from './explorer/pane.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
@@ -30,8 +31,11 @@ export interface ViewerOptions {
   /** Where keys and terminal replies come from (default: stdin). */
   input?: NodeJS.ReadStream;
   highlight?: HighlightFn | undefined;
-  /** Called on `r`: must return the file's contents and their freshly parsed tree. */
-  reload?: () => Promise<{ tree: Root; source: string }>;
+  /**
+   * Called on `r`: must return the file's contents and their freshly parsed tree, or null when the
+   * caller showed the file itself (browse mode, through `open`).
+   */
+  reload?: () => Promise<{ tree: Root; source: string } | null>;
   /** The source the first tree was parsed from: changes are diffed against it (default ''). */
   source?: string;
   /** Position to open at (remembered position). */
@@ -42,10 +46,21 @@ export interface ViewerOptions {
    * keeps the last render.
    */
   edited?: (source: string) => Root;
+  /** Browse mode: the explorer drawn on the left; the status bar names files relative to its folder. */
+  explorer?: Explorer | undefined;
+  /** Browse mode: the explorer's cursor landed on this file; the caller loads it and calls `open`. */
+  select?: (path: string) => void;
 }
 
 /** Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do. */
 export const ESC_HINT = 'press q to quit';
+
+/** Browse mode's keys, shown at the top of the help. */
+const EXPLORER_HELP: [string, string][] = [
+  ['Tab', 'explorer: switch focus to / from it'],
+  ['t', 'explorer: hide / show it'],
+  ['j k h l Enter', 'explorer: move (shows the file), close / open'],
+];
 
 const HELP: [string, string][] = [
   ['j k ↓ ↑', 'scroll one line'],
@@ -76,6 +91,9 @@ const MARGIN = 2;
 /** Cells per `h` / `l` press, and per horizontal wheel notch. */
 const HSTEP = 8;
 const WHEEL_HSTEP = 4;
+/** The explorer takes a quarter of the window, within these widths, and hides below `EXPLORER_MIN_COLS`. */
+const EXPLORER_WIDTH = { min: 18, max: 36 };
+const EXPLORER_MIN_COLS = 50;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
 const MULTI_CLICK_MS = 400;
 
@@ -109,6 +127,12 @@ export class Viewer {
   private readonly decoder = new KeyDecoder();
   private escTimer: NodeJS.Timeout | null = null;
   private tree: Root;
+  /** The file shown; null in browse mode before any file is picked. */
+  private path: string | null;
+  /** Browse mode: the explorer, whether it is shown (`t`), and whether it has the keys (Tab). */
+  private readonly explorer: Explorer | null;
+  private explorerShown = true;
+  private focus: 'explorer' | 'viewer' = 'viewer';
   private diagrams: DiagramService | null = null;
   private diagramText: 'source' | 'listing' = 'source';
   private readonly probe = new CapsProbe();
@@ -158,8 +182,11 @@ export class Viewer {
   private readonly hoff = new Map<string, number>();
   private blockOverflow = new Map<number, number>();
 
-  constructor(private readonly path: string, tree: Root, private readonly opts: ViewerOptions) {
+  constructor(path: string | null, tree: Root, private readonly opts: ViewerOptions) {
+    this.path = path;
     this.tree = tree;
+    this.explorer = opts.explorer ?? null;
+    if (this.explorer) this.focus = 'explorer';
     this.source = opts.source ?? '';
     this.input = opts.input ?? process.stdin;
     this.screen = new Screen(process.stdout, { mouse: opts.mouse });
@@ -178,6 +205,18 @@ export class Viewer {
   }
 
   private get bodyHeight(): number { return Math.max(1, this.screen.rows - 1); }
+
+  /** Cells the explorer takes (0: none, hidden, or the window is too narrow), not counting its border. */
+  private get explorerCols(): number {
+    const cols = this.screen.cols;
+    if (!this.explorer || !this.explorerShown || cols < EXPLORER_MIN_COLS) return 0;
+    return Math.max(EXPLORER_WIDTH.min, Math.min(EXPLORER_WIDTH.max, Math.floor(cols / 4)));
+  }
+  /** The document's pane: its first screen column (0-based) and its width. */
+  private get paneLeft(): number { const w = this.explorerCols; return w ? w + 1 : 0; }
+  private get paneCols(): number { return this.screen.cols - this.paneLeft; }
+  /** The explorer has the keys: browse mode, shown, and focused. */
+  private get explorerFocused(): boolean { return this.focus === 'explorer' && this.explorerCols > 0; }
   private get maxTop(): number { return Math.max(0, this.lines.length - this.bodyHeight); }
 
   /** Be told when the terminal answers the probe after it already timed out. */
@@ -203,9 +242,9 @@ export class Viewer {
     const anchor = found && mapLine ? { ...found, line: mapLine(found.line) } : found;
     const before = { count: this.lines.length, cols: this.layoutCols };
     this.diagrams?.beginLayout();
-    this.layoutCols = this.screen.cols;
+    this.layoutCols = this.paneCols;
     this.lines = layout(this.tree, {
-      width: this.screen.cols,
+      width: this.paneCols,
       highlight: this.opts.highlight,
       diagram: this.diagrams ? (src, cols) => this.diagrams!.status(src, cols) : undefined,
       diagramText: this.diagramText,
@@ -278,6 +317,38 @@ export class Viewer {
     if (!this.marks?.targets.length) this.noMarks = 'nothing-shown';
     return hunks;
   }
+
+  /**
+   * Browse mode: show another file. This is not a change to the file on screen, so there are no
+   * change markers and no "updated"; everything tied to the old file's rows (selection, sideways
+   * offsets, outline, link hints, a typed number) goes. A search stays and is run again, so a term
+   * can be followed from file to file. Refused (false) while the editor has the terminal.
+   */
+  open(path: string | null, tree: Root, source: string, initial: SavedPosition | null = null): boolean {
+    if (this.closed || this.suspended) return false;
+    this.path = path;
+    this.tree = tree;
+    this.source = source;
+    this.clearSelection();
+    this.clearChanges();
+    this.noMarks = 'unchanged';
+    this.hoff.clear();
+    this.clickSource = null;
+    this.numberTyped = '';
+    if (this.mode === 'outline' || this.mode === 'hints') this.mode = 'normal';
+    // Nothing of the old file may anchor the new one's position.
+    this.lines = [];
+    this.top = 0;
+    if (this.guarded(() => this.relayout()) && initial) {
+      this.top = Math.min(this.maxTop, topFor(this.lines, initial));
+      if (this.follow === 'on') this.top = this.maxTop;
+    }
+    this.paint();
+    return true;
+  }
+
+  /** The file shown (browse mode: null before one is picked). */
+  get file(): string | null { return this.path; }
 
   /** A prompt, an overlay, link hints, a partly typed number or a mouse drag is in progress. */
   private interacting(): boolean {
@@ -484,6 +555,12 @@ export class Viewer {
     if (digit) return this.numberKey(key.name);
     // Alt and Ctrl plus a letter are not the plain letter (Ctrl-Q must not quit, Ctrl-F not open hints).
     if (key.alt || key.ctrl) return;
+    if (this.explorer) {
+      if (key.name === 'tab') return this.toggleFocus();
+      if (key.name === 't') return this.toggleExplorer();
+      // The explorer's own keys; any other key (q, ?, /, e, w ...) acts on the document as usual.
+      if (this.explorerFocused && this.explorerKey(key.name)) return;
+    }
     const h = this.bodyHeight;
     switch (key.name) {
       case 'q': return this.quit();
@@ -520,11 +597,52 @@ export class Viewer {
     }
   }
 
+  // ---- browse mode: the explorer ----
+
+  /** Tab: move the keys between the explorer and the document, showing the explorer if `t` hid it. */
+  private toggleFocus(): void {
+    if (!this.explorerShown) { this.explorerShown = true; this.focus = 'explorer'; return this.refresh(); }
+    if (!this.explorerCols) return this.notify('the window is too narrow for the explorer');
+    this.focus = this.focus === 'explorer' ? 'viewer' : 'explorer';
+    this.paint();
+  }
+
+  /** `t`: hide or show the explorer; showing it gives it the keys. */
+  private toggleExplorer(): void {
+    this.explorerShown = !this.explorerShown;
+    this.focus = this.explorerShown ? 'explorer' : 'viewer';
+    if (this.explorerShown && !this.explorerCols) this.notify('the window is too narrow for the explorer');
+    this.clearSelection();
+    this.refresh(); // the document's pane changed width
+  }
+
+  /** A key for the explorer: true when it took it. */
+  private explorerKey(name: string): boolean {
+    if (name === 'r') {
+      // `r` reads the folders again, and the file in the viewer too.
+      this.explorer!.refresh(this.bodyHeight);
+      return false;
+    }
+    const action = this.explorer!.key(name, this.bodyHeight);
+    if (!action) return false;
+    this.explorerAction(action);
+    return true;
+  }
+
+  private explorerAction(action: { preview?: string; focusViewer?: boolean }): void {
+    if (action.focusViewer) this.focus = 'viewer';
+    if (action.preview && action.preview !== this.path) this.opts.select?.(action.preview);
+    this.paint();
+  }
+
   private async reload(): Promise<void> {
     if (!this.opts.reload) return;
+    const path = this.path;
     try {
-      const { tree, source } = await this.opts.reload();
-      if (this.closed || this.suspended) return;
+      const r = await this.opts.reload();
+      // Browse mode: another file may have been opened meanwhile; its content is not this one's.
+      if (!r || this.closed || this.suspended || this.path !== path) return;
+      const { tree, source } = r;
       this.applyContent(tree, source, 'reloaded', 'reloaded');
     } catch (err) {
       this.notify(`reload failed: ${(err as Error).message}`);
@@ -549,15 +667,17 @@ export class Viewer {
    */
   private async edit(): Promise<void> {
     if (this.suspended || this.closed || !this.running) return;
+    if (this.path === null) return this.notify('no file to edit: pick one in the explorer');
     this.suspended = true; // synchronously: the rest of this input chunk is dropped
     const line = this.editLine();
-    const cmd = editorCommand(process.env, resolvePath(this.path), line);
+    const path = this.path;
+    const cmd = editorCommand(process.env, resolvePath(path), line);
     let before: string | null = null;
     let exit: EditorExit = { code: null, signal: null, error: null };
     let source: string | null = null;
     let handed = false;
     try {
-      try { before = await readFile(this.path, 'utf8'); } catch { /* compared as changed if it appears */ }
+      try { before = await readFile(path, 'utf8'); } catch { /* compared as changed if it appears */ }
       // Probe replies typed into the editor would be garbage: let the probe finish (or time out) first.
       await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
       if (this.closed) return;
@@ -565,7 +685,7 @@ export class Viewer {
       handed = true;
       await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
       exit = await runEditor(cmd);
-      try { source = await readFile(this.path, 'utf8'); } catch { source = null; }
+      try { source = await readFile(path, 'utf8'); } catch { source = null; }
     } catch (err) {
       exit = { code: null, signal: null, error: (err as Error).message };
     } finally {
@@ -616,6 +736,11 @@ export class Viewer {
 
   private onWheel(key: Key & { kind: 'wheel' }): void {
     if (this.mode === 'help' || this.mode === 'outline') return;
+    if (key.x - 1 < this.paneLeft) {
+      // Over the explorer: scroll its list.
+      if (key.dir === 'up' || key.dir === 'down') { this.explorer!.wheel(key.dir === 'down' ? 3 : -3, this.bodyHeight); this.paint(); }
+      return;
+    }
     const hinting = this.mode === 'hints';
     if (hinting) this.mode = 'normal'; // the numbered links would scroll away
     if (key.dir === 'left' || key.dir === 'right') {
@@ -648,13 +773,21 @@ export class Viewer {
   private onMouse(key: Key & { kind: 'mouse' }): void {
     if (key.button !== 0) return;
     const row = key.y - 1;
-    const col = key.x - 1;
+    // Columns of the document's pane: the explorer (browse mode) is to its left.
+    const col = key.x - 1 - this.paneLeft;
     // A release always ends a drag, in any mode. (Entering another mode already cancelled it.)
     if (key.action === 'release') return this.release();
     if (this.mode !== 'normal') return;
+    if (key.action === 'press' && col < 0 && !this.dragging) {
+      if (row >= this.bodyHeight) return;
+      this.focus = 'explorer';
+      this.clearSelection();
+      return this.explorerAction(this.explorer!.click(row, this.bodyHeight));
+    }
     this.lastPointer = { row, col };
     if (key.action === 'press') {
       if (row >= this.bodyHeight) return; // the status bar
+      if (this.explorer) this.focus = 'viewer';
       const pos = this.posAt(row, col, false);
       if (!pos) { this.clearSelection(); return this.paint(); }
       const now = Date.now();
@@ -844,7 +977,7 @@ export class Viewer {
     if (!this.wrap && line.scrollFrom !== undefined) {
       const from = line.scrollFrom;
       const off = this.offsetOf(line);
-      const avail = scrollWidth(from, this.screen.cols, MARGIN);
+      const avail = scrollWidth(from, this.paneCols, MARGIN);
       if (m.start < from + off || m.end > from + off + avail) {
         const max = this.blockOverflow.get(line.block) ?? 0;
         this.hoff.set(this.blockKey(line), Math.max(0, Math.min(max, m.start - from - 4)));
@@ -955,6 +1088,7 @@ export class Viewer {
   }
 
   private openLink(url: string): void {
+    if (this.path === null) return;
     const t = resolveTarget(url, this.path);
     if (t.kind === 'anchor') {
       const hs = headings(this.lines);
@@ -987,7 +1121,7 @@ export class Viewer {
     if (this.wrap) return;
     for (const l of this.lines) {
       if (l.scrollFrom === undefined) continue;
-      const o = rowOverflow(l, this.screen.cols, MARGIN);
+      const o = rowOverflow(l, this.paneCols, MARGIN);
       this.blockOverflow.set(l.block, Math.max(o, this.blockOverflow.get(l.block) ?? 0));
     }
   }
@@ -998,9 +1132,9 @@ export class Viewer {
   }
 
   private cellVisible(line: Line, col: number): boolean {
-    if (this.wrap || line.scrollFrom === undefined || col < line.scrollFrom) return col < this.screen.cols;
+    if (this.wrap || line.scrollFrom === undefined || col < line.scrollFrom) return col < this.paneCols;
     const off = this.offsetOf(line);
-    const avail = scrollWidth(line.scrollFrom, this.screen.cols, MARGIN);
+    const avail = scrollWidth(line.scrollFrom, this.paneCols, MARGIN);
     return col >= line.scrollFrom + off && col < line.scrollFrom + off + avail;
   }
 
@@ -1039,7 +1173,7 @@ export class Viewer {
     if (this.closed || !this.running || this.suspended) return;
     this.syncHints();
     const h = this.bodyHeight;
-    const cols = this.screen.cols;
+    const cols = this.paneCols;
     const body: string[] = [];
     for (let r = 0; r < h; r++) {
       const i = this.top + r;
@@ -1051,6 +1185,13 @@ export class Viewer {
     }
     if (this.mode === 'help') this.overlayHelp(body);
     if (this.mode === 'outline') this.overlayOutline(body);
+    const side = this.explorerCols;
+    if (side) {
+      // The explorer, its border, then the document's row (which starts with its own styles).
+      const rows = this.explorer!.render(side, h, this.focus === 'explorer', this.path);
+      const border = renderSegments([seg('│', theme.explorerBorder)]);
+      for (let r = 0; r < h; r++) body[r] = rows[r] + RESET + border + (body[r] ?? '');
+    }
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
   }
 
@@ -1095,19 +1236,20 @@ export class Viewer {
       labelStyle: theme.matchLabel,
       labelSelectedStyle: theme.matchLabelSelected,
       selected,
-      ...(scrolls ? { hscroll: { offset: this.offsetOf(line), cols: this.screen.cols, margin: MARGIN, markStyle: theme.scrollMark } } : {}),
+      ...(scrolls ? { hscroll: { offset: this.offsetOf(line), cols: this.paneCols, margin: MARGIN, markStyle: theme.scrollMark } } : {}),
     });
   }
 
   private overlayHelp(body: string[]): void {
-    const keyW = Math.max(...HELP.map(([k]) => k.length));
-    const rows = HELP.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
+    const help = this.explorer ? [...EXPLORER_HELP, ...HELP] : HELP;
+    const keyW = Math.max(...help.map(([k]) => k.length));
+    const rows = help.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
     this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]));
   }
 
   private overlayOutline(body: string[]): void {
     const o = this.outline!;
-    const cols = this.screen.cols;
+    const cols = this.paneCols;
     const visible = Math.max(1, Math.min(o.items.length, this.bodyHeight - 4));
     if (o.sel < o.scroll) o.scroll = o.sel;
     if (o.sel >= o.scroll + visible) o.scroll = o.sel - visible + 1;
@@ -1130,7 +1272,7 @@ export class Viewer {
 
   /** Draw a framed box of pre-styled rows in the middle of the body. */
   private drawBox(body: string[], rows: Segment[][]): void {
-    const cols = this.screen.cols;
+    const cols = this.paneCols;
     if (cols < 4) return;
     const innerW = Math.min(cols - 2, Math.max(...rows.map(r => r.reduce((w, s) => w + textWidth(s.text), 0))));
     const w = innerW + 2;
@@ -1159,7 +1301,10 @@ export class Viewer {
       return truncateCells(renderSegments(segs), cols);
     }
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);
-    const name = ` ${sanitise(basename(this.path))} `; // a file name may contain anything, ESC included
+    // A file name may contain anything, ESC included. Browse mode names it from the folder down.
+    const root = this.explorer?.tree.root;
+    const shown = this.path === null ? `${basename(root ?? '')}/` : root ? relative(root, this.path) : basename(this.path);
+    const name = ` ${sanitise(shown)} `;
     const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
     const jump = this.jump ? ' JUMP ' : '';
     const nowrap = this.wrap ? '' : ' NOWRAP ';

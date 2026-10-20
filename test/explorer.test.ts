@@ -1,0 +1,179 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FileTree } from '../src/explorer/tree.js';
+import { Explorer } from '../src/explorer/pane.js';
+import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
+import { parseMarkdown } from '../src/document.js';
+import { Viewer } from '../src/viewer.js';
+import { stripAnsi } from './helpers.js';
+
+let root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'scribe-explorer-'));
+  mkdirSync(join(root, 'docs', 'deep'), { recursive: true });
+  mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, 'docs', 'guide.md'), '# Guide\n');
+  writeFileSync(join(root, 'docs', 'deep', 'x.sh'), 'echo hi\n');
+  writeFileSync(join(root, 'file10.md'), '');
+  writeFileSync(join(root, 'file2.md'), '');
+  writeFileSync(join(root, 'README.md'), '# Read me\n');
+  writeFileSync(join(root, '.env'), 'A=1\n');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const names = (t: { rows(): { name: string; depth: number }[] }) => t.rows().map(r => '  '.repeat(r.depth) + r.name);
+
+describe('file tree', () => {
+  it('lists everything, folders first, names in natural order, hidden entries included', () => {
+    expect(names(new FileTree(root))).toEqual(['.git', 'docs', '.env', 'file2.md', 'file10.md', 'README.md']);
+  });
+
+  it('reads a folder only when opened, and nests its entries', () => {
+    const t = new FileTree(root);
+    t.expand(join(root, 'docs'));
+    expect(names(t)).toEqual(['.git', 'docs', '  deep', '  guide.md', '.env', 'file2.md', 'file10.md', 'README.md']);
+    t.reveal(join(root, 'docs', 'deep', 'x.sh'));
+    expect(names(t)).toContain('    x.sh');
+    t.collapse(join(root, 'docs'));
+    expect(names(t)).not.toContain('  deep');
+  });
+
+  it('shows a symlinked folder as a folder, a broken link as a file', () => {
+    symlinkSync(join(root, 'docs'), join(root, 'linked'));
+    symlinkSync(join(root, 'missing'), join(root, 'broken'));
+    const rows = new FileTree(root).rows();
+    expect(rows.find(r => r.name === 'linked')?.kind).toBe('dir');
+    expect(rows.find(r => r.name === 'broken')?.kind).toBe('file');
+  });
+
+  it('shows an unreadable folder as a row under it instead of failing', () => {
+    const t = new FileTree(root, {
+      readdir: p => { if (p.endsWith('docs')) throw Object.assign(new Error('no'), { code: 'EACCES' }); return [{ name: 'docs', isDirectory: () => true, isSymbolicLink: () => false }]; },
+      isDirectory: () => true,
+    });
+    t.expand(join(root, 'docs'));
+    expect(t.rows().map(r => [r.kind, r.name, r.depth])).toEqual([['dir', 'docs', 0], ['error', '(permission denied)', 1]]);
+  });
+
+  it('picks up new files on refresh', () => {
+    const t = new FileTree(root);
+    t.rows();
+    writeFileSync(join(root, 'new.md'), '');
+    expect(names(t)).not.toContain('new.md');
+    t.refresh();
+    expect(names(t)).toContain('new.md');
+  });
+});
+
+describe('explorer pane', () => {
+  it('opens a folder at its README, else at its first file', () => {
+    expect(new Explorer(root).initialFile()).toBe(join(root, 'README.md'));
+    rmSync(join(root, 'README.md'));
+    expect(new Explorer(root).initialFile()).toBe(join(root, '.env'));
+  });
+
+  it('previews files as the cursor moves, opens folders with l, goes up with h', () => {
+    const e = new Explorer(root);
+    expect(e.key('j', 20)).toEqual({}); // onto docs: a folder, nothing to show
+    expect(e.key('l', 20)).toEqual({}); // opens it
+    expect(e.key('l', 20)).toEqual({}); // onto deep
+    expect(e.key('j', 20)).toEqual({ preview: join(root, 'docs', 'guide.md') });
+    expect(e.key('l', 20)).toEqual({ focusViewer: true });
+    expect(e.key('h', 20)).toEqual({}); // up to docs
+    expect(e.current?.name).toBe('docs');
+    e.key('h', 20); // closes it
+    expect(e.rows.some(r => r.name === 'guide.md')).toBe(false);
+    expect(e.key('q', 20)).toBeNull(); // not the explorer's: the viewer handles it
+  });
+
+  it('keeps the cursor on screen and draws exactly the width asked for', () => {
+    for (let i = 0; i < 30; i++) writeFileSync(join(root, `f${String(i).padStart(2, '0')}-${'long'.repeat(5)}.md`), '');
+    const e = new Explorer(root);
+    e.key('G', 10);
+    const rows = e.render(16, 10, true, null);
+    expect(rows).toHaveLength(10);
+    for (const r of rows) expect(stripAnsi(r)).toHaveLength(16);
+    expect(stripAnsi(rows[9]!)).toContain('README');
+  });
+
+  it('never draws a control character from a file name', () => {
+    writeFileSync(join(root, 'evil\x1b]0;x\x07.md'), '');
+    expect(new Explorer(root).render(40, 12, false, null).join('')).not.toMatch(/\x1b\]|\x07/);
+  });
+});
+
+describe('loading a picked file', () => {
+  it('shows text, and a notice for binaries, large files, folders and missing files', async () => {
+    expect((await loadFile(join(root, 'README.md'))).text).toBe(true);
+    writeFileSync(join(root, 'b.bin'), Buffer.from([1, 0, 2]));
+    const note = async (p: string, max?: number) => JSON.stringify((await loadFile(p, max)).tree);
+    expect(await note(join(root, 'b.bin'))).toContain('binary file (3 bytes)');
+    expect(await note(join(root, 'README.md'), 4)).toContain('large file');
+    expect(await note(join(root, 'docs'))).toContain('a folder');
+    expect(await note(join(root, 'gone.md'))).toContain('no longer exists');
+    expect(PREVIEW_MAX_BYTES).toBeGreaterThan(1024 * 1024);
+    expect(formatSize(1536)).toBe('1.5 KB');
+  });
+
+  it.skipIf(process.getuid?.() === 0)('reports an unreadable file', async () => {
+    const p = join(root, 'secret.md');
+    writeFileSync(p, 'x');
+    chmodSync(p, 0);
+    expect(JSON.stringify((await loadFile(p)).tree)).toContain('permission denied');
+  });
+});
+
+describe('viewer in browse mode', () => {
+  const long = (title: string) => [`# ${title}`, ...Array.from({ length: 80 }, (_, i) => `Paragraph ${i}.`)].join('\n\n');
+
+  function browse() {
+    const explorer = new Explorer(root);
+    const select = vi.fn();
+    const v = new Viewer(join(root, 'README.md'), parseMarkdown(long('A')), { mouse: false, explorer, select, source: long('A') });
+    v.relayout();
+    const any = v as unknown as { handle(k: object): void; marks: unknown; top: number; focus: string; search: { matches: unknown[] } | null; layoutCols: number; noMarks: string; statusBar(): string };
+    const key = (name: string) => any.handle({ kind: 'key', name });
+    return { v, any, key, select };
+  }
+
+  it('starts with the explorer focused, j/k preview, Tab and t move the focus', () => {
+    const { any, key, select } = browse();
+    expect(any.focus).toBe('explorer');
+    key('G'); // README.md: already shown, nothing to load
+    expect(select).not.toHaveBeenCalled();
+    key('k');
+    expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
+    key('tab');
+    expect(any.focus).toBe('viewer');
+    key('j'); // scrolls the document now
+    expect(any.top).toBe(1);
+    key('t'); // hides the explorer
+    expect(any.focus).toBe('viewer');
+    key('t'); // shows it, with the keys
+    expect(any.focus).toBe('explorer');
+  });
+
+  it('lays the document out in the pane right of the explorer, and in the whole width without it', () => {
+    const { any, key } = browse();
+    const cols = process.stdout.columns || 80;
+    expect(any.layoutCols).toBeLessThan(cols);
+    key('t');
+    expect(any.layoutCols).toBe(cols);
+  });
+
+  it('opens another file without change markers, at its remembered position, keeping a search', () => {
+    const { v, any, key } = browse();
+    key('tab');
+    key('/'); for (const c of 'paragraph') key(c); key('enter');
+    expect(any.search?.matches.length).toBe(80);
+    const next = long('B').replace('Paragraph 5.', 'Other 5.');
+    expect(v.open(join(root, 'docs', 'guide.md'), parseMarkdown(next), next, { line: 41, row: 0, rows: 1 })).toBe(true);
+    expect(any.marks).toBeNull();
+    expect(any.noMarks).toBe('unchanged');
+    expect(any.top).toBeGreaterThan(10);
+    expect(any.search?.matches.length).toBe(79);
+    expect(stripAnsi(any.statusBar())).toContain(join('docs', 'guide.md'));
+  });
+});

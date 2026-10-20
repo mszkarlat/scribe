@@ -1,5 +1,9 @@
 // Command-line arguments: parsed into a result, never exiting, so the rules have unit tests.
 export const USAGE = `usage: scribe [options] FILE
+       scribe [options] [FOLDER]
+
+  FOLDER (or no argument: the working folder) is browsed: an explorer on the left lists every
+  file and folder, and the file under its cursor is shown on the right as it moves
 
   FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code:
   YAML for .yaml and .yml; shell for .sh, .bash, .zsh, startup files such as .bashrc, or a shell #!
@@ -23,6 +27,9 @@ keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N nex
       F follow mode, C jump-to-change mode, { / } previous/next change, e edit in $VISUAL /
       $EDITOR (default vi) at the line being read, r reload, ? help, q quit; drag with the mouse
       to select and copy. Lines changed on disk are marked in the left margin until Esc
+explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
+      in it j/k move (showing each file), l/Enter open a folder, h closes it or goes up, r reads
+      the folders again
 
 position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
 clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;

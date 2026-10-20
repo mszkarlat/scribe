@@ -48,6 +48,13 @@ export interface Theme {
   outlineSelected: Style;
   changeMark: Style;
   deleteMark: Style;
+  explorerHeader: Style;
+  explorerDir: Style;
+  explorerHidden: Style;
+  explorerError: Style;
+  explorerShown: Style;
+  explorerCursor: Style;
+  explorerBorder: Style;
 }
 
 export const theme: Theme = {
@@ -107,6 +114,15 @@ export const theme: Theme = {
   // contrast on light backgrounds as well as dark ones.
   changeMark: { fg: C.green },
   deleteMark: { fg: C.red },
+  // Browse mode's explorer: folders in blue, the file in the viewer in bold cyan, the cursor (while
+  // the explorer has the focus) inverted, as the outline's selection is.
+  explorerHeader: { bold: true },
+  explorerDir: { fg: C.brightBlue },
+  explorerHidden: { dim: true },
+  explorerError: { dim: true, italic: true },
+  explorerShown: { fg: C.brightCyan, bold: true },
+  explorerCursor: { inverse: true, bold: true },
+  explorerBorder: { fg: C.brightBlack },
 };
 
 /** Colour for a highlighted token class (see highlight.ts). */

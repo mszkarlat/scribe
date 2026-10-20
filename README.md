@@ -4,6 +4,8 @@ A terminal markdown reader in the spirit of [glow](https://github.com/charmbrace
 
 The file name decides how a file is shown. Files ending in `.md` (or `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are rendered as markdown. Any other file is shown whole as code, without the frame a code block gets, with search, selection, no-wrap, live reload, change markers and `e` working line by line: highlighted as YAML for `.yaml` and `.yml`, as shell for `.sh`, `.bash`, `.zsh`, shell startup files (`.bashrc`, `.bash_profile`, `.zshrc`, `.zshenv`, `.profile`, `.envrc` and the like) and files whose first line is a shell `#!` line; as plain text otherwise.
 
+Give a folder instead (`scribe docs/`), or no argument at all for the working folder, to browse it: an explorer on the left lists every file and folder, hidden ones included, and the file under its cursor is shown on the right as you move, so you can flip through a folder with `j` / `k`. Binary files, files over 2 MB (press `r` to show one anyway) and files that cannot be read show a one-line notice instead.
+
 Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in [TODO.md](https://github.com/mszkarlat/scribe/blob/main/TODO.md); parked ideas and known limitations are in [BACKLOG.md](https://github.com/mszkarlat/scribe/blob/main/BACKLOG.md).
 
 ## Install
@@ -43,6 +45,19 @@ To try it without installing: `npx scribe-md FILE.md`.
 | `Esc` | cancel a partly typed match number; else clear the selection or search; else clear the change markers; also closes the help, the outline, link hints and the `/` prompt. It never quits: with nothing to dismiss it shows `press q to quit` |
 | `q` `Ctrl-C` | quit |
 
+When browsing a folder:
+
+| Key | Action |
+|---|---|
+| `Tab` | move the keys between the explorer and the file (a click in either does the same) |
+| `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
+| `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
+| `l` `→` `Enter` | in the explorer: open a folder (`l` on an open folder steps into it); on a file, move the keys to it |
+| `h` `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
+| `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
+
+Every other key acts on the file shown, whichever side has the keys. A search stays when another file is shown, so a term can be followed from file to file. Positions are remembered per file as usual.
+
 The file is watched: edits from an editor or an agent show up in place with an `updated HH:MM:SS` marker, and your position is kept: the same code line stays at the top, or the same row inside a paragraph, table or diagram (the same, too, after a resize, `w`, a reload or a diagram arriving). In follow mode every re-layout keeps the end in view.
 
 Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched get a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`C`) scrolls to them on every change.
@@ -70,4 +85,4 @@ node spikes/kitty-scroll.mjs         # Spike A: images in Ghostty / herdr (run b
 scribe spikes/visual-check.md        # one document that shows every rendering case, with what to expect
 ```
 
-Layout: `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).
+Layout: `src/explorer/` is browse mode (the file tree, the explorer pane, loading a picked file), `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys and the capability probe, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).

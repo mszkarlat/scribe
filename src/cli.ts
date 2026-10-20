@@ -1,5 +1,8 @@
 // scribe FILE — terminal markdown reader; other files are shown whole as (highlighted) code.
-import { readFile } from 'node:fs/promises';
+// scribe DIR (or no argument) — browse a folder: an explorer on the left, the file on the right.
+import { readFile, stat } from 'node:fs/promises';
+import { resolve as resolvePath } from 'node:path';
+import type { Root } from 'mdast';
 import { createRequire } from 'node:module';
 import { parseFile, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
@@ -15,6 +18,8 @@ import { DiagramCache, cacheDir } from './diagram/cache.js';
 import { loadSavedPosition, savePosition } from './nav/state.js';
 import { MAX_WIDTH, parseArgs, USAGE, type Args } from './args.js';
 import { sanitise } from './style/text.js';
+import { Explorer } from './explorer/pane.js';
+import { loadFile, notice, type Loaded } from './explorer/load.js';
 
 /** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
 function die(message: string, code = 1): never {
@@ -52,8 +57,9 @@ function parseArgsOrExit(argv: string[]): Args {
 
 async function main(): Promise<void> {
   const args = parseArgsOrExit(process.argv.slice(2));
-  if (!args.file) { console.error(USAGE); process.exit(2); }
-  const path = args.file;
+  // No argument in a terminal browses the working folder; piped, there is nothing to show.
+  if (!args.file && !(process.stdin.isTTY && process.stdout.isTTY)) { console.error(USAGE); process.exit(2); }
+  const target = args.file ?? '.';
   const times: [string, number][] = [];
   const mark = (label: string) => times.push([label, performance.now()]);
   mark('modules loaded');
@@ -65,25 +71,40 @@ async function main(): Promise<void> {
 
   const hl = new Highlighter();
   const hlInit = hl.init();
-  let source: string;
-  try { source = await readFile(path, 'utf8'); }
-  catch (err) { die(`cannot read ${path}: ${(err as Error).message}`); }
-  let tree = parseFile(path, source);
+  let folder = false;
+  try { folder = (await stat(target)).isDirectory(); } catch { /* reported by the read below */ }
+  if (folder && !process.stdout.isTTY) die(`${target} is a folder: browsing a folder needs a terminal (give a file to print it)`, 2);
+
+  // The file shown: in browse mode it changes as the explorer's cursor moves.
+  let cur: { path: string | null } & Loaded;
+  let explorer: Explorer | undefined;
+  if (folder) {
+    explorer = new Explorer(resolvePath(target));
+    const first = explorer.initialFile();
+    if (first) explorer.select(first);
+    cur = first ? { path: first, ...await loadFile(first) }
+      : { path: null, ...notice(explorer.rows.length ? 'pick a file in the explorer' : 'this folder is empty') };
+  } else {
+    let source: string;
+    try { source = await readFile(target, 'utf8'); }
+    catch (err) { die(`cannot read ${target}: ${(err as Error).message}`); }
+    cur = { path: target, tree: parseFile(target, source), source, text: true };
+  }
   mark('parse');
-  const langs = () => fenceLanguages(tree).map(l => hl.resolve(l)).filter((x): x is string => !!x);
+  const langsOf = (tree: Root) => fenceLanguages(tree).map(l => hl.resolve(l)).filter((x): x is string => !!x);
 
   if (!process.stdout.isTTY) {
     // A reader that stops early (`| head`) closes the pipe: end quietly, as any filter does.
     process.stdout.on('error', (err: NodeJS.ErrnoException) => { if (err.code === 'EPIPE') process.exit(0); throw err; });
     await hlInit;
-    await hl.ensure(langs());
+    await hl.ensure(langsOf(cur.tree));
     const color = args.color ?? false;
     const columns = Number(process.env['COLUMNS']);
     const width = args.width ?? (Number.isInteger(columns) && columns > 0 ? Math.min(columns, MAX_WIDTH) : 80);
     mark('languages');
     let lines: ReturnType<typeof layout>;
-    try { lines = layout(tree, { width, color, highlight: hl.highlight }); }
-    catch (err) { die(`cannot lay out ${path}: ${(err as Error).message}`); }
+    try { lines = layout(cur.tree, { width, color, highlight: hl.highlight }); }
+    catch (err) { die(`cannot lay out ${target}: ${(err as Error).message}`); }
     mark('layout');
     process.stdout.write(lines.map(l => l.text).join('\n') + '\n');
     printTimings();
@@ -92,23 +113,60 @@ async function main(): Promise<void> {
 
   // Declared before the viewer starts: `e` and `r` can be pressed before the watcher exists.
   let watcher: Watcher | null = null;
-  let shown = source;
-  // New contents from `r`, from the editor, or from the watcher: parse, tell the watcher (so the
-  // same content is not reported again as "updated"), and load any new fence languages. The key
-  // paths run only on a key press, so `highlightPass` below is defined by then.
+  let closing: Promise<void> | null = null;
+  // New contents of the file shown, from `r`, from the editor, or from the watcher: parse, tell the
+  // watcher (so the same content is not reported again as "updated"), and load any new fence
+  // languages. The key paths run only on a key press, so `highlightPass` below is defined by then.
   const adopt = (next: string) => {
-    tree = parseFile(path, next);
-    shown = next;
+    if (cur.path === null) throw new Error('no file open');
+    cur = { ...cur, tree: parseFile(cur.path, next), source: next, text: true };
     watcher?.prime(next);
     void highlightPass();
-    return tree;
+    return cur.tree;
   };
   const reload = async () => {
+    const path = cur.path;
+    if (path === null) throw new Error('no file open');
+    // A notice (a large file, say) is loaded afresh, without the size limit.
+    if (!cur.text) { await show(path, Infinity); return null; }
     const next = await readFile(path, 'utf8');
+    if (cur.path !== path) return null; // another file was opened meanwhile
     return { tree: adopt(next), source: next };
   };
-  const initial = args.restore ? loadSavedPosition(path) : null;
-  const viewer = new Viewer(path, tree, { mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited: adopt, source });
+  const initial = args.restore && cur.text && cur.path ? loadSavedPosition(cur.path) : null;
+  /** Where the file shown was opened: a position is written only if it moved from there. */
+  let openedAt = initial;
+  const savePositionNow = () => {
+    if (!args.restore || cur.path === null || !cur.text) return;
+    const pos = viewer.topPosition();
+    if (explorer && pos === null && openedAt === null) return; // browsing past a file writes nothing
+    savePosition(cur.path, pos);
+  };
+
+  // Browse mode: the explorer's cursor landed on a file. Loads are not serialised, so only the
+  // newest may show (a slow read landing last would show a file the cursor already left).
+  let loadGen = 0;
+  let watchTimer: NodeJS.Timeout | null = null;
+  const show = async (path: string, maxBytes?: number) => {
+    const mine = ++loadGen;
+    const next = await loadFile(path, maxBytes);
+    try { await hlInit; await hl.ensure(langsOf(next.tree)); } catch { /* shown plain; the pass below reports it */ }
+    if (mine !== loadGen || viewer.isClosed) return;
+    const at = args.restore && next.text ? loadSavedPosition(path) : null;
+    savePositionNow();
+    if (!viewer.open(path, next.tree, next.source, at)) return;
+    cur = { path, ...next };
+    openedAt = at;
+    stopWatching();
+    // Moving through a folder opens many files a second: watch only the one the cursor stops on.
+    if (cur.text) { watchTimer = setTimeout(startWatching, 250); watchTimer.unref(); }
+    if (at) viewer.notify(`back at line ${at.line}, where you left off`);
+  };
+
+  const viewer = new Viewer(cur.path, cur.tree, {
+    mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited: adopt, source: cur.source,
+    explorer, select: path => void show(path),
+  });
   const done = viewer.run();
   mark('first paint');
   if (initial) viewer.notify(`back at line ${initial.line}, where you left off`);
@@ -139,7 +197,7 @@ async function main(): Promise<void> {
   const highlightPass = async () => {
     try {
       await hlInit;
-      if (await hl.ensure(langs())) {
+      if (await hl.ensure(langsOf(cur.tree))) {
         await new Promise(resolve => setImmediate(resolve)); // let pending input (probe replies, keys) through first
         viewer.refresh();
       }
@@ -154,21 +212,34 @@ async function main(): Promise<void> {
   if (await Promise.race([highlightPass().then(() => true), quit])) mark('highlight paint');
   const caps = await Promise.race([capsDone, quit]);
 
-  // Live reload: a half-written file must never blank the screen, so parse failures keep the last render.
-  watcher = args.watch && !viewer.isClosed
-    ? watchFile(path, {
-        onChange: (next) => {
-          try { viewer.update(adopt(next), next); } catch { /* keep the last render */ }
-        },
-        onError: (message) => viewer.notify(message, 4000),
-      })
-    : null;
-  watcher?.prime(shown);
+  // Live reload: a half-written file must never blank the screen, so parse failures keep the last
+  // render. Each watcher reports only while it is the current one: a read it started before
+  // another file was opened must not put the old file's text on screen.
+  function startWatching(): void {
+    if (!args.watch || viewer.isClosed || watcher || cur.path === null || !cur.text) return;
+    const w: Watcher = watchFile(cur.path, {
+      onChange: (next) => {
+        if (watcher !== w) return;
+        try { viewer.update(adopt(next), next); } catch { /* keep the last render */ }
+      },
+      onError: (message) => { if (watcher === w) viewer.notify(message, 4000); },
+    });
+    watcher = w;
+    w.prime(cur.source);
+  }
+  function stopWatching(): void {
+    if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
+    const w = watcher;
+    watcher = null;
+    if (w) closing = Promise.all([closing, w.close()]).then(() => undefined);
+  }
+  startWatching();
 
   await done;
   // Save before the slower closes below, so nothing can lose the position.
-  if (args.restore) savePosition(path, viewer.topPosition());
-  await watcher?.close();
+  savePositionNow();
+  stopWatching();
+  await closing;
   await (diagrams as DiagramService | null)?.close();
   if (args.timing) {
     console.error(caps

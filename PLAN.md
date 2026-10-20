@@ -299,6 +299,16 @@ Reading a `.sh` file parsed it as markdown: `#` comments became headings with ru
 - **The file name decides** (amended the same day, at the owner's call: markdown files end in `.md`). Markdown extensions (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are markdown. `.yaml` and `.yml` are YAML (added 2026-10-20). Shell extensions (`.sh`, `.bash`, `.zsh`) and shell startup files by name (`.bashrc`, `.zshrc`, `.profile`, `.envrc` and the like, which seldom have a `#!` line) are shell. Any other file is shell when its first line is a shell `#!` line, and plain text (`text`, unhighlighted) otherwise, so a `.txt` file or a `README` without an extension is no longer re-flowed as markdown. Tables, so the next languages are one entry each. The `#!` check is re-done on every reload.
 - **Limits.** Highlighting stops at 64 KB per block, which is the whole file here, so a larger script is shown plain.
 
+### Browse a folder (2026-10-20)
+
+`scribe DIR`, or `scribe` with no argument in a terminal, opens browse mode. Piped, a folder is an error (exit 2) and no argument still prints the usage.
+
+- **Layout.** The explorer takes a quarter of the window (18-36 cells) plus a one-cell border, and hides itself below 50 columns. The viewer lays the document out in the pane to its right (`paneLeft` / `paneCols` in `src/viewer.ts`, which are 0 and the full width outside browse mode), and mouse columns are shifted by `paneLeft`. Diagram images move with the pane, because Kitty's Unicode placeholders are ordinary cells. The status bar stays full width and names the file relative to the folder.
+- **Tree** (`src/explorer/tree.ts`). It lists every entry, hidden ones included, as chosen. Folders are read only when opened, so `node_modules` and `.git` cost nothing until opened. The order is folders first, then natural name order. Symlinks are shown as what they point to. An unreadable folder gets an `(permission denied)` row instead of an error. `r` in the explorer reads the folders again.
+- **Live preview.** Moving the cursor onto a file loads it at once (`src/explorer/load.ts`). Some files get a one-line notice instead of their contents: a binary (a NUL in the first 8,000 characters), a file over 2 MB (`r` shows it anyway), a non-regular file (never read, so a FIFO cannot block), or an unreadable one. Loads are tagged and only the newest is shown. The watcher starts only after the cursor rests for 250 ms. Each watcher reports only while it is the current one, so a read in flight for the old file cannot put its text into the new one.
+- **Switching files** is `Viewer.open`, not a content change. It shows no change markers or "updated", and drops the selection, sideways offsets, outline, hints and the typed number. A search is kept and run again. The old file's position is saved first, but browsing past a file left at the top writes nothing. A switch is refused while the editor has the terminal, and an `r` that lands after a switch is dropped.
+- **Keys.** Tab moves the focus and `t` hides the explorer. In the explorer, `j k d u g G space b`, `l` / `Enter` / `→` and `h` / `←` are its own; every other key (`q`, `?`, `/`, `e`, `w` ...) acts on the document as before.
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.

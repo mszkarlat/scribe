@@ -1,0 +1,123 @@
+// The explorer's file tree: every entry of a folder (hidden ones too), folders read only when
+// they are opened, flattened into the rows that are visible.
+import { readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
+
+/** One visible row of the tree. */
+export interface TreeRow {
+  /** Absolute path (for an `error` row: the folder that could not be read). */
+  path: string;
+  name: string;
+  /** 0 for entries of the root folder. */
+  depth: number;
+  kind: 'dir' | 'file' | 'error';
+  /** A folder that is expanded. */
+  open: boolean;
+}
+
+/** The filesystem calls the tree makes, injectable for tests. */
+export interface TreeFs {
+  readdir(path: string): { name: string; isDirectory(): boolean; isSymbolicLink(): boolean }[];
+  /** Follows symlinks: whether the target is a folder (throws for a broken link). */
+  isDirectory(path: string): boolean;
+}
+
+export const nodeFs: TreeFs = {
+  readdir: path => readdirSync(path, { withFileTypes: true }),
+  isDirectory: path => statSync(path).isDirectory(),
+};
+
+interface Entry { name: string; path: string; dir: boolean }
+
+/** Folders first, then files; each by name, ignoring case, with numbers in numeric order (2 before 10). */
+export function compareEntries(a: Entry, b: Entry): number {
+  if (a.dir !== b.dir) return a.dir ? -1 : 1;
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
+export class FileTree {
+  /** Folder path → its entries, read once when first opened (until `refresh`). */
+  private readonly listings = new Map<string, Entry[] | { error: string }>();
+  private readonly expanded = new Set<string>();
+  private cache: TreeRow[] | null = null;
+
+  constructor(readonly root: string, private readonly fs: TreeFs = nodeFs) {}
+
+  /** The visible rows, top to bottom: the root's entries, and the entries of every open folder under its folder. */
+  rows(): TreeRow[] {
+    if (this.cache) return this.cache;
+    const out: TreeRow[] = [];
+    // Depth-first without recursion: a deep chain of open folders must not exhaust the stack.
+    const stack: { dir: string; depth: number; index: number }[] = [{ dir: this.root, depth: 0, index: 0 }];
+    while (stack.length) {
+      const top = stack[stack.length - 1]!;
+      const listing = this.listing(top.dir);
+      if ('error' in listing) {
+        if (top.index++ === 0) out.push({ path: top.dir, name: listing.error, depth: top.depth, kind: 'error', open: false });
+        else stack.pop();
+        continue;
+      }
+      const e = listing[top.index++];
+      if (!e) { stack.pop(); continue; }
+      const open = e.dir && this.expanded.has(e.path);
+      out.push({ path: e.path, name: e.name, depth: top.depth, kind: e.dir ? 'dir' : 'file', open });
+      if (open) stack.push({ dir: e.path, depth: top.depth + 1, index: 0 });
+    }
+    this.cache = out;
+    return out;
+  }
+
+  private listing(dir: string): Entry[] | { error: string } {
+    let l = this.listings.get(dir);
+    if (l) return l;
+    try {
+      l = this.fs.readdir(dir).map(d => {
+        const path = join(dir, d.name);
+        let isDir = d.isDirectory();
+        // A symlink is shown as what it points to; a broken one as a file (opening it says why).
+        if (d.isSymbolicLink()) { try { isDir = this.fs.isDirectory(path); } catch { isDir = false; } }
+        return { name: d.name, path, dir: isDir };
+      }).sort(compareEntries);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      l = { error: code === 'EACCES' || code === 'EPERM' ? '(permission denied)' : `(cannot read: ${code ?? (err as Error).message})` };
+    }
+    this.listings.set(dir, l);
+    return l;
+  }
+
+  isOpen(dir: string): boolean { return this.expanded.has(dir); }
+
+  expand(dir: string): void {
+    if (this.expanded.has(dir)) return;
+    this.expanded.add(dir);
+    this.cache = null;
+  }
+
+  collapse(dir: string): void {
+    if (!this.expanded.delete(dir)) return;
+    this.cache = null;
+  }
+
+  /** The folder holding `path`, or null for an entry of the root. */
+  parentOf(path: string): string | null {
+    const parent = dirname(path);
+    return parent === this.root || !this.contains(parent) ? null : parent;
+  }
+
+  /** Open every folder between the root and `path`, so its row is visible. */
+  reveal(path: string): void {
+    for (let p = this.parentOf(path); p; p = this.parentOf(p)) this.expand(p);
+  }
+
+  private contains(path: string): boolean {
+    const r = relative(this.root, path);
+    return r !== '' && !r.startsWith('..' + sep) && r !== '..';
+  }
+
+  /** Read the folders again (files added or removed since); open folders stay open while they exist. */
+  refresh(): void {
+    this.listings.clear();
+    this.cache = null;
+  }
+}

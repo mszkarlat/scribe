@@ -1,0 +1,159 @@
+// The explorer pane on the left of browse mode: a cursor over the file tree, its keys, and its rows.
+import { basename } from 'node:path';
+import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
+import { fitText, renderSegments, sanitise, seg, textWidth, type Style } from '../style/text.js';
+import { theme } from '../style/theme.js';
+
+/** What a key or click in the explorer asks the viewer to do. */
+export interface ExplorerAction {
+  /** Show this file in the viewer (the cursor landed on it). */
+  preview?: string;
+  /** Move the focus to the viewer (Enter or `l` on a file). */
+  focusViewer?: boolean;
+}
+
+/** A README in the root folder is what a folder is opened at. */
+const README = /^readme(\.(md|markdown|mdown|mkd|mkdn|txt|rst))?$/i;
+
+export class Explorer {
+  readonly tree: FileTree;
+  /** Index of the cursor row in `tree.rows()`. */
+  private cursor = 0;
+  /** First tree row drawn (the row under the header). */
+  private scroll = 0;
+
+  constructor(root: string, fs: TreeFs = nodeFs) {
+    this.tree = new FileTree(root, fs);
+  }
+
+  get rows(): TreeRow[] { return this.tree.rows(); }
+  get current(): TreeRow | undefined { return this.rows[this.cursor]; }
+
+  /** The file a folder opens at: its README, else its first file; null when the root holds no file. */
+  initialFile(): string | null {
+    const files = this.rows.filter(r => r.depth === 0 && r.kind === 'file');
+    return (files.find(r => README.test(r.name)) ?? files[0])?.path ?? null;
+  }
+
+  /** Put the cursor on `path`, opening the folders above it. */
+  select(path: string): void {
+    this.tree.reveal(path);
+    const i = this.rows.findIndex(r => r.path === path && r.kind !== 'error');
+    if (i >= 0) this.cursor = i;
+  }
+
+  /** Rows available for the tree under the header. */
+  private static visible(height: number): number { return Math.max(1, height - 1); }
+
+  /** Scroll so the cursor is on screen. */
+  private keepVisible(height: number): void {
+    const v = Explorer.visible(height);
+    if (this.cursor < this.scroll) this.scroll = this.cursor;
+    if (this.cursor >= this.scroll + v) this.scroll = this.cursor - v + 1;
+  }
+
+  private moveTo(index: number, height: number): ExplorerAction {
+    const n = this.rows.length;
+    this.cursor = Math.max(0, Math.min(n - 1, index));
+    this.keepVisible(height);
+    const row = this.current;
+    return row?.kind === 'file' ? { preview: row.path } : {};
+  }
+
+  /** A key while the explorer has the focus; null when it is not an explorer key (the viewer handles it). */
+  key(name: string, height: number): ExplorerAction | null {
+    const row = this.current;
+    const page = Explorer.visible(height);
+    switch (name) {
+      case 'j': case 'down': return this.moveTo(this.cursor + 1, height);
+      case 'k': case 'up': return this.moveTo(this.cursor - 1, height);
+      case 'd': return this.moveTo(this.cursor + Math.floor(page / 2), height);
+      case 'u': return this.moveTo(this.cursor - Math.floor(page / 2), height);
+      case ' ': case 'pgdn': return this.moveTo(this.cursor + page, height);
+      case 'b': case 'pgup': return this.moveTo(this.cursor - page, height);
+      case 'g': case 'home': return this.moveTo(0, height);
+      case 'G': case 'end': return this.moveTo(this.rows.length - 1, height);
+      case 'l': case 'right':
+        if (row?.kind === 'dir') {
+          if (!row.open) { this.tree.expand(row.path); return {}; }
+          // Already open: step onto its first entry, if it has one.
+          const next = this.rows[this.cursor + 1];
+          return next && next.depth > row.depth ? this.moveTo(this.cursor + 1, height) : {};
+        }
+        return row?.kind === 'file' ? { focusViewer: true } : {};
+      case 'enter':
+        if (row?.kind === 'dir') { if (row.open) this.tree.collapse(row.path); else this.tree.expand(row.path); return {}; }
+        return row?.kind === 'file' ? { focusViewer: true } : {};
+      case 'h': case 'left': {
+        if (row?.kind === 'dir' && row.open) { this.tree.collapse(row.path); return {}; }
+        // Elsewhere: go up to the folder this row is in.
+        const parent = row ? (row.kind === 'error' ? row.path : this.tree.parentOf(row.path)) : null;
+        if (!parent) return {};
+        return this.moveTo(this.rows.findIndex(r => r.path === parent && r.kind === 'dir'), height);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A click on body row `row` (0-based; row 0 is the header): the cursor goes there, a folder
+   * opens or closes, a file is shown.
+   */
+  click(row: number, height: number): ExplorerAction {
+    const i = this.scroll + row - 1;
+    if (row < 1 || i >= this.rows.length) return {};
+    const r = this.rows[i]!;
+    this.cursor = i;
+    if (r.kind === 'dir') { if (r.open) this.tree.collapse(r.path); else this.tree.expand(r.path); }
+    this.keepVisible(height);
+    return r.kind === 'file' ? { preview: r.path } : {};
+  }
+
+  /** The wheel scrolls the list, not the cursor. */
+  wheel(delta: number, height: number): void {
+    const max = Math.max(0, this.rows.length - Explorer.visible(height));
+    this.scroll = Math.max(0, Math.min(max, this.scroll + delta));
+  }
+
+  /** Read the folders again: the cursor stays on the same path when it still exists. */
+  refresh(height: number): void {
+    const at = this.current?.path;
+    this.tree.refresh();
+    const i = at ? this.rows.findIndex(r => r.path === at) : -1;
+    this.cursor = i >= 0 ? i : Math.min(this.cursor, Math.max(0, this.rows.length - 1));
+    this.keepVisible(height);
+  }
+
+  /**
+   * `height` rows, each exactly `width` cells: the root folder's name, then the tree. The file in
+   * the viewer (`shown`) is highlighted; the cursor is drawn only while the explorer has the focus.
+   */
+  render(width: number, height: number, focused: boolean, shown: string | null): string[] {
+    const rows = this.rows;
+    const v = Explorer.visible(height);
+    // Folders closed or the window grown: never leave blank rows below while rows remain above.
+    this.scroll = Math.max(0, Math.min(this.scroll, rows.length - v));
+    if (this.cursor >= rows.length) this.cursor = Math.max(0, rows.length - 1);
+    const line = (text: string, style: Style): string => {
+      const fitted = fitText(text, width);
+      return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
+    };
+    // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
+    const out = [line(` ${sanitise(basename(this.tree.root) || this.tree.root)}/`, theme.explorerHeader)];
+    for (let k = 0; k < v && k < height - 1; k++) {
+      const i = this.scroll + k;
+      const r = rows[i];
+      if (!r) { out.push(' '.repeat(width)); continue; }
+      const icon = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
+      const text = ` ${'  '.repeat(r.depth)}${icon}${sanitise(r.name)}`;
+      let style: Style = r.kind === 'dir' ? theme.explorerDir
+        : r.kind === 'error' ? theme.explorerError
+        : r.name.startsWith('.') ? theme.explorerHidden : {};
+      if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
+      if (focused && i === this.cursor) style = theme.explorerCursor;
+      out.push(line(text, style));
+    }
+    while (out.length < height) out.push(' '.repeat(width));
+    return out;
+  }
+}

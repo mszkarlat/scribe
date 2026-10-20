@@ -846,6 +846,28 @@ checks['no-watch: r with identical content says no changes, keeps the marker'] =
 checks['no-watch run: exit status 0'] = nav_quit()
 checks['changes: nothing painted after leaving the screen'] = b'\x1b[?2026h' not in out.rsplit(b'\x1b[?1049l', 1)[-1]
 
+# browse mode: a folder opens at its README with the explorer on the left; j/k show each file
+bdir = os.path.join(tmpdir, 'browse')
+os.makedirs(os.path.join(bdir, 'sub'))
+with open(os.path.join(bdir, 'README.md'), 'w') as f: f.write('# BROWSE-README\n\nHello.\n')
+with open(os.path.join(bdir, 'notes.yaml'), 'w') as f: f.write('key: BROWSE-YAML\n')
+with open(os.path.join(bdir, 'sub', 'inner.md'), 'w') as f: f.write('# BROWSE-INNER\n')
+with open(os.path.join(bdir, 'blob.bin'), 'wb') as f: f.write(b'a\0b')
+nav_run([bdir, '--no-restore'])
+fr = last_frame()
+checks['browse: opens at the README'] = row_of('BROWSE-README') >= 0 and 'README.md' in fr[-1]
+checks['browse: explorer lists the folder, folders first'] = row_of('▸ sub') >= 0 and row_of('▸ sub') < row_of('blob.bin') < row_of('notes.yaml')
+checks['browse: a border between explorer and file'] = '│' in fr[row_of('BROWSE-README')]
+key(b'k', 0.5)
+checks['browse: k shows the file under the cursor'] = row_of('BROWSE-YAML') >= 0 and 'notes.yaml' in last_frame()[-1]
+key(b'k', 0.5)
+checks['browse: a binary file shows a notice'] = row_of('binary file') >= 0
+key(b'g', 0.2); key(b'l', 0.2); key(b'j', 0.5)
+checks['browse: l opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in last_frame()[-1]
+key(b't', 0.3)
+checks['browse: t hides the explorer'] = row_of('▸ sub') < 0 and row_of('▾ sub') < 0 and row_of('BROWSE-INNER') >= 0
+checks['browse run: exit status 0'] = nav_quit()
+
 ok = True
 for name, passed in checks.items():
     print(('PASS ' if passed else 'FAIL ') + name); ok &= passed
