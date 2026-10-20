@@ -119,5 +119,11 @@ export class FileTree {
   refresh(): void {
     this.listings.clear();
     this.cache = null;
+    // A folder deleted meanwhile is forgotten: if it comes back (a checkout), it comes back closed.
+    for (const dir of this.expanded) {
+      let isDir = false;
+      try { isDir = this.fs.isDirectory(dir); } catch { /* gone */ }
+      if (!isDir) this.expanded.delete(dir);
+    }
   }
 }

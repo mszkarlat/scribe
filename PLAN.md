@@ -309,6 +309,18 @@ Reading a `.sh` file parsed it as markdown: `#` comments became headings with ru
 - **Switching files** is `Viewer.open`, not a content change. It shows no change markers or "updated", and drops the selection, sideways offsets, outline, hints and the typed number. A search is kept and run again. The old file's position is saved first, but browsing past a file left at the top writes nothing. A switch is refused while the editor has the terminal, and an `r` that lands after a switch is dropped.
 - **Keys.** Tab moves the focus and `t` hides the explorer. In the explorer, `j k d u g G space b`, `l` / `Enter` / `→` and `h` / `←` are its own; every other key (`q`, `?`, `/`, `e`, `w` ...) acts on the document as before.
 
+### Review fixes, browse mode (2026-10-20)
+
+- **The viewer always shows the file under the cursor.** The explorer asks for its file on every move, even when that file is already shown. `show()` bumps its load tag first, so a slow load of a file the cursor has already left is dropped. After the editor returns, a file the cursor reached in the meantime is shown.
+- **`e` on a notice** (a binary or a large file) reloads the file through `loadFile` when the editor exits, instead of parsing it as text and marking every line as changed.
+- **File names are one row.** `oneLine` turns tabs and line breaks into `?` in the explorer and the status bar. Without it, a newline in a name pushed every row below it down.
+- **Files are opened without blocking** and checked through the open handle, so a FIFO swapped in after the check cannot hang the reader. A broken symlink says so.
+- **Per-file state is reset in `open()`.** The double-click timer and the old file's status message are cleared, and the kept search counts from where the new file opened.
+- **The explorer:**
+  - A folder without a README opens on its first file that is not hidden.
+  - After `r`, a cursor whose folder was deleted moves to the nearest folder above it, and deleted folders are forgotten.
+  - `h`, `l` and `Enter` scroll the cursor back into view after the wheel moved the list.
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.

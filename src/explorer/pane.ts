@@ -12,6 +12,14 @@ export interface ExplorerAction {
   focusViewer?: boolean;
 }
 
+/**
+ * A name as one row: control characters removed (ESC included), and line breaks and tabs, which
+ * `sanitise` keeps for documents, shown as `?` (a newline would push every row below it down).
+ */
+export function oneLine(name: string): string {
+  return sanitise(name).replace(/[\t\n\r]/g, '?');
+}
+
 /** A README in the root folder is what a folder is opened at. */
 const README = /^readme(\.(md|markdown|mdown|mkd|mkdn|txt|rst))?$/i;
 
@@ -29,10 +37,13 @@ export class Explorer {
   get rows(): TreeRow[] { return this.tree.rows(); }
   get current(): TreeRow | undefined { return this.rows[this.cursor]; }
 
-  /** The file a folder opens at: its README, else its first file; null when the root holds no file. */
+  /**
+   * The file a folder opens at: its README, else its first file that is not hidden (not `.env`
+   * or `.DS_Store` on screen at once), else any file; null when the root holds no file.
+   */
   initialFile(): string | null {
     const files = this.rows.filter(r => r.depth === 0 && r.kind === 'file');
-    return (files.find(r => README.test(r.name)) ?? files[0])?.path ?? null;
+    return (files.find(r => README.test(r.name)) ?? files.find(r => !r.name.startsWith('.')) ?? files[0])?.path ?? null;
   }
 
   /** Put the cursor on `path`, opening the folders above it. */
@@ -74,6 +85,8 @@ export class Explorer {
       case 'g': case 'home': return this.moveTo(0, height);
       case 'G': case 'end': return this.moveTo(this.rows.length - 1, height);
       case 'l': case 'right':
+        // The wheel may have scrolled the cursor away: whatever a key does, it does in view.
+        this.keepVisible(height);
         if (row?.kind === 'dir') {
           if (!row.open) { this.tree.expand(row.path); return {}; }
           // Already open: step onto its first entry, if it has one.
@@ -82,9 +95,11 @@ export class Explorer {
         }
         return row?.kind === 'file' ? { focusViewer: true } : {};
       case 'enter':
+        this.keepVisible(height);
         if (row?.kind === 'dir') { if (row.open) this.tree.collapse(row.path); else this.tree.expand(row.path); return {}; }
         return row?.kind === 'file' ? { focusViewer: true } : {};
       case 'h': case 'left': {
+        this.keepVisible(height);
         if (row?.kind === 'dir' && row.open) { this.tree.collapse(row.path); return {}; }
         // Elsewhere: go up to the folder this row is in.
         const parent = row ? (row.kind === 'error' ? row.path : this.tree.parentOf(row.path)) : null;
@@ -115,12 +130,16 @@ export class Explorer {
     this.scroll = Math.max(0, Math.min(max, this.scroll + delta));
   }
 
-  /** Read the folders again: the cursor stays on the same path when it still exists. */
+  /**
+   * Read the folders again. The cursor stays on the same path, or, when that is gone, moves to the
+   * nearest folder above it that is still there (else the top).
+   */
   refresh(height: number): void {
     const at = this.current?.path;
     this.tree.refresh();
-    const i = at ? this.rows.findIndex(r => r.path === at) : -1;
-    this.cursor = i >= 0 ? i : Math.min(this.cursor, Math.max(0, this.rows.length - 1));
+    let i = -1;
+    for (let p: string | null | undefined = at; p && i < 0; p = this.tree.parentOf(p)) i = this.rows.findIndex(r => r.path === p && r.kind !== 'error');
+    this.cursor = Math.max(0, i);
     this.keepVisible(height);
   }
 
@@ -139,13 +158,14 @@ export class Explorer {
       return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
     };
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
-    const out = [line(` ${sanitise(basename(this.tree.root) || this.tree.root)}/`, theme.explorerHeader)];
+    const name = basename(this.tree.root);
+    const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
     for (let k = 0; k < v && k < height - 1; k++) {
       const i = this.scroll + k;
       const r = rows[i];
       if (!r) { out.push(' '.repeat(width)); continue; }
       const icon = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
-      const text = ` ${'  '.repeat(r.depth)}${icon}${sanitise(r.name)}`;
+      const text = ` ${'  '.repeat(r.depth)}${icon}${oneLine(r.name)}`;
       let style: Style = r.kind === 'dir' ? theme.explorerDir
         : r.kind === 'error' ? theme.explorerError
         : r.name.startsWith('.') ? theme.explorerHidden : {};

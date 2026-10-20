@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
 import { Explorer } from '../src/explorer/pane.js';
@@ -71,7 +72,9 @@ describe('explorer pane', () => {
   it('opens a folder at its README, else at its first file', () => {
     expect(new Explorer(root).initialFile()).toBe(join(root, 'README.md'));
     rmSync(join(root, 'README.md'));
-    expect(new Explorer(root).initialFile()).toBe(join(root, '.env'));
+    expect(new Explorer(root).initialFile()).toBe(join(root, 'file2.md')); // not .env
+    for (const f of ['file2.md', 'file10.md']) rmSync(join(root, f));
+    expect(new Explorer(root).initialFile()).toBe(join(root, '.env')); // hidden only when nothing else
   });
 
   it('previews files as the cursor moves, opens folders with l, goes up with h', () => {
@@ -98,9 +101,40 @@ describe('explorer pane', () => {
     expect(stripAnsi(rows[9]!)).toContain('README');
   });
 
-  it('never draws a control character from a file name', () => {
+  it('never draws a control character, line break or tab from a file name', () => {
     writeFileSync(join(root, 'evil\x1b]0;x\x07.md'), '');
-    expect(new Explorer(root).render(40, 12, false, null).join('')).not.toMatch(/\x1b\]|\x07/);
+    writeFileSync(join(root, 'two\nlines\tand tab.md'), '');
+    const rows = new Explorer(root).render(40, 12, false, null);
+    expect(rows.join('')).not.toMatch(/\x1b\]|\x07|\n|\t/);
+    expect(rows.map(stripAnsi).find(r => r.includes('two'))).toContain('two?lines?and tab.md');
+  });
+
+  it('keys act on the cursor in view after the wheel scrolled it away', () => {
+    for (let i = 0; i < 30; i++) mkdirSync(join(root, `d${String(i).padStart(2, '0')}`));
+    const e = new Explorer(root);
+    e.wheel(20, 10);
+    e.key('l', 10); // opens .git, the cursor row: scrolled back into view
+    expect(stripAnsi(e.render(30, 10, true, null)[1]!)).toContain('.git');
+  });
+
+  it('after a refresh, a cursor whose folder is gone moves to the nearest folder still there', () => {
+    mkdirSync(join(root, 'docs', 'deep', 'gone'));
+    writeFileSync(join(root, 'docs', 'deep', 'gone', 'f.md'), '');
+    const e = new Explorer(root);
+    e.select(join(root, 'docs', 'deep', 'gone', 'f.md'));
+    rmSync(join(root, 'docs', 'deep', 'gone'), { recursive: true });
+    e.refresh(20);
+    expect(e.current?.path).toBe(join(root, 'docs', 'deep'));
+  });
+
+  it('forgets a deleted folder on refresh: it comes back closed', () => {
+    const e = new Explorer(root);
+    e.select(join(root, 'docs', 'deep', 'x.sh'));
+    rmSync(join(root, 'docs'), { recursive: true });
+    e.refresh(20);
+    mkdirSync(join(root, 'docs', 'deep'), { recursive: true });
+    e.refresh(20);
+    expect(e.tree.isOpen(join(root, 'docs'))).toBe(false);
   });
 });
 
@@ -115,6 +149,15 @@ describe('loading a picked file', () => {
     expect(await note(join(root, 'gone.md'))).toContain('no longer exists');
     expect(PREVIEW_MAX_BYTES).toBeGreaterThan(1024 * 1024);
     expect(formatSize(1536)).toBe('1.5 KB');
+    expect(formatSize(1024 * 1024 - 1)).toBe('1.0 MB');
+    symlinkSync(join(root, 'nowhere'), join(root, 'dangling.md'));
+    expect(await note(join(root, 'dangling.md'))).toContain('broken symbolic link');
+  });
+
+  it('never reads a pipe (it would block)', async () => {
+    const fifo = join(root, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    expect(JSON.stringify((await loadFile(fifo)).tree)).toContain('not a regular file');
   });
 
   it.skipIf(process.getuid?.() === 0)('reports an unreadable file', async () => {
@@ -141,8 +184,7 @@ describe('viewer in browse mode', () => {
   it('starts with the explorer focused, j/k preview, Tab and t move the focus', () => {
     const { any, key, select } = browse();
     expect(any.focus).toBe('explorer');
-    key('G'); // README.md: already shown, nothing to load
-    expect(select).not.toHaveBeenCalled();
+    key('G');
     key('k');
     expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
     key('tab');
@@ -175,5 +217,14 @@ describe('viewer in browse mode', () => {
     expect(any.top).toBeGreaterThan(10);
     expect(any.search?.matches.length).toBe(79);
     expect(stripAnsi(any.statusBar())).toContain(join('docs', 'guide.md'));
+    // The kept search counts from where the file opened, not from its top.
+    const s = any.search as unknown as { matches: { line: number }[]; current: number };
+    expect(s.matches[s.current]!.line).toBeGreaterThanOrEqual(any.top);
+  });
+
+  it('asks for the file under the cursor even when it is shown, so a load in flight is cancelled', () => {
+    const { key, select } = browse();
+    key('G'); // README.md, the file shown
+    expect(select).toHaveBeenLastCalledWith(join(root, 'README.md'));
   });
 });

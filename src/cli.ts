@@ -128,7 +128,7 @@ async function main(): Promise<void> {
     const path = cur.path;
     if (path === null) throw new Error('no file open');
     // A notice (a large file, say) is loaded afresh, without the size limit.
-    if (!cur.text) { await show(path, Infinity); return null; }
+    if (!cur.text) { await show(path, { maxBytes: Infinity, again: true }); return null; }
     const next = await readFile(path, 'utf8');
     if (cur.path !== path) return null; // another file was opened meanwhile
     return { tree: adopt(next), source: next };
@@ -147,9 +147,11 @@ async function main(): Promise<void> {
   // newest may show (a slow read landing last would show a file the cursor already left).
   let loadGen = 0;
   let watchTimer: NodeJS.Timeout | null = null;
-  const show = async (path: string, maxBytes?: number) => {
+  const show = async (path: string, opts: { maxBytes?: number; again?: boolean } = {}) => {
+    // Bumped first: asking for the file already shown cancels a load of another one in flight.
     const mine = ++loadGen;
-    const next = await loadFile(path, maxBytes);
+    if (path === cur.path && !opts.again) return;
+    const next = await loadFile(path, opts.maxBytes);
     try { await hlInit; await hl.ensure(langsOf(next.tree)); } catch { /* shown plain; the pass below reports it */ }
     if (mine !== loadGen || viewer.isClosed) return;
     const at = args.restore && next.text ? loadSavedPosition(path) : null;
@@ -164,7 +166,13 @@ async function main(): Promise<void> {
   };
 
   const viewer = new Viewer(cur.path, cur.tree, {
-    mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, edited: adopt, source: cur.source,
+    mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, source: cur.source,
+    // Back from the editor on a notice (a binary, a large file): load it afresh, as it is now.
+    edited: next => {
+      if (cur.text || cur.path === null) return adopt(next);
+      void show(cur.path, { maxBytes: Infinity, again: true });
+      return null;
+    },
     explorer, select: path => void show(path),
   });
   const done = viewer.run();

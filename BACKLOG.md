@@ -130,3 +130,6 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] The outline and README key table do not mention Backspace and Ctrl-U in the `/` prompt, or j/k/Enter/q inside the outline
 - [ ] `topPosition()` drops the anchor's `lead`, so a session that ends with a blank separator row at the top reopens one row lower
 - [ ] test/fixtures holds documents from other projects (architecture.md, readme-*.md); confirm they can be public before the repository is
+- [ ] Browse mode: follow mode stays on (or paused) across file switches; decide whether a new file should reset it
+- [ ] Browse mode: at a window height of 2 rows or less, the explorer shows only its header (the cursor is not visible)
+- [ ] Browse mode: the explorer does not watch folders; `r` in the explorer reads them again

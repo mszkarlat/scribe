@@ -23,7 +23,7 @@ import { editorCommand, editOutcome, runEditor, type EditorExit } from './nav/ed
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
-import type { Explorer } from './explorer/pane.js';
+import { oneLine, type Explorer } from './explorer/pane.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
@@ -42,10 +42,11 @@ export interface ViewerOptions {
   initial?: SavedPosition | null | undefined;
   /**
    * Called on `e` after the editor exits, with the file's new contents: must return the parsed
-   * tree (and is where the caller re-primes the watcher and runs the highlight pass). Throwing
-   * keeps the last render.
+   * tree (and is where the caller re-primes the watcher and runs the highlight pass), or null when
+   * the caller shows the file itself (browse mode, a notice: through `open`). Throwing keeps the
+   * last render.
    */
-  edited?: (source: string) => Root;
+  edited?: (source: string) => Root | null;
   /** Browse mode: the explorer drawn on the left; the status bar names files relative to its folder. */
   explorer?: Explorer | undefined;
   /** Browse mode: the explorer's cursor landed on this file; the caller loads it and calls `open`. */
@@ -334,7 +335,10 @@ export class Viewer {
     this.noMarks = 'unchanged';
     this.hoff.clear();
     this.clickSource = null;
+    this.lastClick = { time: 0, line: -1, col: -1, count: 0 };
     this.numberTyped = '';
+    // A message about the old file ("updated ...") must not stand under the new one's name.
+    this.message = null;
     if (this.mode === 'outline' || this.mode === 'hints') this.mode = 'normal';
     // Nothing of the old file may anchor the new one's position.
     this.lines = [];
@@ -343,6 +347,8 @@ export class Viewer {
       this.top = Math.min(this.maxTop, topFor(this.lines, initial));
       if (this.follow === 'on') this.top = this.maxTop;
     }
+    // The kept search counts from where the new file opened, not from its top.
+    if (this.search) this.setMatches(this.search.query, true);
     this.paint();
     return true;
   }
@@ -631,8 +637,16 @@ export class Viewer {
 
   private explorerAction(action: { preview?: string; focusViewer?: boolean }): void {
     if (action.focusViewer) this.focus = 'viewer';
-    if (action.preview && action.preview !== this.path) this.opts.select?.(action.preview);
+    // Always asked for, even when it is the file shown: a load of another file may be in flight,
+    // and asking again is what cancels it (the caller skips a file already shown).
+    if (action.preview) this.opts.select?.(action.preview);
     this.paint();
+  }
+
+  /** Browse mode: if the explorer's cursor is on a file other than the one shown, show it. */
+  private syncExplorer(): void {
+    const row = this.explorerCols ? this.explorer?.current : undefined;
+    if (row?.kind === 'file' && row.path !== this.path) this.opts.select?.(row.path);
   }
 
   private async reload(): Promise<void> {
@@ -702,13 +716,18 @@ export class Viewer {
     if (source !== null && this.opts.edited) {
       // Diffed against what was on screen (saves seen by the watcher meanwhile were not shown), so
       // the changes are marked. Coming back never jumps: the reader returns to where they were.
-      try { hunks = this.takeContent(this.opts.edited(source), source); } catch (err) { parseError = (err as Error).message; }
+      try {
+        const tree = this.opts.edited(source);
+        if (tree) hunks = this.takeContent(tree, source);
+      } catch (err) { parseError = (err as Error).message; }
     }
     if (!hunks) {
       if (changed) this.clickSource = null;
       this.clearSelection();
       this.guarded(() => this.relayout()); // keeps the content at the top (or the end in follow mode), as for a file change
     }
+    // A file the explorer's cursor reached while the editor ran was not shown: show it now.
+    this.syncExplorer();
     if (parseError) return this.notify(`could not show the edited file, keeping last render: ${parseError}`, 4000);
     const outcome = editOutcome(cmd, exit, changed, handed && source === null);
     if (hunks?.length) return this.notifyChange(outcome, outcome, hunks, 4000);
@@ -1304,7 +1323,7 @@ export class Viewer {
     // A file name may contain anything, ESC included. Browse mode names it from the folder down.
     const root = this.explorer?.tree.root;
     const shown = this.path === null ? `${basename(root ?? '')}/` : root ? relative(root, this.path) : basename(this.path);
-    const name = ` ${sanitise(shown)} `;
+    const name = ` ${oneLine(shown)} `;
     const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
     const jump = this.jump ? ' JUMP ' : '';
     const nowrap = this.wrap ? '' : ' NOWRAP ';
