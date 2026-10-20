@@ -2,7 +2,8 @@
 export const USAGE = `usage: scribe [options] FILE
 
   FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code:
-  shell for .sh, .bash, .zsh, startup files such as .bashrc, or a shell #! line; plain text otherwise
+  YAML for .yaml and .yml; shell for .sh, .bash, .zsh, startup files such as .bashrc, or a shell #!
+  line; plain text otherwise
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)

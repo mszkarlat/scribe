@@ -44,7 +44,7 @@ export function parseMarkdown(source: string): Root {
 const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn']);
 
 /** Extensions shown as highlighted code, with the fence language they highlight as. */
-const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh' };
+const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh', yaml: 'yaml', yml: 'yaml' };
 
 /** Shell startup files, which have no extension and seldom a `#!` line. */
 const SHELL_DOTFILES: Readonly<Record<string, string>> = {

@@ -39,7 +39,7 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 
 ## Other files
 
-- [ ] More languages by extension (the table in `src/document.ts`): Python, JS/TS, JSON, YAML, TOML, Dockerfile, Makefile
+- [ ] More languages by extension (the table in `src/document.ts`): Python, JS/TS, JSON, TOML, Dockerfile, Makefile
 - [ ] A script over 64 KB is shown plain (the per-block highlight cap); highlight a whole-file view in chunks
 
 ## Reading

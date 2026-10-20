@@ -23,6 +23,10 @@ describe('file kind', () => {
     expect(codeLanguage('x.BASH', '')).toBe('bash');
     expect(codeLanguage('rc.zsh', '')).toBe('zsh');
   });
+  it('shows .yaml and .yml as YAML', () => {
+    expect(codeLanguage('config.yaml', '')).toBe('yaml');
+    expect(codeLanguage('.github/workflows/ci.YML', '#!/bin/sh\n')).toBe('yaml');
+  });
   it('shows shell startup files as shell, with or without a #! line', () => {
     expect(codeLanguage('/home/me/.bashrc', 'alias ll="ls -l"\n')).toBe('bash');
     expect(codeLanguage('.bash_profile', '')).toBe('bash');
@@ -50,6 +54,24 @@ describe('file kind', () => {
     expect(text.some(l => l.includes('│ # Notes'))).toBe(true);
     expect(text.some(l => l.includes('│ * not a list'))).toBe(true);
     expect(fenceLanguages(parseFile('NOTES', 'x'))).toEqual([PLAIN_TEXT]);
+  });
+});
+
+describe('YAML file', () => {
+  const YAML = '# settings\nname: CI\njobs:\n  - build # first\n  - test\n';
+  it('keeps comments and list items as they are', () => {
+    const rows = lay('ci.yml', YAML).filter(l => l.code).map(l => l.text);
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toContain('│ # settings');
+    expect(rows[3]).toContain('│   - build # first');
+  });
+  it('is highlighted: keys, values and comments', async () => {
+    const hl = new Highlighter();
+    const tree = parseFile('ci.yml', YAML);
+    await hl.ensure(fenceLanguages(tree).map(l => hl.resolve(l)!));
+    const text = layout(tree, { width: 80, color: true, highlight: hl.highlight }).map(l => l.text).join('\n');
+    expect(text).toMatch(/\x1b\[2m# settings/);
+    expect(text).toMatch(/\x1b\[\d+mname\x1b\[0m: \x1b\[\d+mCI/);
   });
 });
 
