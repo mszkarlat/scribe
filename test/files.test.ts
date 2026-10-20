@@ -48,11 +48,9 @@ describe('file kind', () => {
     expect(codeLanguage('NOTES', '# Notes\n')).toBe(PLAIN_TEXT);
     expect(codeLanguage('notes.txt', '# Notes\n')).toBe(PLAIN_TEXT);
   });
-  it('shows plain text as it is, unhighlighted, in a frame', () => {
+  it('shows plain text as it is, unhighlighted, with no frame', () => {
     const text = lay('NOTES', '# Notes\n\n* not a list\n').map(l => l.text);
-    expect(text[1]).toContain('─ text ─');
-    expect(text.some(l => l.includes('│ # Notes'))).toBe(true);
-    expect(text.some(l => l.includes('│ * not a list'))).toBe(true);
+    expect(text.slice(1)).toEqual(['  # Notes', '', '  * not a list']);
     expect(fenceLanguages(parseFile('NOTES', 'x'))).toEqual([PLAIN_TEXT]);
   });
 });
@@ -62,8 +60,8 @@ describe('YAML file', () => {
   it('keeps comments and list items as they are', () => {
     const rows = lay('ci.yml', YAML).filter(l => l.code).map(l => l.text);
     expect(rows).toHaveLength(5);
-    expect(rows[0]).toContain('│ # settings');
-    expect(rows[3]).toContain('│   - build # first');
+    expect(rows[0]).toBe('  # settings');
+    expect(rows[3]).toBe('    - build # first');
   });
   it('is highlighted: keys, values and comments', async () => {
     const hl = new Highlighter();
@@ -86,6 +84,7 @@ describe('shell script', () => {
     const text = lay('script.sh', SCRIPT).map(l => l.text);
     expect(text.join('\n')).toMatchSnapshot();
     expect(text.some(l => l.includes('━'))).toBe(false); // no heading rules
+    expect(text.some(l => /[╭╰│]/.test(l))).toBe(false); // no frame
     expect(text.filter(l => l.includes('    git'))).toHaveLength(1);
   });
   it('is highlighted', async () => {
@@ -104,6 +103,9 @@ describe('shell script', () => {
     expect(rows.map(i => exact[i])).toEqual(Array.from({ length: count }, (_, k) => k + 1));
     expect(lines[rows[13]!]!.text).toContain('local name="$1"'); // line 14
   });
+  it('keeps the frame on fences inside markdown', () => {
+    expect(lay('a.md', '```sh\necho a\n```\n').map(l => l.text).join('\n')).toContain('╭─ sh');
+  });
   it('maps soft-wrapped continuations to their line', () => {
     const lines = lay('script.sh', SCRIPT, 40);
     const exact = exactLines(lines);
@@ -120,9 +122,9 @@ describe('shell script', () => {
   });
   it('handles CR LF, no final newline, and an empty file', () => {
     expect(lay('a.sh', 'echo a\r\necho b').filter(l => l.kind === 'code' && l.code).map(l => l.text.trim()))
-      .toEqual(['│ echo a                                                                   │', '│ echo b                                                                   │']);
+      .toEqual(['echo a', 'echo b']);
     const exact = exactLines(lay('a.sh', 'echo a\r\necho b'));
-    expect(exact.filter(x => x !== null)).toEqual([1, 1, 2, 2]);
+    expect(exact.filter(x => x !== null)).toEqual([1, 2]);
     expect(lay('empty.sh', '').filter(l => l.code)).toEqual([]);
   });
   it('is searchable', () => {

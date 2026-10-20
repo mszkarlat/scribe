@@ -32,11 +32,11 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 
 ## Other files
 
-- [ ] `scribe` on a `.sh` file shows it as one framed, highlighted `sh` block: `#` comments stay comments (no headings or rules), indentation and line breaks are kept.
+- [ ] `scribe` on a `.sh` file shows it as highlighted `sh` code with no frame or label: `#` comments stay comments (no headings or rules), indentation and line breaks are kept.
 - [ ] A script with no extension and a `#!/usr/bin/env bash` line is shown the same way, labelled `bash`.
 - [ ] `scribe ~/.bashrc` (no `#!` line) is highlighted as `bash`; `~/.zshrc` as `zsh`.
 - [ ] A `.yaml` or `.yml` file (try `.github/workflows/ci.yml`) is highlighted as `yaml`: keys, values and `#` comments in different colours, list items and indentation kept.
-- [ ] A `.txt` file or a file with no extension and no shell `#!` is shown as-is in a `text` frame, unhighlighted: `#` lines and `*` lines are not turned into headings or lists.
+- [ ] A `.txt` file or a file with no extension and no shell `#!` is shown as-is with no frame, unhighlighted: `#` lines and `*` lines are not turned into headings or lists.
 - [ ] In a script, `e` opens the editor at the line on screen, and an edit marks exactly the changed line.
 
 ## Search

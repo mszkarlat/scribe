@@ -18,14 +18,34 @@ export interface CodeRow {
 /** Natural width of the widest line. */
 const widest = (lines: readonly Segment[][]): number => maxOf(lines.map(segmentsWidth));
 
-export function renderCode(value: string, lang: string | null, width: number, highlight: HighlightFn | undefined, wrap = true): CodeRow[] {
+export function renderCode(value: string, lang: string | null, width: number, highlight: HighlightFn | undefined, wrap = true, bare = false): CodeRow[] {
   const source = sanitise(value).split('\n').map(l => expandTabs(l));
   const code = source.join('\n');
   let lines: Segment[][] | null = null;
   if (lang && highlight) lines = highlight(code, lang);
   if (!lines) lines = source.map(l => [seg(l, PLAIN)]);
   if (value === '') lines = [];
+  if (bare) return bareLines(lines, width, wrap);
   return frameLines(lines, lang ? lang.trim() : '', width, wrap);
+}
+
+/**
+ * Pre-styled lines with no frame or label, for a whole file shown as code: long lines wrap with a
+ * continuation marker, or, with `wrap` off, keep their natural width (the viewer scrolls them).
+ */
+function bareLines(lines: Segment[][], width: number, wrap: boolean): CodeRow[] {
+  const w = Math.max(1, width);
+  const contW = textWidth(CONTINUATION);
+  const out: CodeRow[] = [];
+  for (const l of lines) {
+    const pieces = wrap && w > contW + 4 ? splitByWidth(l, w, w - contW) : [l];
+    pieces.forEach((p, i) => {
+      const pw = segmentsWidth(p);
+      if (i === 0) out.push({ segs: p, code: { start: 0, end: pw, cont: false } });
+      else out.push({ segs: [seg(CONTINUATION, theme.codeContinuation), ...p], code: { start: contW, end: contW + pw, cont: true } });
+    });
+  }
+  return out;
 }
 
 /**

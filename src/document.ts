@@ -1,6 +1,6 @@
 // Parse a file into mdast: markdown, or source code shown whole as one code block.
 import { basename } from 'node:path';
-import type { Root, RootContent } from 'mdast';
+import type { Code, Root, RootContent } from 'mdast';
 import { unified, type Processor } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
@@ -79,8 +79,8 @@ export function codeLanguage(path: string, source: string): string | null {
 }
 
 /**
- * A whole file as one code block, so it gets the highlighting, frame, search, selection and
- * no-wrap of a fence. The node spans lines 1..N with one row per line, so `e`, change markers and
+ * A whole file as one code block, so it gets the highlighting, search, selection and
+ * no-wrap of a fence, without its frame. The node spans lines 1..N with one row per line, so `e`, change markers and
  * the reading position map row k to line k (no fence lines, see `exactLines`).
  */
 export function parseCode(source: string, lang: string): Root {
@@ -89,7 +89,8 @@ export function parseCode(source: string, lang: string): Root {
   const value = clean.endsWith('\n') ? clean.slice(0, -1) : clean;
   const lines = value === '' ? 1 : value.split('\n').length;
   const position = { start: { line: 1, column: 1 }, end: { line: lines, column: 1 } };
-  return { type: 'root', children: [{ type: 'code', lang, meta: null, value, position }], position };
+  // `bare`: shown without the frame and label a fence gets (see `renderCode`).
+  return { type: 'root', children: [{ type: 'code', lang, meta: null, value, position, data: { bare: true } as Code['data'] }], position };
 }
 
 /** Parse a file by its kind: markdown, or source code and plain text (see `codeLanguage`). */

@@ -227,7 +227,8 @@ function block(node: RootContent, width: number, ctx: Ctx, tight: boolean): SLin
     case 'code': {
       const lang = node.lang ?? null;
       if (lang && /^mermaid\b/i.test(lang)) return framedLeaf(diagram(node.value, width, ctx), 'diagram', node, ctx);
-      return framedLeaf(renderCode(node.value, lang, width, ctx.highlight, ctx.wrap), 'code', node, ctx);
+      const bare = (node.data as { bare?: boolean } | undefined)?.bare === true;
+      return framedLeaf(renderCode(node.value, lang, width, ctx.highlight, ctx.wrap, bare), 'code', node, ctx);
     }
 
     case 'table':
