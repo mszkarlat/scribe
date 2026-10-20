@@ -2,6 +2,7 @@
 import { basename } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
 import { listFiles, type FileList } from './files.js';
+import { foldName } from './finder.js';
 import { fitText, renderSegments, sanitise, seg, textWidth, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
 
@@ -56,12 +57,16 @@ export class Explorer {
     return (files.find(r => README.test(r.name)) ?? files.find(r => !r.name.startsWith('.')) ?? files[0])?.path ?? null;
   }
 
-  /** Put the cursor on `path`, opening the folders above it; with `height`, scrolled into view. */
-  select(path: string, height?: number): void {
+  /**
+   * Put the cursor on `path`, opening the folders above it; with `height`, scrolled into view.
+   * False when the tree has no such row (a file made after its folder was read): the cursor stays.
+   */
+  select(path: string, height?: number): boolean {
     this.tree.reveal(path);
     const i = this.rows.findIndex(r => r.path === path && r.kind !== 'error');
     if (i >= 0) this.cursor = i;
     if (height !== undefined) this.keepVisible(height);
+    return i >= 0;
   }
 
   /** Every file under the root, for the find-a-file box: listed once, again after `refresh`. */
@@ -92,10 +97,10 @@ export class Explorer {
    * wrapping round. Only rows on the tree are searched: closed folders are not read.
    */
   step(dir: 1 | -1, height: number): ExplorerFound {
-    const needle = this.query.toLowerCase();
+    const needle = foldName(this.query);
     const matches: number[] = [];
     this.rows.forEach((r, i) => {
-      if (r.kind !== 'error' && r.name.toLowerCase().includes(needle)) matches.push(i);
+      if (r.kind !== 'error' && foldName(r.name).includes(needle)) matches.push(i);
     });
     if (!needle || !matches.length) return { action: {}, index: -1, total: 0, wrapped: false };
     let k = dir > 0 ? matches.findIndex(i => i > this.cursor) : matches.findLastIndex(i => i < this.cursor);

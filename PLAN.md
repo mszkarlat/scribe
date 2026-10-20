@@ -330,6 +330,34 @@ Three Opus reviewers covered the session lifecycle, security and filesystem, and
 - Status messages go through `oneLine`, so a line break in an error message (a file name with a newline) cannot push the rows down.
 - The regression reviewer compared piped output across 240 runs and interactive frames screen by screen against the build before browse mode. The only changes were the intended ones.
 
+### Explorer search and find a file (2026-10-20)
+
+- **`/` `n` `N` in the explorer** search the names on the tree (open folders only), ignoring case. This search is separate from the document's: its term lives in `Explorer.query` and is not drawn. `searchTarget` records which pane opened the shared `/` prompt. With no name search active, `n` / `N` step the document's search, and Esc ends the name search and then does its usual clearing.
+- **Find a file** (`o` while the explorer has the keys, `p` anywhere in browse mode) is a box listing every file under the folder, narrowed by file name as you type (`src/explorer/finder.ts`). Enter shows the file, reveals it in the tree and gives the keys to the viewer. The list comes from `src/explorer/files.ts`:
+  - **In a git work tree**, the list comes from `git ls-files`: tracked files (`--stage`, so submodules can be dropped by their mode) minus deleted ones (`--deleted`), plus untracked files that are not ignored (nested repos, listed with a trailing `/`, are dropped). So `.gitignore` decides what is too heavy to list, not a list of names.
+  - **Elsewhere**, or when git lists nothing (a folder git ignores, such as a package under `node_modules`), the folders are walked breadth first. Only regular files are listed, `.git` and `node_modules` are skipped, and symlinks are not followed.
+  - **At most 50,000 files** are listed; the box says when it stopped early. The list is made on the first use and kept until `r` in the explorer.
+  - **Git is run safely in a repo that is only being browsed.** `-c core.fsmonitor=false` stops a cloned repo's config from running a program, and `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` and `GIT_COMMON_DIR` are removed from git's environment, so a variable set by a git hook cannot list another repo.
+  - **Quitting stops a listing in flight** (`AbortSignal`). Scribe exits by letting the event loop drain, so a walk still running would keep it alive.
+
+### Review fixes, explorer search and find a file (2026-10-20)
+
+Two Opus reviewers covered the file lister and the viewer wiring and found 6 medium issues and 8 low ones; none was high.
+
+- **The lister:**
+  - Submodules and nested repos were offered as files.
+  - Deleted, uncommitted files were listed.
+  - An inherited `GIT_DIR` listed another repo.
+  - A browsed folder deleted mid-session showed "0 files" instead of an error.
+  - A symlink to a folder was listed as a file.
+  - Names are now compared after Unicode composition (NFC), so `café` typed matches a name macOS stored decomposed.
+- **The viewer:**
+  - Picking a file made after its folder was opened left the explorer's cursor on another file; the tree is now read again when the pick is not in it.
+  - Two help rows were cut at 80 columns; descriptions are kept to 49 characters.
+  - A `/` prompt opened in the explorer no longer searches it after a resize has hidden it.
+  - `n` / `N` with no name search step the document's search instead of saying "no search".
+  - A long query in the find box keeps its end on screen.
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.

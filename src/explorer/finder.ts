@@ -2,6 +2,14 @@
 // selected one. Drawing and keys are the viewer's; this holds only the state.
 import type { FileList } from './files.js';
 
+/**
+ * A name as compared: composed (macOS may store `é` as `e` plus an accent, a typed one is one
+ * character) and lower-cased.
+ */
+export function foldName(name: string): string {
+  return name.normalize('NFC').toLowerCase();
+}
+
 export class Finder {
   query = '';
   /** Index into `matches` of the selected file. */
@@ -19,7 +27,7 @@ export class Finder {
 
   setList(list: FileList): void {
     this.list = list;
-    this.names = list.paths.map(p => p.slice(p.lastIndexOf('/') + 1).toLowerCase());
+    this.names = list.paths.map(p => foldName(p.slice(p.lastIndexOf('/') + 1)));
     this.filter();
   }
 
@@ -49,7 +57,7 @@ export class Finder {
   }
 
   private filter(): void {
-    const needle = this.query.toLowerCase();
+    const needle = foldName(this.query);
     const matches: number[] = [];
     this.names.forEach((name, i) => {
       if (name.includes(needle)) matches.push(i);

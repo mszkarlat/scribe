@@ -1,4 +1,4 @@
-// Every file under the browsed folder, for the find-a-file box (`p`). In a git work tree git
+// Every file under the browsed folder, for the find-a-file box (`o` / `p`). In a git work tree git
 // lists them, skipping what `.gitignore` ignores (node_modules, build output, caches); elsewhere
 // the folders are walked, skipping `.git` and `node_modules`. Either way at most `limit` files.
 import { spawn } from 'node:child_process';
@@ -19,6 +19,15 @@ export const FILE_LIMIT = 50_000;
 /** Folders never walked outside a git repo: too large to be worth a search. */
 const SKIPPED = new Set(['.git', 'node_modules']);
 
+/** A submodule's entry in git's index: a folder, not a file. */
+const GITLINK_MODE = '160000';
+
+/**
+ * Git variables that point git at another repo or index. Inherited from a shell or a git hook
+ * (`GIT_DIR` is set while one runs), they would list some other repo's files as this folder's.
+ */
+const REPO_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'];
+
 /** Aborting `signal` stops the listing (git is killed, the walk ends) and rejects. */
 export async function listFiles(root: string, signal: AbortSignal, limit = FILE_LIMIT): Promise<FileList> {
   const fromGit = await gitFiles(root, limit, signal);
@@ -28,14 +37,44 @@ export async function listFiles(root: string, signal: AbortSignal, limit = FILE_
 }
 
 /**
- * Tracked and untracked files that are not ignored, as git lists them; null when `root` is not
- * in a git work tree (or git is not installed, or refuses a repo owned by someone else).
+ * Tracked files still on disk and untracked files that are not ignored, as git lists them; null
+ * when `root` is not in a git work tree (or git is not installed, or refuses a repo owned by
+ * someone else). Submodules and nested repos are left out: they are folders, and git does not
+ * list what is inside them.
  */
 export async function gitFiles(root: string, limit: number, signal?: AbortSignal): Promise<FileList | null> {
-  // The repo is only being browsed: nothing in its config may run a program (core.fsmonitor can).
-  const args = ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'];
-  const child = spawn('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) });
+  // `--stage` gives each entry's mode: "100644 <hash> 0\tpath".
+  const staged = await runGit(root, ['ls-files', '-z', '--stage'], limit, signal);
+  if (!staged) return null;
+  const deleted = await runGit(root, ['ls-files', '-z', '--deleted'], limit, signal);
+  const others = await runGit(root, ['ls-files', '-z', '--others', '--exclude-standard'], limit, signal);
+  if (!deleted || !others) return null;
+  const gone = new Set(deleted.entries);
+
   const paths: string[] = [];
+  for (const entry of staged.entries) {
+    const tab = entry.indexOf('\t');
+    const path = entry.slice(tab + 1);
+    if (entry.startsWith(GITLINK_MODE) || gone.has(path)) continue;
+    // A file in a merge conflict is listed once per stage, one after another.
+    if (path === paths[paths.length - 1]) continue;
+    paths.push(path);
+  }
+  for (const path of others.entries) {
+    // A nested repo is listed as its folder, with a trailing slash.
+    if (!path.endsWith('/')) paths.push(path);
+  }
+  const partial = staged.partial || others.partial || paths.length > limit;
+  return { paths: paths.slice(0, limit), from: 'git', partial };
+}
+
+/** One `git` run's NUL-separated output, at most `limit` entries; null when there is no work tree. */
+async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal): Promise<{ entries: string[]; partial: boolean } | null> {
+  const env = { ...process.env };
+  for (const name of REPO_VARIABLES) delete env[name];
+  // The repo is only being browsed: nothing in its config may run a program (core.fsmonitor can).
+  const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) });
+  const entries: string[] = [];
   let partial = false;
   let rest = '';
   let stderr = '';
@@ -46,30 +85,32 @@ export async function gitFiles(root: string, limit: number, signal?: AbortSignal
     const parts = (rest + chunk).split('\0');
     rest = parts.pop()!;
     for (const p of parts) {
-      // A file in a merge conflict is listed once per stage, one after another.
-      if (p === paths[paths.length - 1]) continue;
-      if (paths.length >= limit) {
+      if (entries.length >= limit) {
         partial = true;
         child.kill();
         return;
       }
-      paths.push(p);
+      entries.push(p);
     }
   });
   child.stderr.on('data', (chunk: string) => { stderr += chunk; });
-  const result = await new Promise<{ code: number | null } | { missing: true }>((resolve, reject) => {
+  const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null } | { missing: true }>((resolve, reject) => {
     child.on('error', err => {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') resolve({ missing: true });
       else reject(err);
     });
-    child.on('close', code => resolve({ code }));
+    child.on('close', (code, sig) => resolve({ code, signal: sig }));
   });
+  // ENOENT is also what a missing `root` gives: the walk then reports it.
   if ('missing' in result) return null;
-  if (partial) return { paths, from: 'git', partial: true };
+  if (partial) return { entries, partial: true };
   // 128: not a git work tree (or one git will not read).
   if (result.code === 128) return null;
-  if (result.code !== 0) throw new Error(`git ls-files failed: ${stderr.trim() || `exit ${result.code}`}`);
-  return { paths, from: 'git', partial: false };
+  if (result.code !== 0) {
+    const how = result.signal ? `killed by ${result.signal}` : `exit ${result.code}`;
+    throw new Error(`git ls-files failed: ${stderr.trim() || how}`);
+  }
+  return { entries, partial: false };
 }
 
 /** Breadth first, so a limit reached leaves out the deepest files rather than whole top folders. */
@@ -83,8 +124,10 @@ export async function walkFiles(root: string, limit: number, signal?: AbortSigna
     try {
       entries = await readdir(join(root, rel), { withFileTypes: true });
     } catch (err) {
-      // An unreadable folder, or one gone since its parent was read, has no files to find (the
-      // explorer shows why when it is opened). Anything else is a fault and is reported.
+      // The browsed folder itself unreadable or gone is a fault, reported in the box.
+      if (rel === '') throw err;
+      // A folder below it that is unreadable, or gone since its parent was read, has no files to
+      // find (the explorer shows why when it is opened). Anything else is a fault too.
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT' || code === 'ENOTDIR') continue;
       throw err;
@@ -92,11 +135,13 @@ export async function walkFiles(root: string, limit: number, signal?: AbortSigna
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of entries) {
       const path = rel ? `${rel}/${e.name}` : e.name;
-      // Symlinked folders are not followed: a link back up would loop.
       if (e.isDirectory()) {
         if (!SKIPPED.has(e.name)) queue.push(path);
         continue;
       }
+      // Regular files only: a symlink may point at a folder (and is not followed: it could loop),
+      // and a pipe or socket has nothing to read.
+      if (!e.isFile()) continue;
       if (paths.length >= limit) return { paths, from: 'walk', partial: true };
       paths.push(path);
     }

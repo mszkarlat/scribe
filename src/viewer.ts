@@ -59,16 +59,17 @@ export const ESC_HINT = 'press q to quit';
 
 /** Browse mode's keys, shown at the top of the help. */
 const EXPLORER_HELP: [string, string][] = [
-  ['Tab  t  o p', 'explorer: switch focus; hide it; find a file by name'],
+  ['Tab  t  o p', 'explorer: focus; hide; find a file by name'],
   ['j k h l Enter space', 'explorer: move (shows the file); close / open'],
 ];
 
-// Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal.
+// Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal. And to
+// 80 columns: a description is at most 49 characters.
 const HELP: [string, string][] = [
   ['j k ↓ ↑', 'scroll one line'],
   ['d u  space b PgDn PgUp', 'half page / page, down / up'],
   ['g G Home End', 'top / bottom'],
-  ['/ n N', 'search; next / previous match (in the explorer: names)'],
+  ['/ n N', 'search; next / previous match (explorer: names)'],
   ['1-999', 'during a search: type a match\'s number to jump'],
   ['o [ ]', 'outline (in the file); previous / next heading'],
   ['f', 'number the links on screen, type one to open it'],
@@ -662,15 +663,15 @@ export class Viewer {
         this.paint();
         return true;
       case 'n': case 'N':
-        if (!explorer.query) { this.notify('no search: press / to search'); return true; }
+        // With no name search, n / N step the document's search as they do elsewhere.
+        if (!explorer.query) return false;
         this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.bodyHeight));
         return true;
       case 'escape':
-        // Esc clears the explorer's search first; with none, it acts as in the document.
-        if (!explorer.query) return false;
+        // The name search is not drawn: Esc ends it and goes on to clear what is (the document's
+        // search, a selection, change marks), so no press is spent on something invisible.
         explorer.query = '';
-        this.paint();
-        return true;
+        return false;
     }
     return false;
   }
@@ -752,8 +753,14 @@ export class Viewer {
     const rel = finder.selected();
     if (!rel) return;
     this.closeFinder();
-    const path = join(this.explorer!.tree.root, rel);
-    this.explorer!.select(path, this.bodyHeight);
+    const explorer = this.explorer!;
+    const path = join(explorer.tree.root, rel);
+    // A file made after its folder was read is not in the tree yet: read the folders again, or
+    // the cursor would stay on another file (and `e` would come back to that one).
+    if (!explorer.select(path, this.bodyHeight)) {
+      explorer.refresh(this.bodyHeight);
+      explorer.select(path, this.bodyHeight);
+    }
     this.explorerAction({ preview: path, focusViewer: true });
   }
 
@@ -1068,7 +1075,8 @@ export class Viewer {
     if (key.name === 'enter') {
       this.mode = 'normal';
       const q = this.prompt;
-      if (this.searchTarget === 'explorer') return this.findInExplorer(q);
+      // Opened in the explorer, but the window may have narrowed since and hidden it.
+      if (this.searchTarget === 'explorer' && this.explorerFocused) return this.findInExplorer(q);
       if (!q) { this.clearSearch(); return this.paint(); }
       this.setMatches(q, true);
       if (!this.search!.matches.length) {
@@ -1434,7 +1442,8 @@ export class Viewer {
       count = `${finder.matches.length.toLocaleString('en')} of ${list.paths.length.toLocaleString('en')} files${limit}`;
     }
     // The query is typed text: nothing in it reaches the terminal raw. The plain cell is the cursor.
-    const prompt = ` find: ${oneLine(finder.query)}`;
+    // Keep the end of a long query (where the typing happens) on screen, as the search prompt does.
+    const prompt = ` find: ${fitTail(oneLine(finder.query), Math.max(1, inner - 8 - 1 - textWidth(count) - 2))}`;
     const gap = Math.max(1, inner - textWidth(prompt) - 1 - textWidth(count) - 1);
     const rows: Segment[][] = [[seg(prompt, theme.helpBox), seg(' ', PLAIN), seg(' '.repeat(gap) + count + ' ', theme.helpBox)]];
     for (let k = 0; k < visible; k++) {

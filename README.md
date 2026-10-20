@@ -57,7 +57,7 @@ When browsing a folder:
 | `l` `→` `Enter` `space` | in the explorer: open a folder (`l` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
 | `h` `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
 | `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
-| `/` `n` `N` | in the explorer: search file and folder names (in open folders), ignoring case; next / previous match. `Esc` clears it |
+| `/` `n` `N` | in the explorer: search file and folder names (in open folders), ignoring case; next / previous match. `Esc` ends it (and clears the file's search too) |
 
 Every other key acts on the file shown, whichever side has the keys. A search stays when another file is shown, so a term can be followed from file to file. Positions are remembered per file as usual.
 

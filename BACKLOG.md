@@ -133,4 +133,6 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] Browse mode: follow mode stays on (or paused) across file switches; decide whether a new file should reset it
 - [ ] Browse mode: at a window height of 2 rows or less, the explorer shows only its header (the cursor is not visible)
 - [ ] Browse mode: the explorer does not watch folders; `r` in the explorer reads them again
+- [ ] Find a file: files inside submodules and nested repos are not listed (git does not list them); walk those folders, or run `git ls-files` in each
+- [ ] Find a file: matches are in path order; rank names that start with the query, or match exactly, first
 - [ ] `c` sends the whole file as one OSC 52 write: megabytes of base64 for a large file, which tmux and some terminals truncate or stall on (the clipboard tool still gets it). Send OSC 52 only below a size limit when a tool exists

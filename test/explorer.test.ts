@@ -180,7 +180,35 @@ describe('find a file (p)', () => {
     expect((await listFiles(join(root, 'node_modules'), new AbortController().signal)).paths).toEqual(['pkg/readme.md']);
   });
 
+  it('leaves out deleted files and nested repos, and ignores a GIT_DIR inherited from the shell', async () => {
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, stdio: 'ignore' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'x');
+    rmSync(join(root, 'file2.md'));
+    mkdirSync(join(root, 'nested'));
+    execFileSync('git', ['init', '-q'], { cwd: join(root, 'nested') });
+    writeFileSync(join(root, 'nested', 'n.md'), '');
+    const other = mkdtempSync(join(tmpdir(), 'scribe-other-'));
+    execFileSync('git', ['init', '-q'], { cwd: other });
+    vi.stubEnv('GIT_DIR', join(other, '.git'));
+    try {
+      const list = await gitFiles(root, 1000);
+      expect(list?.paths).toContain('README.md');
+      expect(list?.paths).not.toContain('file2.md');
+      expect(list?.paths.some(p => p.startsWith('nested'))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a browsed folder that is gone instead of listing nothing', async () => {
+    await expect(listFiles(join(root, 'gone'), new AbortController().signal)).rejects.toThrow(/ENOENT/);
+  });
+
   it('outside a repo walks the folders, skipping .git and node_modules, up to the limit', async () => {
+    symlinkSync(join(root, 'docs'), join(root, 'linked')); // a link to a folder is not a file
     mkdirSync(join(root, 'node_modules'));
     writeFileSync(join(root, 'node_modules', 'x.md'), '');
     writeFileSync(join(root, '.git', 'config'), '');
@@ -298,10 +326,15 @@ describe('viewer in browse mode', () => {
     expect(select).toHaveBeenLastCalledWith(join(root, 'file2.md'));
     key('n');
     expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
-    key('escape'); // clears the explorer's search only
-    expect(any.search?.matches.length).toBe(80);
+    // With the explorer's search ended, n steps the document's search again.
+    const explorer = (any as unknown as { explorer: Explorer }).explorer;
+    explorer.query = '';
+    const doc = any.search as unknown as { current: number };
+    const before = doc.current;
+    const calls = select.mock.calls.length;
     key('n');
-    expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
+    expect(doc.current).toBe(before + 1);
+    expect(select.mock.calls.length).toBe(calls);
   });
 
   it('p finds a file anywhere: Enter shows it, reveals it in the tree and gives the keys to the viewer', async () => {
@@ -316,6 +349,19 @@ describe('viewer in browse mode', () => {
     expect(select).toHaveBeenLastCalledWith(join(root, 'docs', 'deep', 'x.sh'));
     expect(explorer.current?.path).toBe(join(root, 'docs', 'deep', 'x.sh'));
     expect(any.focus).toBe('viewer');
+  });
+
+  it('the help fits an 80-column terminal: no row is cut', () => {
+    const { any } = browse();
+    const screen = (any as unknown as { screen: { out: { columns: number | undefined } } }).screen;
+    const saved = screen.out.columns;
+    screen.out.columns = 80;
+    const body: string[] = [];
+    (any as unknown as { overlayHelp(b: string[]): void }).overlayHelp(body);
+    screen.out.columns = saved;
+    const rows = body.map(stripAnsi).filter(r => r.includes('│'));
+    expect(rows.length).toBeGreaterThan(10);
+    for (const r of rows) expect(r.trimEnd().endsWith(' │')).toBe(true);
   });
 
   it('asks for the file under the cursor even when it is shown, so a load in flight is cancelled', () => {
