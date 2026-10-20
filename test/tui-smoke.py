@@ -862,7 +862,11 @@ key(b'k', 0.5)
 checks['browse: k shows the file under the cursor'] = row_of('BROWSE-YAML') >= 0 and 'notes.yaml' in last_frame()[-1]
 key(b'k', 0.5)
 checks['browse: a binary file shows a notice'] = row_of('binary file') >= 0
-key(b'g', 0.2); key(b'l', 0.2); key(b'j', 0.5)
+key(b'g', 0.2); key(b' ', 0.3)
+checks['browse: space opens a folder'] = row_of('▾ sub') >= 0
+key(b' ', 0.3)
+checks['browse: space again closes it'] = row_of('▸ sub') >= 0 and row_of('▾ sub') < 0
+key(b'l', 0.2); key(b'j', 0.5)
 checks['browse: l opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in last_frame()[-1]
 key(b'c', 0.3)
 checks['browse: c copies the whole file over OSC 52'] = base64.b64encode(b'# BROWSE-INNER\n') in out and 'copied the whole file' in last_frame()[-1]

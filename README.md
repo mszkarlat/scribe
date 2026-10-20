@@ -53,7 +53,7 @@ When browsing a folder:
 | `Tab` | move the keys between the explorer and the file (a click in either does the same) |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
 | `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
-| `l` `→` `Enter` | in the explorer: open a folder (`l` on an open folder steps into it, `Enter` closes it); on a file, move the keys to it |
+| `l` `→` `Enter` `space` | in the explorer: open a folder (`l` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
 | `h` `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
 | `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
 

@@ -59,7 +59,7 @@ export const ESC_HINT = 'press q to quit';
 /** Browse mode's keys, shown at the top of the help. */
 const EXPLORER_HELP: [string, string][] = [
   ['Tab  t', 'explorer: switch focus to / from it; hide it'],
-  ['j k h l Enter', 'explorer: move (shows the file); close / open'],
+  ['j k h l Enter space', 'explorer: move (shows the file); close / open'],
 ];
 
 // Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal.

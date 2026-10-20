@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows an explorer on the left, a collapsible tree of every file and folder, and the file under its cursor on the right as the cursor moves. Tab moves the keys between the two, `t` hides the explorer.
+Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows an explorer on the left, a collapsible tree of every file and folder, and the file under its cursor on the right as the cursor moves. Tab moves the keys between the two, `t` hides the explorer. In the explorer, `space` opens and closes a folder, as Enter does.
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 

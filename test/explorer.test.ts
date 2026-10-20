@@ -91,6 +91,19 @@ describe('explorer pane', () => {
     expect(e.key('q', 20)).toBeNull(); // not the explorer's: the viewer handles it
   });
 
+  it('space acts as Enter: it opens and closes a folder, and moves the keys to a file', () => {
+    const e = new Explorer(root);
+    e.select(join(root, 'docs'));
+    e.key(' ', 20);
+    expect(e.rows.some(r => r.name === 'guide.md')).toBe(true);
+    expect(e.current?.name).toBe('docs'); // not paged down
+    e.key(' ', 20);
+    expect(e.rows.some(r => r.name === 'guide.md')).toBe(false);
+    e.key(' ', 20);
+    e.select(join(root, 'docs', 'guide.md'));
+    expect(e.key(' ', 20)).toEqual({ focusViewer: true });
+  });
+
   it('keeps the cursor on screen and draws exactly the width asked for', () => {
     for (let i = 0; i < 30; i++) writeFileSync(join(root, `f${String(i).padStart(2, '0')}-${'long'.repeat(5)}.md`), '');
     const e = new Explorer(root);

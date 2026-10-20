@@ -80,7 +80,7 @@ export class Explorer {
       case 'k': case 'up': return this.moveTo(this.cursor - 1, height);
       case 'd': return this.moveTo(this.cursor + Math.floor(page / 2), height);
       case 'u': return this.moveTo(this.cursor - Math.floor(page / 2), height);
-      case ' ': case 'pgdn': return this.moveTo(this.cursor + page, height);
+      case 'pgdn': return this.moveTo(this.cursor + page, height);
       case 'b': case 'pgup': return this.moveTo(this.cursor - page, height);
       case 'g': case 'home': return this.moveTo(0, height);
       case 'G': case 'end': return this.moveTo(this.rows.length - 1, height);
@@ -94,7 +94,8 @@ export class Explorer {
           return next && next.depth > row.depth ? this.moveTo(this.cursor + 1, height) : {};
         }
         return row?.kind === 'file' ? { focusViewer: true } : {};
-      case 'enter':
+      // Space acts as Enter here (fold a folder in one key), not as page down.
+      case 'enter': case ' ':
         this.keepVisible(height);
         if (row?.kind === 'dir') { if (row.open) this.tree.collapse(row.path); else this.tree.expand(row.path); return {}; }
         return row?.kind === 'file' ? { focusViewer: true } : {};
