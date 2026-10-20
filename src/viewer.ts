@@ -696,7 +696,7 @@ export class Viewer {
 
   // ---- browse mode: find a file by name ----
 
-  /** `p`: the find-a-file box over the window; the files are listed in the background. */
+  /** `o` (explorer) or `p`: the find-a-file box over the window; the files are listed in the background. */
   private openFinder(): void {
     const finder = new Finder();
     this.finder = finder;
@@ -1061,12 +1061,13 @@ export class Viewer {
 
   /** Pasted text goes into the search prompt (its first line) and nowhere else: it is never keystrokes. */
   private onPaste(text: string): void {
+    const line = sanitise(text.split('\n')[0]!.replace(/\t/g, ' '));
     if (this.mode === 'finder' && this.finder) {
-      this.finder.setQuery(this.finder.query + sanitise(text.split('\n')[0]!.replace(/\t/g, ' ')));
+      this.finder.setQuery(this.finder.query + line);
       return this.paint();
     }
     if (this.mode !== 'search') return;
-    this.prompt += sanitise(text.split('\n')[0]!.replace(/\t/g, ' '));
+    this.prompt += line;
     this.paint();
   }
 

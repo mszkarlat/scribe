@@ -1,4 +1,4 @@
-// The find-a-file box (`p` in browse mode): a query, the files whose name contains it, and the
+// The find-a-file box (`o` / `p` in browse mode): a query, the files whose name contains it, and the
 // selected one. Drawing and keys are the viewer's; this holds only the state.
 import type { FileList } from './files.js';
 
@@ -22,7 +22,7 @@ export class Finder {
   error: string | null = null;
   /** Indices into `list.paths` whose name contains the query, in list order. */
   matches: number[] = [];
-  /** Each path's file name, lower-cased once. */
+  /** Each path's file name, folded once (see `foldName`). */
   private names: string[] = [];
 
   setList(list: FileList): void {
