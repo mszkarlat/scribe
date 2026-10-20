@@ -35,9 +35,10 @@ To try it without installing: `npx scribe-md FILE.md`.
 | `f` | number the links on screen; type a number to open it (in-page links jump). Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML) and really are such a file: symlinks are resolved and checked, directories, app bundles and missing files are refused with the reason. HTML, SVG and CSV are not opened (they can run scripts or formulas) |
 | `w` | no-wrap mode: code blocks and tables keep their width instead of wrapping |
 | `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block on screen sideways |
+| `c` | copy the whole file to the clipboard, as it is on disk (the markdown source, not the rendered text) |
 | mouse drag | select text; it is copied to the clipboard on release. Double-click: word, triple-click: line |
-| `F` | follow mode: jump to the end on every change; scrolling up pauses it. Turns `C` off |
-| `C` | jump-to-change mode (badge `JUMP`): on every change, scroll to the first changed place unless part of it is already on screen. Turns `F` off |
+| `F` | follow mode: jump to the end on every change; scrolling up pauses it. Turns `J` off |
+| `J` | jump-to-change mode (badge `JUMP`): on every change, scroll to the first changed place unless part of it is already on screen. Turns `F` off |
 | `{` `}` | previous, next changed place (wraps around), in any mode, while change markers are shown |
 | `e` | edit the file in `$VISUAL` / `$EDITOR` (default `vi`) at the line being read (the last clicked line if it is on screen, else the top line); back in scribe on exit, reloaded, at the same place |
 | `r` | reload the file now |
@@ -60,7 +61,7 @@ Every other key acts on the file shown, whichever side has the keys. A search st
 
 The file is watched: edits from an editor or an agent show up in place with an `updated HH:MM:SS` marker, and your position is kept: the same code line stays at the top, or the same row inside a paragraph, table or diagram (the same, too, after a resize, `w`, a reload or a diagram arriving). In follow mode every re-layout keeps the end in view.
 
-Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched get a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`C`) scrolls to them on every change.
+Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched get a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`J`) scrolls to them on every change.
 
 Mermaid fences (flowcharts, state, sequence, class, ER, and C4 context/container/component diagrams) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere in the viewer, or with `--no-images`, flowcharts, state, sequence and C4 diagrams become a structured text listing (transitions grouped by state, elements grouped by boundary, one line per message); class and ER diagrams, and piped output, show the fence's source. Rendered images are cached under `$XDG_CACHE_HOME/scribe/`, which defaults to `~/.cache/scribe/`.
 

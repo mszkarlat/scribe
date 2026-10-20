@@ -391,8 +391,9 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | `d` `u` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
-| `F` | toggle follow mode (Phase 2); turns `C` off |
-| `C` | toggle jump-to-change mode (Phase 6); turns `F` off |
+| `F` | toggle follow mode (Phase 2); turns `J` off |
+| `J` | toggle jump-to-change mode (Phase 6; was `C` until 2026-10-20); turns `F` off |
+| `c` | copy the whole file, as on disk (2026-10-20) |
 | `{` `}` | previous / next changed place (Phase 6) |
 | `e` | edit in `$VISUAL` / `$EDITOR` at the line being read (Phase 5) |
 | `r` | force reload |

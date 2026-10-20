@@ -85,7 +85,7 @@ describe('q and Ctrl-C quit', () => {
   });
 });
 
-// Phase 6: change markers, jump-to-change mode (`C`) and stepping (`{` / `}`), driven without a terminal.
+// Phase 6: change markers, jump-to-change mode (`J`) and stepping (`{` / `}`), driven without a terminal.
 describe('change markers and jump to change', () => {
   const para = (i: number) => `Paragraph ${i} of the change test.`;
   const base = Array.from({ length: 80 }, (_, i) => para(i)).join('\n\n') + '\n';
@@ -134,7 +134,7 @@ describe('change markers and jump to change', () => {
   it('jump mode scrolls to the change a third of the way down, and not when it is visible', () => {
     vi.useFakeTimers();
     const { v, any, key, rowOf } = cv();
-    key('C');
+    key('J');
     expect(any.jump).toBe(true);
     const next = edit(base, 60, 'Paragraph sixty, edited.');
     v.update(parseMarkdown(next), next);
@@ -149,7 +149,7 @@ describe('change markers and jump to change', () => {
   it('jump mode does not yank the view while an overlay or a drag is active', () => {
     vi.useFakeTimers();
     const { v, any, key } = cv();
-    key('C');
+    key('J');
     key('?');
     const next = edit(base, 60, 'Paragraph sixty, edited.');
     v.update(parseMarkdown(next), next);
@@ -165,17 +165,17 @@ describe('change markers and jump to change', () => {
   it('F and C are mutually exclusive', () => {
     vi.useFakeTimers();
     const { any, key, msg } = cv();
-    key('C');
+    key('J');
     key('F');
     expect(any.jump).toBe(false);
     expect(any.follow).toBe('on');
     expect(msg()).toBe('follow on, jump to change off');
-    key('C');
+    key('J');
     expect(any.follow).toBe('off');
     expect(any.jump).toBe(true);
     key('k'); key('F'); key('k'); // follow paused
     expect(any.follow).toBe('paused');
-    key('C');
+    key('J');
     expect(any.follow).toBe('off');
   });
 
@@ -289,5 +289,33 @@ describe('status messages from document content', () => {
     expect(any.message).toBeNull();
     any.openLink('#two-1');
     expect(any.message?.text).toBe('no heading for #two-1');
+  });
+});
+
+describe('c copies the whole file', () => {
+  it('copies the source as on disk (not the rendered text) and says so; C no longer toggles jump mode', () => {
+    vi.useFakeTimers();
+    vi.stubEnv('SCRIBE_CLIPBOARD', 'osc52'); // never the real clipboard tool
+    const source = '# Title\n\nSome *emphasis* here.\n';
+    const v = new Viewer('test.md', parseMarkdown(source), { mouse: false, source });
+    v.relayout();
+    const any = v as unknown as { handle(k: object): void; message: { text: string } | null; screen: { write(s: string): void }; jump: boolean };
+    const written: string[] = [];
+    vi.spyOn(any.screen, 'write').mockImplementation(s => { written.push(s); });
+    any.handle({ kind: 'key', name: 'c' });
+    expect(written.join('')).toContain(Buffer.from(source).toString('base64'));
+    expect(any.message?.text).toBe(`copied the whole file, ${source.length} characters`);
+    any.handle({ kind: 'key', name: 'C' });
+    expect(any.jump).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
+  it('has nothing to copy for a notice', () => {
+    vi.useFakeTimers();
+    const v = new Viewer(null, parseMarkdown('*pick a file*'), { mouse: false });
+    v.relayout();
+    const any = v as unknown as { handle(k: object): void; message: { text: string } | null };
+    any.handle({ kind: 'key', name: 'c' });
+    expect(any.message?.text).toBe('nothing to copy');
   });
 });

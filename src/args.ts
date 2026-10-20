@@ -24,7 +24,7 @@ export const USAGE = `usage: scribe [options] FILE
 
 keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
       o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
-      F follow mode, C jump-to-change mode, { / } previous/next change, e edit in $VISUAL /
+      F follow mode, J jump-to-change mode, c copy the whole file, { / } previous/next change, e edit in $VISUAL /
       $EDITOR (default vi) at the line being read, r reload, ? help, q quit; drag with the mouse
       to select and copy. Lines changed on disk are marked in the left margin until Esc
 explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;

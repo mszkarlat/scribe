@@ -58,32 +58,30 @@ export const ESC_HINT = 'press q to quit';
 
 /** Browse mode's keys, shown at the top of the help. */
 const EXPLORER_HELP: [string, string][] = [
-  ['Tab', 'explorer: switch focus to / from it'],
-  ['t', 'explorer: hide / show it'],
-  ['j k h l Enter', 'explorer: move (shows the file), close / open'],
+  ['Tab  t', 'explorer: switch focus to / from it; hide it'],
+  ['j k h l Enter', 'explorer: move (shows the file); close / open'],
 ];
 
+// Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal.
 const HELP: [string, string][] = [
   ['j k ↓ ↑', 'scroll one line'],
-  ['d u', 'half page down / up'],
-  ['space b PgDn PgUp', 'page down / up'],
+  ['d u  space b PgDn PgUp', 'half page / page, down / up'],
   ['g G Home End', 'top / bottom'],
   ['/ n N', 'search; next / previous match'],
   ['1-999', 'during a search: type a match\'s number to jump'],
   ['o [ ]', 'outline; previous / next heading'],
   ['f', 'number the links on screen, type one to open it'],
-  ['mouse drag', 'select text, copied on release'],
-  ['double / triple click', 'select a word / a line'],
+  ['c', 'copy the whole file (its text as on disk)'],
+  ['drag, 2 / 3 clicks', 'select text / a word / a line; copied'],
   ['w', 'no-wrap: code and tables keep their width'],
   ['h l ← →', 'no-wrap: scroll the topmost wide block sideways'],
   ['F', 'follow mode: jump to the end on every change'],
-  ['C', 'jump mode: scroll to the change on every change'],
+  ['J', 'jump mode: scroll to the change on every change'],
   ['{ }', 'previous / next change (marked in the margin)'],
   ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
   ['r', 'reload the file'],
   ['?', 'toggle this help'],
-  ['Esc', 'cancel a number, clear selection or search, then'],
-  ['', 'change marks; close a prompt or box (never quits)'],
+  ['Esc', 'clear a number, selection, search, marks; close'],
   ['q Ctrl-C', 'quit'],
 ];
 
@@ -168,7 +166,7 @@ export class Viewer {
 
   // Change markers. `source` is what is on screen; every content change is diffed against it.
   private source: string;
-  /** Jump-to-change mode (`C`); mutually exclusive with follow mode. */
+  /** Jump-to-change mode (`J`); mutually exclusive with follow mode. */
   private jump = false;
   /** Hunks of the last content change, in source lines: markers are recomputed from them on every layout. */
   private changes: Hunk[] | null = null;
@@ -425,7 +423,7 @@ export class Viewer {
     this.notify('follow on');
   }
 
-  /** `C`: jump-to-change mode on or off; turning it on turns follow mode off. */
+  /** `J`: jump-to-change mode on or off; turning it on turns follow mode off. */
   private toggleJump(): void {
     if (this.jump) { this.jump = false; this.notify('jump to change off'); return; }
     this.jump = true;
@@ -585,7 +583,8 @@ export class Viewer {
       case 'G': case 'end': return this.scrollTo(this.maxTop);
       case '?': this.setMode('help'); return this.paint();
       case 'F': return this.toggleFollow();
-      case 'C': return this.toggleJump();
+      case 'J': return this.toggleJump();
+      case 'c': return this.copyAll();
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
@@ -899,12 +898,25 @@ export class Viewer {
 
   private copySelection(): void {
     if (!this.selection) return;
-    const text = selectionText(this.lines, this.selection, MARGIN);
+    this.copy(selectionText(this.lines, this.selection, MARGIN));
+  }
+
+  /**
+   * `c`: copy the whole file, as it is on disk (the markdown source, not the rendered text). A
+   * notice (a binary, a large file not yet shown) has no text to copy.
+   */
+  private copyAll(): void {
+    if (this.path === null || !this.source) return this.notify('nothing to copy');
+    this.copy(this.source, 'the whole file, ');
+  }
+
+  /** Put `text` on the clipboard (OSC 52, plus a clipboard tool) and say how much. */
+  private copy(text: string, what = ''): void {
     if (text) {
       this.screen.write(osc52(text));
       void copyWithTool(text).then(problem => { if (problem) this.notify(`${copiedMessage(text)} by OSC 52 only: ${problem}`, 4000); });
     }
-    this.notify(copiedMessage(text));
+    this.notify(text && what ? `copied ${what}${copiedMessage(text).replace(/^copied /, '')}` : copiedMessage(text));
   }
 
   // ---- search ----

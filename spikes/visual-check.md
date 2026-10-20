@@ -351,7 +351,7 @@ What to expect:
 2. Only the docstring line of the python block is marked, not the whole block. The first marker from step 1 is gone: markers always show the difference from the last content shown.
 3. The status says `1 line removed`. The paragraph is gone, and the row just below the gap (the thematic break's `─` rule) carries a red `▔`.
 
-Press `C`: the status bar shows `JUMP`. Run the first command again with another word (for example `s/EDITED\./EDITED TWICE./`): this time the view scrolls to the change by itself. Edit a line that is already on screen: the view does not move. Press `F`: `FOLLOW` replaces `JUMP` (only one of the two is ever on). Press `Esc` with markers shown: they disappear and scribe stays open; `}` then says the marks were cleared. Undo everything with `git checkout spikes/visual-check.md`.
+Press `J`: the status bar shows `JUMP`. Run the first command again with another word (for example `s/EDITED\./EDITED TWICE./`): this time the view scrolls to the change by itself. Edit a line that is already on screen: the view does not move. Press `F`: `FOLLOW` replaces `JUMP` (only one of the two is ever on). Press `Esc` with markers shown: they disappear and scribe stays open; `}` then says the marks were cleared. Undo everything with `git checkout spikes/visual-check.md`.
 
 ## 10. Footnote
 
