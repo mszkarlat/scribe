@@ -66,7 +66,7 @@ Going from reading to editing and back without leaving scribe. Step 1, the hand-
 
 ## Live reload
 
-Change markers, jump-to-change mode (`C`) and `{` / `}` are done (Phase 6 in `PLAN.md`). Left out:
+Change markers, jump-to-change mode (`J`, was `C`) and `{` / `}` are done (Phase 6 in `PLAN.md`). Left out:
 
 - [ ] Row-exact change markers outside code blocks: a paragraph, list item, table or front matter is marked whole, because wrapped rows record only their block's range (same limit as `e`; see Editing)
 - [ ] Optionally accumulate markers across several writes until dismissed (today each change replaces them, so quick successive writes show only the last difference)
@@ -133,3 +133,4 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] Browse mode: follow mode stays on (or paused) across file switches; decide whether a new file should reset it
 - [ ] Browse mode: at a window height of 2 rows or less, the explorer shows only its header (the cursor is not visible)
 - [ ] Browse mode: the explorer does not watch folders; `r` in the explorer reads them again
+- [ ] `c` sends the whole file as one OSC 52 write: megabytes of base64 for a large file, which tmux and some terminals truncate or stall on (the clipboard tool still gets it). Send OSC 52 only below a size limit when a tool exists

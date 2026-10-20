@@ -1214,7 +1214,6 @@ export class Viewer {
       const row = this.row(line, i);
       body.push(line.width > cols ? truncateCells(row, cols) : row);
     }
-    if (this.mode === 'help') this.overlayHelp(body);
     if (this.mode === 'outline') this.overlayOutline(body);
     const side = this.explorerCols;
     if (side) {
@@ -1223,6 +1222,8 @@ export class Viewer {
       const border = renderSegments([seg('│', theme.explorerBorder)]);
       for (let r = 0; r < h; r++) body[r] = rows[r] + RESET + border + (body[r] ?? '');
     }
+    // The help is about the whole window, explorer included: drawn over both, at full width.
+    if (this.mode === 'help') this.overlayHelp(body);
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
   }
 
@@ -1275,7 +1276,7 @@ export class Viewer {
     const help = this.explorer ? [...EXPLORER_HELP, ...HELP] : HELP;
     const keyW = Math.max(...help.map(([k]) => k.length));
     const rows = help.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
-    this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]));
+    this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]), this.screen.cols);
   }
 
   private overlayOutline(body: string[]): void {
@@ -1301,9 +1302,8 @@ export class Viewer {
     this.drawBox(body, rows);
   }
 
-  /** Draw a framed box of pre-styled rows in the middle of the body. */
-  private drawBox(body: string[], rows: Segment[][]): void {
-    const cols = this.paneCols;
+  /** Draw a framed box of pre-styled rows in the middle of the body (the document's pane, or `cols` from the left edge). */
+  private drawBox(body: string[], rows: Segment[][], cols = this.paneCols): void {
     if (cols < 4) return;
     const innerW = Math.min(cols - 2, Math.max(...rows.map(r => r.reduce((w, s) => w + textWidth(s.text), 0))));
     const w = innerW + 2;
