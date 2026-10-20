@@ -1,6 +1,6 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
 import { basename, relative, resolve as resolvePath } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readRegular } from './readfile.js';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment } from './style/text.js';
@@ -689,16 +689,26 @@ export class Viewer {
     let exit: EditorExit = { code: null, signal: null, error: null };
     let source: string | null = null;
     let handed = false;
+    /** Not a regular file (browse mode can show a FIFO or a device): not edited, and never read, which could block for good. */
+    let refused = false;
     try {
-      try { before = await readFile(path, 'utf8'); } catch { /* compared as changed if it appears */ }
+      try {
+        const r = await readRegular(path);
+        if (r.kind === 'text') before = r.source; else refused = true;
+      } catch { /* compared as changed if it appears */ }
       // Probe replies typed into the editor would be garbage: let the probe finish (or time out) first.
-      await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
-      if (this.closed) return;
-      this.handOver();
-      handed = true;
-      await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
-      exit = await runEditor(cmd);
-      try { source = await readFile(path, 'utf8'); } catch { source = null; }
+      if (!refused) {
+        await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
+        if (this.closed) return;
+        this.handOver();
+        handed = true;
+        await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
+        exit = await runEditor(cmd);
+        try {
+          const r = await readRegular(path);
+          source = r.kind === 'text' ? r.source : null;
+        } catch { source = null; }
+      }
     } catch (err) {
       exit = { code: null, signal: null, error: (err as Error).message };
     } finally {
@@ -709,6 +719,7 @@ export class Viewer {
     }
     if (this.quitWhenBack) return this.quit();
     if (this.closed) return;
+    if (refused) return this.notify('not a regular file: nothing to edit');
     const changed = source !== null && source !== before;
     let parseError = '';
     let hunks: Hunk[] | null = null;
@@ -1349,7 +1360,7 @@ export class Viewer {
     if (this.mode === 'hints') msgText = hintPrompt(hintCount(this.hints), this.hintTyped);
     else if (this.numberTyped && this.search) msgText = typingPrompt(this.numberTyped, this.search.matches.length);
     // Messages quote link targets and anchors from the document: nothing in them may reach the terminal raw.
-    msgText = sanitise(msgText);
+    msgText = oneLine(msgText);
     const msg = msgText ? ` ${msgText} ` : '';
     const left: Segment[] = [seg(name, theme.statusKey), seg(follow, theme.statusKey), seg(jump, theme.statusKey), seg(nowrap, theme.statusKey), seg(found, theme.statusKey), seg(msg, theme.statusBar)];
     const used = fixed + textWidth(msg);

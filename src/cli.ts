@@ -20,6 +20,7 @@ import { MAX_WIDTH, parseArgs, USAGE, type Args } from './args.js';
 import { sanitise } from './style/text.js';
 import { Explorer } from './explorer/pane.js';
 import { loadFile, notice, type Loaded } from './explorer/load.js';
+import { readRegular } from './readfile.js';
 
 /** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
 function die(message: string, code = 1): never {
@@ -129,8 +130,11 @@ async function main(): Promise<void> {
     if (path === null) throw new Error('no file open');
     // A notice (a large file, say) is loaded afresh, without the size limit.
     if (!cur.text) { await show(path, { maxBytes: Infinity, again: true }); return null; }
-    const next = await readFile(path, 'utf8');
+    // Browse mode can show any path: one that is no longer a regular file is shown afresh as a notice.
+    const r = explorer ? await readRegular(path) : { kind: 'text' as const, source: await readFile(path, 'utf8') };
     if (cur.path !== path) return null; // another file was opened meanwhile
+    if (r.kind !== 'text') { await show(path, { again: true }); return null; }
+    const next = r.source;
     return { tree: adopt(next), source: next };
   };
   const initial = args.restore && cur.text && cur.path ? loadSavedPosition(cur.path) : null;

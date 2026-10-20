@@ -321,6 +321,15 @@ Reading a `.sh` file parsed it as markdown: `#` comments became headings with ru
   - After `r`, a cursor whose folder was deleted moves to the nearest folder above it, and deleted folders are forgotten.
   - `h`, `l` and `Enter` scroll the cursor back into view after the wheel moved the list.
 
+### High-risk review, browse mode (2026-10-20)
+
+Three Opus reviewers covered the session lifecycle, security and filesystem, and regressions in single-file mode, and found one high-risk issue and one medium.
+
+- **`e` on a FIFO hung scribe for good** (high). The editor hand-off read the file before handing over, and reading a FIFO with no writer never returns. While it waited, keys were dropped and SIGINT and SIGTERM were deferred, so only `kill -9` ended it, leaving the terminal broken. Browse mode is what made a FIFO the file on screen. Now every read of a file that browse mode may show (preview, `e` before and after, `r`) goes through `readRegular` (`src/readfile.ts`), and `e` on anything that is not a regular file says so. The startup read in single-file mode stays a plain read, since `scribe <(cmd)` is a pipe on purpose.
+- **The preview opened devices before checking them** (medium). Opening a serial port resets the board on it, and a FIFO's waiting writer was released. `readRegular` now checks with `stat` first, so only a regular file is ever opened. It then opens without blocking and checks again through the handle, in case the file was swapped in between.
+- Status messages go through `oneLine`, so a line break in an error message (a file name with a newline) cannot push the rows down.
+- The regression reviewer compared piped output across 240 runs and interactive frames screen by screen against the build before browse mode. The only changes were the intended ones.
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.

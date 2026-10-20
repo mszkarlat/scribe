@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
 import { Explorer } from '../src/explorer/pane.js';
@@ -226,5 +226,34 @@ describe('viewer in browse mode', () => {
     const { key, select } = browse();
     key('G'); // README.md, the file shown
     expect(select).toHaveBeenLastCalledWith(join(root, 'README.md'));
+  });
+});
+
+describe('high-risk review fixes (2026-10-20)', () => {
+  it('never opens a FIFO: a writer waiting on it stays blocked through a preview', async () => {
+    const fifo = join(root, 'pipe.md');
+    execFileSync('mkfifo', [fifo]);
+    const writer = spawn('sh', ['-c', `echo hi > '${fifo}'`]);
+    let released = false;
+    writer.on('exit', () => { released = true; });
+    await new Promise(r => setTimeout(r, 300)); // the writer is now waiting in open()
+    expect(JSON.stringify((await loadFile(fifo)).tree)).toContain('not a regular file');
+    await new Promise(r => setTimeout(r, 300));
+    expect(released).toBe(false); // opening the FIFO would have let the writer through
+    writer.kill();
+  });
+
+  it('e on a FIFO refuses at once instead of blocking for good on reading it', async () => {
+    const fifo = join(root, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    const v = new Viewer(fifo, parseMarkdown('*not a regular file*'), { mouse: false });
+    v.relayout();
+    const any = v as unknown as { running: boolean; paint(): void; edit(): Promise<void>; suspended: boolean; message: { text: string } | null };
+    any.running = true;
+    any.paint = () => {};
+    const done = await Promise.race([any.edit().then(() => 'done'), new Promise(r => setTimeout(() => r('hung'), 2000))]);
+    expect(done).toBe('done');
+    expect(any.suspended).toBe(false);
+    expect(any.message?.text).toBe('not a regular file: nothing to edit');
   });
 });

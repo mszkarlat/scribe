@@ -1,8 +1,8 @@
 // Loading a file picked in the explorer. Any file can be picked, so what cannot be shown as text
 // (a binary, a huge file, a pipe, an unreadable file) becomes a one-line notice in the viewer
 // instead of an error: browsing never stops on a file.
-import { constants } from 'node:fs';
-import { lstat, open } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
+import { readRegular } from '../readfile.js';
 import type { Root } from 'mdast';
 import { parseFile } from '../document.js';
 
@@ -47,22 +47,17 @@ export function fromSource(path: string, source: string, bytes: number): Loaded 
 }
 
 /**
- * Load `path` for the viewer. Never throws. Only a regular file is read: it is opened without
- * blocking and checked through the open handle, so a FIFO swapped in after a check cannot hang
- * the reader. Past `maxBytes` the file is not read at all.
+ * Load `path` for the viewer. Never throws. Only a regular file is opened and read (see
+ * `readRegular`: a device or FIFO is never opened); past `maxBytes` the file is not read at all.
  */
 export async function loadFile(path: string, maxBytes = PREVIEW_MAX_BYTES): Promise<Loaded> {
   try {
-    const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      const st = await fh.stat();
-      if (st.isDirectory()) return notice('a folder: open it in the explorer');
-      if (!st.isFile()) return notice('not a regular file (a device, socket or pipe), not shown');
-      if (st.size > maxBytes) return notice(`large file (${formatSize(st.size)}), not shown: press r to show it`);
-      const source = await fh.readFile('utf8');
-      return fromSource(path, source, st.size);
-    } finally {
-      await fh.close();
+    const r = await readRegular(path, maxBytes);
+    switch (r.kind) {
+      case 'dir': return notice('a folder: open it in the explorer');
+      case 'special': return notice('not a regular file (a device, socket or pipe), not shown');
+      case 'large': return notice(`large file (${formatSize(r.size)}), not shown: press r to show it`);
+      case 'text': return fromSource(path, r.source, r.size);
     }
   } catch (err) {
     const e = err as NodeJS.ErrnoException;
