@@ -22,6 +22,7 @@ import { sanitise } from './style/text.js';
 import { Explorer } from './explorer/pane.js';
 import { loadFile, notice, type Loaded } from './explorer/load.js';
 import { readRegular } from './readfile.js';
+import { configPath, loadConfig, type Config } from './config.js';
 
 /** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
 function die(message: string, code = 1): never {
@@ -64,8 +65,23 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** The config file, or exit with status 2 naming what is wrong in it: a broken config is never ignored. */
+function loadConfigOrExit(): Config {
+  try { return loadConfig(configPath(process.env)); }
+  catch (err) { die((err as Error).message, 2); }
+}
+
 async function main(): Promise<void> {
-  const args = parseArgsOrExit(process.argv.slice(2));
+  const parsed = parseArgsOrExit(process.argv.slice(2));
+  const config = loadConfigOrExit();
+  // A flag can only turn a preference off; the config file can turn it off for every run.
+  const args: Args = {
+    ...parsed,
+    mouse: parsed.mouse && config.mouse,
+    watch: parsed.watch && config.watch,
+    restore: parsed.restore && config.restore,
+    images: parsed.images && config.images,
+  };
   if (args.stdin && process.stdin.isTTY) die('- reads stdin, but stdin is a terminal: pipe something in (cat FILE.md | scribe)', 2);
   // `-`, or no argument with something piped in, reads stdin.
   const fromStdin = args.stdin || (!args.file && !process.stdin.isTTY);
@@ -122,7 +138,9 @@ async function main(): Promise<void> {
     await hl.ensure(langsOf(cur.tree));
     const color = args.color ?? false;
     const columns = Number(process.env['COLUMNS']);
-    const width = args.width ?? (Number.isInteger(columns) && columns > 0 ? Math.min(columns, MAX_WIDTH) : 80);
+    // --width is taken as given; otherwise the terminal's width, capped by the config's max-width.
+    const available = Number.isInteger(columns) && columns > 0 ? Math.min(columns, MAX_WIDTH) : 80;
+    const width = args.width ?? Math.min(available, config.maxWidth ?? Infinity);
     mark('languages');
     let lines: ReturnType<typeof layout>;
     try { lines = layout(cur.tree, { width, color, highlight: hl.highlight }); }
@@ -201,6 +219,7 @@ async function main(): Promise<void> {
       return null;
     },
     explorer, select: path => void show(path),
+    wrap: config.wrap, maxWidth: config.maxWidth, keys: config.keys,
   });
   const done = viewer.run();
   mark('first paint');

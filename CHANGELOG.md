@@ -6,6 +6,8 @@ Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows 
 
 Markdown from stdin: `cat FILE.md | scribe` or `scribe -` (before, `-` was taken as a file name and failed with "cannot read -"). It is not watched. Quitting no longer hangs when stdin is not a terminal (`scribe f.md < /dev/null`): the `/dev/tty` stream scribe opens for keys is closed on exit.
 
+A config file, `~/.config/scribe/config.toml` (honouring `$XDG_CONFIG_HOME`): `mouse`, `images`, `watch`, `restore` and `wrap` for every run, `max-width` to cap how wide the document is laid out (prose in a wide window), and `[keys]` to remap keys (`x = "q"`). Unknown settings are errors.
+
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 
 Initial release: a terminal markdown reader with framed code blocks, mermaid diagrams as Kitty images (text listings elsewhere), live reload with follow and jump-to-change modes, mouse selection and copy, case-insensitive search with numbered results, outline, link hints, no-wrap mode, remembered positions and a hand-off to `$EDITOR`. Only `.md` (and `.markdown`) files are rendered as markdown; other files are shown whole as code, unframed: highlighted in the language of any extension shiki knows (`.py`, `.ts`, `.rs`, `.json`, `.yml`, `.sh`…), `Dockerfile`, `Makefile`, `CMakeLists.txt` and shell startup files (`.bashrc`, `.zshrc`) by name, a shell `#!` line as shell, anything else as plain text.

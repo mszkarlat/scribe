@@ -7,7 +7,7 @@ import { Viewer } from '../src/viewer.js';
 
 const CLI = join(import.meta.dirname, '..', 'src', 'cli.ts');
 const run = (args: string[], input: string): string =>
-  execFileSync(process.execPath, ['--import', 'tsx', CLI, ...args], { input, encoding: 'utf8', env: { ...process.env, COLUMNS: '40' } });
+  execFileSync(process.execPath, ['--import', 'tsx', CLI, ...args], { input, encoding: 'utf8', env: { ...process.env, COLUMNS: '40', XDG_CONFIG_HOME: '/nonexistent-scribe-test' } });
 
 describe('stdin', () => {
   it('renders piped markdown, with - or with no argument', () => {

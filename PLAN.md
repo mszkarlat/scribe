@@ -331,6 +331,14 @@ Three Opus reviewers covered the session lifecycle, security and filesystem, and
 - Status messages go through `oneLine`, so a line break in an error message (a file name with a newline) cannot push the rows down.
 - The regression reviewer compared piped output across 240 runs and interactive frames screen by screen against the build before browse mode. The only changes were the intended ones.
 
+### Config file (2026-10-21)
+
+- **`$XDG_CONFIG_HOME/scribe/config.toml`** (an absolute `XDG_CONFIG_HOME` only, as the spec says; else `~/.config`), parsed with `smol-toml` (`src/config.ts`). Read once at startup; no file is the defaults.
+- **Settings:** `mouse`, `images`, `watch`, `restore`, `wrap` (booleans), `max-width` (columns, at most 10,000), `[keys]`. A flag can only turn a preference off, so the config and the flags combine with "and". `wrap = false` starts the viewer in no-wrap mode; piped output always wraps.
+- **Strict:** an unknown setting, a wrong type, or something in `[keys]` that is not a key stops scribe with the file name and the reason (exit 2). A typo that silently did nothing would be worse than an error.
+- **`max-width`** caps the layout width (`Viewer.layoutWidth`): the document stays left-aligned in the pane, and the pane's width still governs no-wrap scrolling and the overlays. It caps piped output too, but an explicit `--width` wins.
+- **`[keys]` are remaps, not actions** (the thin version): `x = "q"` makes x act as q, in normal mode and the explorer, before any other handling, so every key and mode works without an action table. The remapped key loses its own meaning; Ctrl and Alt combinations are never remapped (Ctrl-C always quits); digits are refused (search-result numbers). The help (`?`) still shows the built-in keys. Named actions (`quit = "x"`) would need an action table over the key switch; that is the next step if remaps prove too blunt.
+
 ### Markdown from stdin (2026-10-21)
 
 - **`scribe -`, or no argument with stdin piped in**, reads the whole of stdin, then shows it as markdown (there is no name to go by). After `--`, `-` is a file named `-`. `scribe -` with stdin a terminal is a usage error rather than waiting for typed input, since the keys would come from the same terminal.

@@ -52,6 +52,12 @@ export interface ViewerOptions {
   explorer?: Explorer | undefined;
   /** Browse mode: the explorer's cursor landed on this file; the caller loads it and calls `open`. */
   select?: (path: string) => void;
+  /** Start with long lines wrapped (default true); `w` toggles it. */
+  wrap?: boolean;
+  /** The widest the document is laid out, in columns (default: the pane's width). */
+  maxWidth?: number | null;
+  /** Remapped keys (config `[keys]`): the key pressed → the built-in key it acts as, in normal mode and the explorer. */
+  keys?: ReadonlyMap<string, string>;
 }
 
 /** Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do. */
@@ -193,6 +199,7 @@ export class Viewer {
     this.path = path;
     this.tree = tree;
     this.explorer = opts.explorer ?? null;
+    this.wrap = opts.wrap ?? true;
     this.fromStdin = path === null && this.explorer === null;
     if (this.explorer) this.focus = 'explorer';
     this.source = opts.source ?? '';
@@ -223,6 +230,8 @@ export class Viewer {
   /** The document's pane: its first screen column (0-based) and its width. */
   private get paneLeft(): number { const w = this.explorerCols; return w ? w + 1 : 0; }
   private get paneCols(): number { return this.screen.cols - this.paneLeft; }
+  /** The width the document is laid out at: the pane, capped by `maxWidth`. */
+  private get layoutWidth(): number { return Math.min(this.paneCols, this.opts.maxWidth ?? Infinity); }
   /** The explorer has the keys: browse mode, shown, and focused. */
   private get explorerFocused(): boolean { return this.focus === 'explorer' && this.explorerCols > 0; }
   private get maxTop(): number { return Math.max(0, this.lines.length - this.bodyHeight); }
@@ -250,9 +259,9 @@ export class Viewer {
     const anchor = found && mapLine ? { ...found, line: mapLine(found.line) } : found;
     const before = { count: this.lines.length, cols: this.layoutCols };
     this.diagrams?.beginLayout();
-    this.layoutCols = this.paneCols;
+    this.layoutCols = this.layoutWidth;
     this.lines = layout(this.tree, {
-      width: this.paneCols,
+      width: this.layoutWidth,
       highlight: this.opts.highlight,
       diagram: this.diagrams ? (src, cols) => this.diagrams!.status(src, cols) : undefined,
       diagramText: this.diagramText,
@@ -559,6 +568,8 @@ export class Viewer {
       case 'finder': return this.finderKey(key);
       case 'normal': break;
     }
+    const remapped = key.alt || key.ctrl ? undefined : this.opts.keys?.get(key.name);
+    if (remapped !== undefined) key = { ...key, name: remapped };
     const digit = /^[0-9]$/.test(key.name) && !key.alt && !key.ctrl;
     if (this.numberTyped && !digit) {
       // A partly typed number: Esc cancels only the number; any other key cancels it and then acts.

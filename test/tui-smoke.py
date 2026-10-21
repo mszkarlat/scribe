@@ -13,10 +13,10 @@ tmpdir = tempfile.mkdtemp(prefix='scribe-smoke-')
 file = os.path.join(tmpdir, 'doc.md')
 shutil.copy(src, file)
 
-# Every run gets temp state and cache dirs, and copies through OSC 52 only (never the real
-# clipboard tool), so the test writes nothing outside the temp dir.
+# Every run gets temp state, cache and config dirs (so the user's config.toml changes nothing), and
+# copies through OSC 52 only (never the real clipboard tool), so the test writes nothing outside the temp dir.
 state = os.path.join(tmpdir, 'state')
-base_env = dict(os.environ, XDG_STATE_HOME=state, XDG_CACHE_HOME=os.path.join(tmpdir, 'cache'), SCRIBE_CLIPBOARD='osc52')
+base_env = dict(os.environ, XDG_STATE_HOME=state, XDG_CACHE_HOME=os.path.join(tmpdir, 'cache'), XDG_CONFIG_HOME=os.path.join(tmpdir, 'config'), SCRIBE_CLIPBOARD='osc52')
 
 pid, fd = pty.fork()
 if pid == 0:

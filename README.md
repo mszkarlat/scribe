@@ -76,6 +76,25 @@ scribe reopens each file where you left it, with the same precision (the exact c
 
 Options: `--width N` (piped output; the default is `$COLUMNS` or 80, and 10,000 is the most), `--no-mouse` (leave the mouse to the terminal: its own selection, no wheel scrolling), `--no-watch`, `--no-restore` (do not reopen at or save the position), `--no-images`, `--no-cache`, `--color` / `--no-color`, `--timing`, `-h` / `--help`, `-v` / `--version`. `--` ends the options (for a file named `-x.md`). A bad `--width` value, an unknown option or a second file name is an error (exit status 2); a file that cannot be read exits with status 1. When stdin is not a terminal (`scribe f.md < /dev/null`, or under `xargs`) keys are read from `/dev/tty`.
 
+### Config file
+
+`~/.config/scribe/config.toml` (under `$XDG_CONFIG_HOME` when that is set) holds what you want every time. Every setting is optional:
+
+```toml
+mouse = true      # false: as --no-mouse
+images = true     # false: as --no-images
+watch = true      # false: as --no-watch
+restore = true    # false: as --no-restore
+wrap = true       # false: start in no-wrap mode (w still toggles it)
+max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
+
+[keys]            # a key = the built-in key it acts as
+x = "q"           # x quits
+space = "d"       # space scrolls half a page
+```
+
+A flag can only turn a preference off, so `--no-mouse` wins over `mouse = true`. `max-width` applies to piped output too, unless `--width` is given. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`. A remap applies to the document's and the explorer's keys, not while typing a search or in the outline, `q` keeps working, and `x` loses whatever it did before. Ctrl and Alt combinations are never remapped (Ctrl-C always quits). Digits cannot be remapped, since they type search-result numbers. A setting scribe does not know, or a value of the wrong kind, stops it with the file and the reason (exit status 2), so a typo never goes unnoticed.
+
 ## Develop
 
 ```
