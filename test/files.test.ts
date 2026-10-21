@@ -25,7 +25,19 @@ describe('file kind', () => {
   });
   it('shows .yaml and .yml as YAML', () => {
     expect(codeLanguage('config.yaml', '')).toBe('yaml');
-    expect(codeLanguage('.github/workflows/ci.YML', '#!/bin/sh\n')).toBe('yaml');
+    expect(codeLanguage('.github/workflows/ci.YML', '#!/bin/sh\n')).toBe('yml');
+  });
+  it('shows any extension shiki knows as code in that language, the #! line aside', () => {
+    expect(codeLanguage('main.py', '')).toBe('py');
+    expect(codeLanguage('lib.RS', '#!/bin/sh\n')).toBe('rs');
+    expect(codeLanguage('app.tsx', '')).toBe('tsx');
+    expect(codeLanguage('notes.txt', '#!/bin/sh\n')).toBe('sh'); // not a shiki language: the #! line decides
+  });
+  it('shows build files by their whole name', () => {
+    expect(codeLanguage('/repo/Dockerfile', '')).toBe('docker');
+    expect(codeLanguage('Makefile', '')).toBe('make');
+    expect(codeLanguage('GNUmakefile', '')).toBe('make');
+    expect(codeLanguage('CMakeLists.txt', '')).toBe('cmake');
   });
   it('shows .json and .jsonc as JSON', () => {
     expect(codeLanguage('package.json', '')).toBe('json');

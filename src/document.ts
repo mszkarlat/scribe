@@ -5,6 +5,7 @@ import { unified, type Processor } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkFrontmatter from 'remark-frontmatter';
+import { languageId } from './highlight.js';
 import { sanitise } from './style/text.js';
 
 let gfm: Processor<Root> | undefined;
@@ -43,14 +44,17 @@ export function parseMarkdown(source: string): Root {
 /** Extensions read as markdown. Any other file is shown as code (plain text when its language is unknown). */
 const MARKDOWN_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn']);
 
-/** Extensions shown as highlighted code, with the fence language they highlight as. */
-const CODE_EXTENSIONS: Readonly<Record<string, string>> = { sh: 'sh', bash: 'bash', zsh: 'zsh', yaml: 'yaml', yml: 'yaml', json: 'json', jsonc: 'jsonc' };
-
-/** Shell startup files, which have no extension and seldom a `#!` line. */
-const SHELL_DOTFILES: Readonly<Record<string, string>> = {
+/**
+ * Files known by their whole name, which have no telling extension: shell startup files (seldom
+ * with a `#!` line), and build files.
+ */
+const CODE_FILE_NAMES: Readonly<Record<string, string>> = {
   '.bashrc': 'bash', '.bash_profile': 'bash', '.bash_login': 'bash', '.bash_logout': 'bash', '.bash_aliases': 'bash',
   '.zshrc': 'zsh', '.zshenv': 'zsh', '.zprofile': 'zsh', '.zlogin': 'zsh', '.zlogout': 'zsh',
   '.profile': 'sh', '.envrc': 'bash',
+  Dockerfile: 'docker', Containerfile: 'docker',
+  Makefile: 'make', makefile: 'make', GNUmakefile: 'make',
+  'CMakeLists.txt': 'cmake',
 };
 
 /** A shell named on a `#!` line, directly or through `env` (`#!/bin/sh`, `#!/usr/bin/env -S bash -e`); a BOM may come first. */
@@ -60,19 +64,20 @@ const SHEBANG = /^\uFEFF?#![ \t]*(?:\S*\/)?(?:env[ \t]+(?:-\S+[ \t]+)*)?(sh|bash
 export const PLAIN_TEXT = 'text';
 
 /**
- * The language a file is shown as code in, or null for markdown. The name decides: markdown
- * extensions are markdown, shell extensions and startup files (`.bashrc`) are shell. Any other
- * file is shell when its first line is a shell `#!` line, and plain text otherwise.
+ * The language a file is shown as code in, or null for markdown. The name decides, in order: a
+ * known whole name (`.bashrc`, `Makefile`), then markdown extensions, then any extension shiki
+ * knows as a language or alias (`.py`, `.yml`, `.rs`). Any other file is shell when its first
+ * line is a shell `#!` line, and plain text otherwise.
  */
 export function codeLanguage(path: string, source: string): string | null {
   const name = basename(path);
-  const dotfile = SHELL_DOTFILES[name];
-  if (dotfile) return dotfile;
+  const byName = CODE_FILE_NAMES[name];
+  if (byName) return byName;
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   if (MARKDOWN_EXTENSIONS.has(ext)) return null;
-  const lang = CODE_EXTENSIONS[ext];
-  if (lang) return lang;
+  // The extension itself is the fence language: the highlighter resolves aliases such as `yml`.
+  if (ext && languageId(ext)) return ext;
   const shell = SHEBANG.exec(source)?.[1];
   if (!shell) return PLAIN_TEXT;
   return shell === 'bash' || shell === 'zsh' ? shell : 'sh';

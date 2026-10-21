@@ -72,6 +72,14 @@ const sentinelTheme: ThemeRegistrationRaw = {
   colors: { 'editor.foreground': sentinel(PLAIN), 'editor.background': '#000000' },
 };
 
+/** shiki's language id for a lowercase name or alias (`yml`, `py`, `make`), or null if shiki has no such language. */
+export function languageId(name: string): string | null {
+  for (const info of bundledLanguagesInfo) {
+    if (info.id === name || info.aliases?.includes(name)) return info.id;
+  }
+  return null;
+}
+
 export type HighlightFn = (code: string, lang: string) => Segment[][] | null;
 
 /** Blocks kept in the token cache; a document rarely has more, and a resize re-highlights all of them. */
@@ -109,10 +117,7 @@ export class Highlighter {
     if (!lang) return null;
     const name = lang.trim().split(/[\s{,]/)[0]!.toLowerCase();
     if (!name || name === 'text' || name === 'txt' || name === 'plain' || name === 'plaintext') return null;
-    for (const info of bundledLanguagesInfo) {
-      if (info.id === name || info.aliases?.includes(name)) return info.id;
-    }
-    return null;
+    return languageId(name);
   }
 
   isLoaded(id: string): boolean {
