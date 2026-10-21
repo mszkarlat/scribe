@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
-import { Explorer } from '../src/explorer/pane.js';
+import { Explorer, matchCells } from '../src/explorer/pane.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
 import { Finder } from '../src/explorer/finder.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
-import { renderSegments, seg } from '../src/style/text.js';
+import { RESET, renderSegments, seg, sgr } from '../src/style/text.js';
 import { theme } from '../src/style/theme.js';
 
 let root: string;
@@ -119,6 +119,25 @@ describe('explorer pane', () => {
     expect(e.find('guide', 20).total).toBe(0);
     e.tree.expand(join(root, 'docs'));
     expect(e.find('guide', 20).action).toEqual({ preview: join(root, 'docs', 'guide.md') });
+  });
+
+  it('marks name matches as the document marks its own: yellow, the current one green', () => {
+    const e = new Explorer(root);
+    e.find('FILE', 20);
+    const rows = e.render(30, 10, true, null);
+    const current = rows.find(r => stripAnsi(r).includes('file2.md'))!;
+    const other = rows.find(r => stripAnsi(r).includes('file10.md'))!;
+    expect(current).toContain(`${sgr(theme.searchCurrent)}file${RESET}`);
+    expect(other).toContain(`${sgr(theme.searchMatch)}file${RESET}`);
+    for (const r of rows) expect(stripAnsi(r)).toHaveLength(30);
+    e.clearSearch();
+    expect(e.render(30, 10, true, null).join('')).not.toContain(sgr(theme.searchMatch));
+  });
+
+  it('finds match cells by grapheme, folded as the search folds', () => {
+    expect(matchCells('Read README', 'read')).toEqual([[0, 4], [5, 9]]);
+    expect(matchCells('日本file', 'file')).toEqual([[4, 8]]);
+    expect(matchCells('x', '')).toEqual([]);
   });
 
   it('keeps the cursor on screen and draws exactly the width asked for', () => {
@@ -343,7 +362,9 @@ describe('viewer in browse mode', () => {
     expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
     // With the explorer's search ended, n steps the document's search again.
     const explorer = (any as unknown as { explorer: Explorer }).explorer;
-    explorer.query = '';
+    key('escape');
+    expect(explorer.query).toBe('');
+    expect(any.search?.matches.length).toBe(80); // Esc ended only the name search
     const doc = any.search as unknown as { current: number };
     const before = doc.current;
     const calls = select.mock.calls.length;

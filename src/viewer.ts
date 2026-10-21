@@ -668,10 +668,11 @@ export class Viewer {
         this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.bodyHeight));
         return true;
       case 'escape':
-        // The name search is not drawn: Esc ends it and goes on to clear what is (the document's
-        // search, a selection, change marks), so no press is spent on something invisible.
-        explorer.query = '';
-        return false;
+        // Esc ends a name search first, as it ends the document's: one press per thing drawn.
+        if (!explorer.query) return false;
+        explorer.clearSearch();
+        this.paint();
+        return true;
     }
     return false;
   }
@@ -679,14 +680,14 @@ export class Viewer {
   /** Enter on a search prompt opened in the explorer. */
   private findInExplorer(query: string): void {
     const explorer = this.explorer!;
-    if (!query) { explorer.query = ''; return this.paint(); }
+    if (!query) { explorer.clearSearch(); return this.paint(); }
     this.showFound(query, explorer.find(query, this.bodyHeight));
   }
 
   /** Move to an explorer match (showing the file) and say which one it is. */
   private showFound(query: string, found: ExplorerFound): void {
     if (!found.total) {
-      this.explorer!.query = '';
+      this.explorer!.clearSearch();
       return this.notify(`no names match "${query}" in the open folders`);
     }
     this.explorerAction(found.action);

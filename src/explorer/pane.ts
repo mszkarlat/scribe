@@ -3,7 +3,7 @@ import { basename } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
 import { listFiles, type FileList } from './files.js';
 import { foldName } from './finder.js';
-import { fitText, renderSegments, sanitise, seg, textWidth, type Style } from '../style/text.js';
+import { fitText, graphemes, renderSegments, sanitise, seg, segmentsWidth, textWidth, truncateSegments, type Segment, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
 
 /** What a key or click in the explorer asks the viewer to do. */
@@ -29,6 +29,63 @@ export interface ExplorerFound {
  */
 export function oneLine(name: string): string {
   return sanitise(name).replace(/[\t\n\r]/g, '?');
+}
+
+/**
+ * The cell ranges of `name` (as drawn) that contain `needle` (already folded), compared as the
+ * search compares names: each grapheme folded, so a range never splits a character.
+ */
+export function matchCells(name: string, needle: string): [number, number][] {
+  if (!needle) return [];
+  const gs = graphemes(name);
+  let folded = '';
+  const graphemeAt: number[] = []; // folded index -> grapheme index
+  const cellOf: number[] = []; // grapheme index -> its first cell
+  let cell = 0;
+  gs.forEach((g, gi) => {
+    const f = foldName(g.g);
+    for (let c = 0; c < f.length; c++) graphemeAt.push(gi);
+    folded += f;
+    cellOf.push(cell);
+    cell += g.w;
+  });
+  cellOf.push(cell);
+  const out: [number, number][] = [];
+  for (let at = folded.indexOf(needle); at >= 0; at = folded.indexOf(needle, at + needle.length)) {
+    const first = graphemeAt[at]!;
+    const last = graphemeAt[at + needle.length - 1]!;
+    out.push([cellOf[first]!, cellOf[last + 1]!]);
+  }
+  return out;
+}
+
+/** `name` cut into segments: the cells in `ranges` take `matchStyle`, the rest `style`. */
+function markName(name: string, ranges: readonly [number, number][], style: Style, matchStyle: Style): Segment[] {
+  const out: Segment[] = [];
+  let cell = 0;
+  let k = 0;
+  let text = '';
+  let inMatch = false;
+  for (const g of graphemes(name)) {
+    while (k < ranges.length && cell >= ranges[k]![1]) k++;
+    const now = k < ranges.length && cell >= ranges[k]![0];
+    if (now !== inMatch && text) { out.push(seg(text, inMatch ? matchStyle : style)); text = ''; }
+    inMatch = now;
+    text += g.g;
+    cell += g.w;
+  }
+  if (text) out.push(seg(text, inMatch ? matchStyle : style));
+  return out;
+}
+
+/** Segments drawn exactly `width` cells wide: cut with '…' or padded, in the row's `style`. */
+function markedLine(segs: Segment[], style: Style, width: number): string {
+  if (segmentsWidth(segs) > width) {
+    const cut = truncateSegments(segs, Math.max(0, width - 1));
+    const fitted = width > 0 ? [...cut, seg('…', style)] : cut;
+    return renderSegments([...fitted, seg(' '.repeat(Math.max(0, width - segmentsWidth(fitted))), style)]);
+  }
+  return renderSegments([...segs, seg(' '.repeat(width - segmentsWidth(segs)), style)]);
 }
 
 /** A README in the root folder is what a folder is opened at. */
@@ -85,6 +142,14 @@ export class Explorer {
 
   /** The explorer's search term (`/` while it has the focus); '' when there is none. */
   query = '';
+  /** The row the last `/`, `n` or `N` landed on: its matches are drawn as the current match. */
+  private currentMatch: string | null = null;
+
+  /** End the name search: nothing is matched or drawn. */
+  clearSearch(): void {
+    this.query = '';
+    this.currentMatch = null;
+  }
 
   /** `/` in the explorer: search names for `query` and move to the first match after the cursor. */
   find(query: string, height: number): ExplorerFound {
@@ -102,10 +167,14 @@ export class Explorer {
     this.rows.forEach((r, i) => {
       if (r.kind !== 'error' && foldName(r.name).includes(needle)) matches.push(i);
     });
-    if (!needle || !matches.length) return { action: {}, index: -1, total: 0, wrapped: false };
+    if (!needle || !matches.length) {
+      this.currentMatch = null;
+      return { action: {}, index: -1, total: 0, wrapped: false };
+    }
     let k = dir > 0 ? matches.findIndex(i => i > this.cursor) : matches.findLastIndex(i => i < this.cursor);
     const wrapped = k < 0;
     if (wrapped) k = dir > 0 ? 0 : matches.length - 1;
+    this.currentMatch = this.rows[matches[k]!]!.path;
     const action = this.moveTo(matches[k]!, height);
     return { action, index: k, total: matches.length, wrapped };
   }
@@ -212,6 +281,7 @@ export class Explorer {
   /**
    * `height` rows, each exactly `width` cells: the root folder's name, then the tree. The file in
    * the viewer (`shown`) is highlighted; the cursor is drawn only while the explorer has the focus.
+   * Name search matches are marked as the document's are: yellow, the current one green.
    */
   render(width: number, height: number, focused: boolean, shown: string | null): string[] {
     const rows = this.rows;
@@ -223,6 +293,7 @@ export class Explorer {
       const fitted = fitText(text, width);
       return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
     };
+    const needle = foldName(this.query);
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
     const name = basename(this.tree.root);
     const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
@@ -231,13 +302,17 @@ export class Explorer {
       const r = rows[i];
       if (!r) { out.push(' '.repeat(width)); continue; }
       const icon = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
-      const text = ` ${'  '.repeat(r.depth)}${icon}${oneLine(r.name)}`;
+      const prefix = ` ${'  '.repeat(r.depth)}${icon}`;
+      const shownName = oneLine(r.name);
       let style: Style = r.kind === 'dir' ? theme.explorerDir
         : r.kind === 'error' ? theme.explorerError
         : r.name.startsWith('.') ? theme.explorerHidden : {};
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
       if (focused && i === this.cursor) style = theme.explorerCursor;
-      out.push(line(text, style));
+      const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);
+      if (!ranges.length) { out.push(line(prefix + shownName, style)); continue; }
+      const matchStyle = r.path === this.currentMatch ? theme.searchCurrent : theme.searchMatch;
+      out.push(markedLine([seg(prefix, style), ...markName(shownName, ranges, style, matchStyle)], style, width));
     }
     while (out.length < height) out.push(' '.repeat(width));
     return out;
