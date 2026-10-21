@@ -1,5 +1,6 @@
 // Markdown read from stdin: `cat FILE | scribe` and `scribe -`.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { openSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parseMarkdown } from '../src/document.js';
@@ -10,13 +11,32 @@ const run = (args: string[], input: string): string =>
   execFileSync(process.execPath, ['--import', 'tsx', CLI, ...args], { input, encoding: 'utf8', env: { ...process.env, COLUMNS: '40', XDG_CONFIG_HOME: '/nonexistent-scribe-test' } });
 
 describe('stdin', () => {
-  it('renders piped markdown, with - or with no argument', () => {
-    for (const args of [['-'], []]) {
-      const out = run(args, '# Title\n\n* one\n');
-      expect(out, args.join(' ')).toContain('Title');
-      expect(out).toContain('• one');
-    }
+  it('renders markdown given with -, from any kind of stdin', () => {
+    const out = run(['-'], '# Title\n\n* one\n');
+    expect(out).toContain('Title');
+    expect(out).toContain('• one');
   }, 30_000);
+
+  it('with no argument, reads a shell pipe', () => {
+    const out = execFileSync('sh', ['-c', `printf '# Piped\\n' | "${process.execPath}" --import tsx "${CLI}"`], {
+      encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: '/nonexistent-scribe-test' },
+    });
+    expect(out).toContain('Piped');
+  }, 30_000);
+
+  it('with no argument, reads only a pipe or a file: /dev/null or an open socket prints the usage', () => {
+    const viaFile = execFileSync(process.execPath, ['--import', 'tsx', CLI], {
+      stdio: [openSync(join(import.meta.dirname, 'fixtures', 'code', 'script.sh'), 'r'), 'pipe', 'pipe'],
+      encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: '/nonexistent-scribe-test' },
+    });
+    expect(viaFile).toContain('CONFIGURATION');
+    for (const stdin of ['ignore', 'pipe'] as const) {
+      // 'ignore' is /dev/null; 'pipe' is a socket left open, as a launcher would leave it.
+      const r = spawnSync(process.execPath, ['--import', 'tsx', CLI], { stdio: [stdin, 'pipe', 'pipe'], encoding: 'utf8', timeout: 20_000 });
+      expect(r.status, stdin).toBe(2);
+      expect(r.stderr).toContain('usage: scribe');
+    }
+  }, 60_000);
 
   it('is named stdin, copies its text, and says why r does nothing', () => {
     vi.useFakeTimers();

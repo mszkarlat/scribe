@@ -10,7 +10,7 @@ import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
 import { leaveAllScreens } from './term/screen.js';
-import { openSync } from 'node:fs';
+import { fstatSync, openSync } from 'node:fs';
 import { ReadStream as TtyReadStream } from 'node:tty';
 import { watchFile, type Watcher } from './watch.js';
 import type { Caps } from './term/caps.js';
@@ -58,6 +58,21 @@ function parseArgsOrExit(argv: string[]): Args {
   return r.args;
 }
 
+/**
+ * Something is piped in (`cat f | scribe`) or redirected from a file (`scribe < f.md`). A terminal,
+ * /dev/null, or a socket a launcher left open (an editor's `:!scribe`, a task runner) is not: reading
+ * one would show nothing, or wait for an end that never comes.
+ */
+function stdinHasInput(): boolean {
+  let s: ReturnType<typeof fstatSync>;
+  try { s = fstatSync(0); }
+  catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EBADF') return false; // stdin closed
+    throw err;
+  }
+  return s.isFIFO() || s.isFile();
+}
+
 /** All of stdin, once it ends. Keys are then read from /dev/tty (see `keyInput`). */
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -84,9 +99,9 @@ async function main(): Promise<void> {
   };
   if (args.stdin && process.stdin.isTTY) die('- reads stdin, but stdin is a terminal: pipe something in (cat FILE.md | scribe)', 2);
   // `-`, or no argument with something piped in, reads stdin.
-  const fromStdin = args.stdin || (!args.file && !process.stdin.isTTY);
-  // No argument in a terminal browses the working folder; with output piped there is nothing to show.
-  if (!args.file && !fromStdin && !process.stdout.isTTY) { console.error(USAGE); process.exit(2); }
+  const fromStdin = args.stdin || (!args.file && !process.stdin.isTTY && stdinHasInput());
+  // No argument in a terminal browses the working folder; otherwise there is nothing to show.
+  if (!args.file && !fromStdin && !(process.stdin.isTTY && process.stdout.isTTY)) { console.error(USAGE); process.exit(2); }
   const target = args.file ?? '.';
   /** What error messages call the document. */
   const docName = fromStdin ? 'stdin' : target;
