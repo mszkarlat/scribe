@@ -1,10 +1,11 @@
 // scribe FILE — terminal markdown reader; other files are shown whole as (highlighted) code.
 // scribe DIR (or no argument) — browse a folder: an explorer on the left, the file on the right.
+// cat FILE | scribe (or scribe -) — markdown read from stdin, not watched.
 import { readFile, stat } from 'node:fs/promises';
 import { resolve as resolvePath } from 'node:path';
 import type { Root } from 'mdast';
 import { createRequire } from 'node:module';
-import { parseFile, fenceLanguages } from './document.js';
+import { parseFile, parseMarkdown, fenceLanguages } from './document.js';
 import { Highlighter } from './highlight.js';
 import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
@@ -56,11 +57,23 @@ function parseArgsOrExit(argv: string[]): Args {
   return r.args;
 }
 
+/** All of stdin, once it ends. Keys are then read from /dev/tty (see `keyInput`). */
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function main(): Promise<void> {
   const args = parseArgsOrExit(process.argv.slice(2));
-  // No argument in a terminal browses the working folder; piped, there is nothing to show.
-  if (!args.file && !(process.stdin.isTTY && process.stdout.isTTY)) { console.error(USAGE); process.exit(2); }
+  if (args.stdin && process.stdin.isTTY) die('- reads stdin, but stdin is a terminal: pipe something in (cat FILE.md | scribe)', 2);
+  // `-`, or no argument with something piped in, reads stdin.
+  const fromStdin = args.stdin || (!args.file && !process.stdin.isTTY);
+  // No argument in a terminal browses the working folder; with output piped there is nothing to show.
+  if (!args.file && !fromStdin && !process.stdout.isTTY) { console.error(USAGE); process.exit(2); }
   const target = args.file ?? '.';
+  /** What error messages call the document. */
+  const docName = fromStdin ? 'stdin' : target;
   const times: [string, number][] = [];
   const mark = (label: string) => times.push([label, performance.now()]);
   mark('modules loaded');
@@ -73,7 +86,9 @@ async function main(): Promise<void> {
   const hl = new Highlighter();
   const hlInit = hl.init();
   let folder = false;
-  try { folder = (await stat(target)).isDirectory(); } catch { /* reported by the read below */ }
+  if (!fromStdin) {
+    try { folder = (await stat(target)).isDirectory(); } catch { /* reported by the read below */ }
+  }
   if (folder && !process.stdout.isTTY) die(`${target} is a folder: browsing a folder needs a terminal (give a file to print it)`, 2);
 
   // The file shown: in browse mode it changes as the explorer's cursor moves.
@@ -85,6 +100,12 @@ async function main(): Promise<void> {
     if (first) explorer.select(first);
     cur = first ? { path: first, ...await loadFile(first) }
       : { path: null, ...notice(explorer.rows.length ? 'pick a file in the explorer' : 'this folder is empty') };
+  } else if (fromStdin) {
+    let source: string;
+    try { source = await readStdin(); }
+    catch (err) { die(`cannot read stdin: ${(err as Error).message}`); }
+    // No name to go by: stdin is markdown.
+    cur = { path: null, tree: parseMarkdown(source), source, text: true };
   } else {
     let source: string;
     try { source = await readFile(target, 'utf8'); }
@@ -105,7 +126,7 @@ async function main(): Promise<void> {
     mark('languages');
     let lines: ReturnType<typeof layout>;
     try { lines = layout(cur.tree, { width, color, highlight: hl.highlight }); }
-    catch (err) { die(`cannot lay out ${target}: ${(err as Error).message}`); }
+    catch (err) { die(`cannot lay out ${docName}: ${(err as Error).message}`); }
     mark('layout');
     process.stdout.write(lines.map(l => l.text).join('\n') + '\n');
     printTimings();
@@ -169,8 +190,10 @@ async function main(): Promise<void> {
     if (at) viewer.notify(`back at line ${at.line}, where you left off`);
   };
 
+  const input = keyInput();
   const viewer = new Viewer(cur.path, cur.tree, {
-    mouse: args.mouse, input: keyInput(), highlight: hl.highlight, reload, initial, source: cur.source,
+    mouse: args.mouse, input, highlight: hl.highlight, initial, source: cur.source,
+    ...(fromStdin ? {} : { reload }),
     // Back from the editor on a notice (a binary, a large file): load it afresh, as it is now.
     edited: next => {
       if (cur.text || cur.path === null) return adopt(next);
@@ -248,6 +271,8 @@ async function main(): Promise<void> {
   startWatching();
 
   await done;
+  // A /dev/tty stream we opened keeps reading after pause (only process.stdin stops): close it, or scribe never exits.
+  if (input !== process.stdin) input.destroy();
   explorer?.stopListing();
   // Save before the slower closes below, so nothing can lose the position.
   savePositionNow();

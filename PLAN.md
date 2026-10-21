@@ -331,6 +331,12 @@ Three Opus reviewers covered the session lifecycle, security and filesystem, and
 - Status messages go through `oneLine`, so a line break in an error message (a file name with a newline) cannot push the rows down.
 - The regression reviewer compared piped output across 240 runs and interactive frames screen by screen against the build before browse mode. The only changes were the intended ones.
 
+### Markdown from stdin (2026-10-21)
+
+- **`scribe -`, or no argument with stdin piped in**, reads the whole of stdin, then shows it as markdown (there is no name to go by). After `--`, `-` is a file named `-`. `scribe -` with stdin a terminal is a usage error rather than waiting for typed input, since the keys would come from the same terminal.
+- **No file behind it.** The viewer gets a null path and no explorer (`Viewer.fromStdin`): the status bar says `stdin`, there is no watcher, no remembered position and no `reload` option, `r` and `e` say why they do nothing, `c` copies the text, and relative links resolve from the working folder.
+- **Keys come from `/dev/tty`** (the existing `keyInput`). That stream is closed after the viewer ends: a `tty.ReadStream` scribe opened keeps reading after `pause()` (only `process.stdin` stops), so before this fix `q` left the screen but the process never exited whenever stdin was not a terminal, `scribe f.md < /dev/null` included. `test/tui-smoke.py` now checks the exit, and its quit waits at most 5 s instead of hanging.
+
 ### Explorer search and find a file (2026-10-20)
 
 - **`/` `n` `N` in the explorer** search the names on the tree (open folders only), ignoring case. This search is separate from the document's: its term lives in `Explorer.query`. `searchTarget` records which pane opened the shared `/` prompt. With no name search active, `n` / `N` step the document's search. (Amended 2026-10-21: an unmarked name search was confusing next to the document's, so the matches are drawn in the same colours, `theme.searchMatch` and `theme.searchCurrent` for the row the last step landed on, replacing the row's style in those cells so the inverse cursor does not swap them. Esc ends the name search on its own, and a second Esc does the viewer's usual clearing.)

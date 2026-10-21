@@ -18,6 +18,13 @@ describe('parseArgs', () => {
     expect(parseArgs(['--', '-x.md'])).toMatchObject({ kind: 'run', args: { file: '-x.md' } });
     expect(parseArgs(['--no-mouse', '--', '-h'])).toMatchObject({ kind: 'run', args: { file: '-h', mouse: false } });
   });
+  it('reads - as stdin, but a - after -- as a file named -', () => {
+    expect(parseArgs(['-'])).toMatchObject({ kind: 'run', args: { stdin: true, file: null } });
+    expect(parseArgs(['--no-watch', '-'])).toMatchObject({ kind: 'run', args: { stdin: true, watch: false } });
+    expect(parseArgs(['--', '-'])).toMatchObject({ kind: 'run', args: { stdin: false, file: '-' } });
+    expect(parseArgs(['-', 'a.md']).kind).toBe('error');
+    expect(parseArgs(['a.md', '-']).kind).toBe('error');
+  });
   it('rejects a second file and unknown options', () => {
     expect(parseArgs(['a.md', 'b.md']).kind).toBe('error');
     expect(parseArgs(['--', 'a.md', 'b.md']).kind).toBe('error');

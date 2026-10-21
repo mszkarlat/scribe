@@ -132,6 +132,8 @@ export class Viewer {
   private path: string | null;
   /** Browse mode: the explorer, whether it is shown (`t`), and whether it has the keys (Tab). */
   private readonly explorer: Explorer | null;
+  /** The document came from stdin: no file behind it (one file shown, no path). */
+  private readonly fromStdin: boolean;
   private explorerShown = true;
   private focus: 'explorer' | 'viewer' = 'viewer';
   private diagrams: DiagramService | null = null;
@@ -191,6 +193,7 @@ export class Viewer {
     this.path = path;
     this.tree = tree;
     this.explorer = opts.explorer ?? null;
+    this.fromStdin = path === null && this.explorer === null;
     if (this.explorer) this.focus = 'explorer';
     this.source = opts.source ?? '';
     this.input = opts.input ?? process.stdin;
@@ -777,7 +780,7 @@ export class Viewer {
   }
 
   private async reload(): Promise<void> {
-    if (!this.opts.reload) return;
+    if (!this.opts.reload) return this.notify(this.fromStdin ? 'nothing to reload: the text came from stdin' : 'nothing to reload');
     const path = this.path;
     try {
       const r = await this.opts.reload();
@@ -808,7 +811,7 @@ export class Viewer {
    */
   private async edit(): Promise<void> {
     if (this.suspended || this.closed || !this.running) return;
-    if (this.path === null) return this.notify('no file to edit: pick one in the explorer');
+    if (this.path === null) return this.notify(this.fromStdin ? 'no file to edit: the text came from stdin' : 'no file to edit: pick one in the explorer');
     this.suspended = true; // synchronously: the rest of this input chunk is dropped
     const line = this.editLine();
     const path = this.path;
@@ -1045,7 +1048,7 @@ export class Viewer {
    * notice (a binary, a large file not yet shown) has no text to copy.
    */
   private copyAll(): void {
-    if (this.path === null || !this.source) return this.notify('nothing to copy');
+    if (!this.source) return this.notify('nothing to copy');
     this.copy(this.source, 'the whole file, ');
   }
 
@@ -1265,8 +1268,10 @@ export class Viewer {
   }
 
   private openLink(url: string): void {
-    if (this.path === null) return;
-    const t = resolveTarget(url, this.path);
+    // Text from stdin has no folder of its own: its relative links resolve from the working folder.
+    const docPath = this.path ?? (this.fromStdin ? resolvePath('stdin') : null);
+    if (docPath === null) return;
+    const t = resolveTarget(url, docPath);
     if (t.kind === 'anchor') {
       const hs = headings(this.lines);
       const h = hs[anchorIds(hs).indexOf(t.id.toLowerCase())];
@@ -1373,6 +1378,15 @@ export class Viewer {
     if (this.mode === 'help') this.overlayHelp(body);
     if (this.mode === 'finder') this.overlayFinder(body);
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
+  }
+
+  /** The document's name in the status bar: browse mode names it from the folder down. */
+  private shownName(): string {
+    const root = this.explorer?.tree.root;
+    if (this.fromStdin) return 'stdin';
+    if (this.path === null) return `${basename(root ?? '')}/`;
+    if (root) return relative(root, this.path);
+    return basename(this.path);
   }
 
   private row(line: Line, i: number): string {
@@ -1514,9 +1528,7 @@ export class Viewer {
     }
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);
     // A file name may contain anything, ESC included. Browse mode names it from the folder down.
-    const root = this.explorer?.tree.root;
-    const shown = this.path === null ? `${basename(root ?? '')}/` : root ? relative(root, this.path) : basename(this.path);
-    const name = ` ${oneLine(shown)} `;
+    const name = ` ${oneLine(this.shownName())} `;
     const follow = this.follow === 'on' ? ' FOLLOW ' : this.follow === 'paused' ? ' follow paused ' : '';
     const jump = this.jump ? ' JUMP ' : '';
     const nowrap = this.wrap ? '' : ' NOWRAP ';

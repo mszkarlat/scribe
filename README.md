@@ -6,6 +6,8 @@ The file name decides how a file is shown. Files ending in `.md` (or `.markdown`
 
 Give a folder instead (`scribe docs/`), or no argument at all for the working folder, to browse it: an explorer on the left lists every file and folder, hidden ones included, and the file under its cursor is shown on the right as you move, so you can flip through a folder with `j` / `k`. Binary files, files over 2 MB (press `r` to show one anyway) and files that cannot be read show a one-line notice instead.
 
+Pipe markdown in (`cat FILE.md | scribe`, or `scribe -`) to read it from stdin. It is always read as markdown, the keys come from the terminal, and there is no file behind it: it is not watched, `r` and `e` say so, and no position is remembered. `scribe -- -` reads a file named `-`.
+
 Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in [TODO.md](https://github.com/mszkarlat/scribe/blob/main/TODO.md); parked ideas and known limitations are in [BACKLOG.md](https://github.com/mszkarlat/scribe/blob/main/BACKLOG.md).
 
 ## Install
@@ -16,6 +18,7 @@ Needs Node 22 or newer, on macOS or Linux (links open with `open` or `xdg-open`,
 npm install -g scribe-md
 scribe FILE.md
 scribe --color FILE.md | less -R    # or pipe: prints text when stdout is not a terminal (colour only with --color)
+curl -s https://example.com/README.md | scribe    # markdown from stdin
 ```
 
 To try it without installing: `npx scribe-md FILE.md`.

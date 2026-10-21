@@ -217,12 +217,18 @@ def row_of(text):
         if text in r: return i
     return -1
 
-def nav_run(args, rows=24, cols=80, wait=1.2, env=None):
-    """Start the viewer as a terminal without graphics would see it: answer cell size and DA1."""
+def nav_run(args, rows=24, cols=80, wait=1.2, env=None, stdin=None):
+    """Start the viewer as a terminal without graphics would see it: answer cell size and DA1.
+    With `stdin` (bytes), those are piped in and the keys come from the terminal (/dev/tty)."""
     global pid, fd, out
+    pipe = os.pipe() if stdin is not None else None
     pid, fd = pty.fork()
     if pid == 0:
+        if pipe:
+            os.close(pipe[1]); os.dup2(pipe[0], 0)
         os.execvpe('node', ['node', 'bin/scribe.js'] + args, env or base_env)
+    if pipe:
+        os.close(pipe[0]); os.write(pipe[1], stdin); os.close(pipe[1])
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
     out = b''
     end = time.time() + wait
@@ -232,9 +238,15 @@ def nav_run(args, rows=24, cols=80, wait=1.2, env=None):
         if not answered and b'\x1b[c' in out:
             os.write(fd, b'\x1b[6;21;10t\x1b[?62;c'); answered = True
 def nav_quit():
+    """q, then the exit status; a viewer still running 5 s later is killed and fails."""
     key(b'q', 0.5)
-    _, st = os.waitpid(pid, 0)
-    return (st >> 8) == 0
+    end = time.time() + 5
+    while time.time() < end:
+        done, st = os.waitpid(pid, os.WNOHANG)
+        if done: return (st >> 8) == 0
+        time.sleep(0.05)
+    os.kill(pid, 9); os.waitpid(pid, 0)
+    return False
 def alive():
     try: return os.waitpid(pid, os.WNOHANG) == (0, 0)
     except ChildProcessError: return False
@@ -873,6 +885,14 @@ checks['browse: c copies the whole file over OSC 52'] = base64.b64encode(b'# BRO
 key(b't', 0.3)
 checks['browse: t hides the explorer'] = row_of('▸ sub') < 0 and row_of('▾ sub') < 0 and row_of('BROWSE-INNER') >= 0
 checks['browse run: exit status 0'] = nav_quit()
+
+# ---- stdin: markdown piped in, keys from the terminal; q must still end scribe ----
+nav_run(['-', '--no-restore'], stdin=b'# FROM-STDIN\n\nPiped text.\n')
+checks['stdin: piped markdown is rendered'] = row_of('FROM-STDIN') >= 0
+checks['stdin: the status bar names it stdin'] = ' stdin ' in last_frame()[-1]
+key(b'r', 0.3)
+checks['stdin: r says there is nothing to reload'] = 'nothing to reload' in last_frame()[-1]
+checks['stdin run: exit status 0 (the /dev/tty stream is closed)'] = nav_quit()
 
 ok = True
 for name, passed in checks.items():

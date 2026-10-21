@@ -1,13 +1,16 @@
 // Command-line arguments: parsed into a result, never exiting, so the rules have unit tests.
 export const USAGE = `usage: scribe [options] FILE
        scribe [options] [FOLDER]
+       cat FILE | scribe [options] [-]
 
   FOLDER (or no argument: the working folder) is browsed: an explorer on the left lists every
   file and folder, and the file under its cursor is shown on the right as it moves
 
-  FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code:
-  JSON for .json and .jsonc; YAML for .yaml and .yml; shell for .sh, .bash, .zsh, startup files
-  such as .bashrc, or a shell #! line; plain text otherwise
+  FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code,
+  highlighted in the language its extension names (.py, .ts, .json, .yml, .sh ...); Dockerfile,
+  Makefile and startup files such as .bashrc by name; shell for a shell #! line; plain text otherwise
+
+  - (or no argument with something piped in) reads markdown from stdin; it is not watched
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
@@ -36,6 +39,8 @@ clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OS
 
 export interface Args {
   file: string | null;
+  /** Read the document from stdin (`-`, or no file with stdin piped in: the caller decides that). */
+  stdin: boolean;
   width: number | null;
   mouse: boolean;
   watch: boolean;
@@ -69,18 +74,22 @@ function width(value: string | undefined): number | string {
  * the first. A missing file is left to the caller (it prints the usage).
  */
 export function parseArgs(argv: readonly string[]): Parsed {
-  const a: Args = { file: null, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
+  const a: Args = { file: null, stdin: false, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
   let options = true;
-  const setFile = (f: string): string | null => {
-    if (a.file !== null) return `only one file can be shown (got "${a.file}" and "${f}")`;
-    a.file = f;
-    return null;
+  /** One input only: a second one is an error naming both. */
+  const second = (next: string): string | null => {
+    const had = a.stdin ? '-' : a.file;
+    return had === null ? null : `only one file can be shown (got "${had}" and "${next}")`;
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (!options || arg === '-' || !arg.startsWith('-')) {
-      const err = setFile(arg);
+    // `-` is stdin; after `--` it is a file named `-`.
+    const isStdin = options && arg === '-';
+    if (isStdin || !options || !arg.startsWith('-')) {
+      const err = second(arg);
       if (err) return { kind: 'error', message: err };
+      if (isStdin) a.stdin = true;
+      else a.file = arg;
       continue;
     }
     if (arg === '--') { options = false; continue; }
