@@ -27,6 +27,11 @@ describe('file kind', () => {
     expect(codeLanguage('config.yaml', '')).toBe('yaml');
     expect(codeLanguage('.github/workflows/ci.YML', '#!/bin/sh\n')).toBe('yaml');
   });
+  it('shows .json and .jsonc as JSON', () => {
+    expect(codeLanguage('package.json', '')).toBe('json');
+    expect(codeLanguage('data.JSON', '#!/bin/sh\n')).toBe('json');
+    expect(codeLanguage('settings.jsonc', '')).toBe('jsonc');
+  });
   it('shows shell startup files as shell, with or without a #! line', () => {
     expect(codeLanguage('/home/me/.bashrc', 'alias ll="ls -l"\n')).toBe('bash');
     expect(codeLanguage('.bash_profile', '')).toBe('bash');
@@ -70,6 +75,21 @@ describe('YAML file', () => {
     const text = layout(tree, { width: 80, color: true, highlight: hl.highlight }).map(l => l.text).join('\n');
     expect(text).toMatch(/\x1b\[2m# settings/);
     expect(text).toMatch(/\x1b\[\d+mname\x1b\[0m: \x1b\[\d+mCI/);
+  });
+});
+
+describe('JSON file', () => {
+  const JSON_SOURCE = '{\n  "name": "scribe",\n  "count": 3,\n  "ok": true\n}\n';
+  it('is highlighted: keys, strings, numbers and literals, one row per line', async () => {
+    const hl = new Highlighter();
+    const tree = parseFile('package.json', JSON_SOURCE);
+    await hl.ensure(fenceLanguages(tree).map(l => hl.resolve(l)!));
+    const lines = layout(tree, { width: 80, color: true, highlight: hl.highlight }).filter(l => l.code);
+    expect(lines).toHaveLength(5);
+    const text = lines.map(l => l.text).join('\n');
+    expect(text).toMatch(/\x1b\[\d+m"?name/);
+    expect(text).toMatch(/\x1b\[\d+m3/);
+    expect(text).toMatch(/\x1b\[\d+mtrue/);
   });
 });
 

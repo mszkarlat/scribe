@@ -6,8 +6,8 @@ export const USAGE = `usage: scribe [options] FILE
   file and folder, and the file under its cursor is shown on the right as it moves
 
   FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code:
-  YAML for .yaml and .yml; shell for .sh, .bash, .zsh, startup files such as .bashrc, or a shell #!
-  line; plain text otherwise
+  JSON for .json and .jsonc; YAML for .yaml and .yml; shell for .sh, .bash, .zsh, startup files
+  such as .bashrc, or a shell #! line; plain text otherwise
 
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)

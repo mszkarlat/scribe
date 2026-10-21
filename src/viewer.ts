@@ -1363,8 +1363,9 @@ export class Viewer {
     const side = this.explorerCols;
     if (side) {
       // The explorer, its border, then the document's row (which starts with its own styles).
-      const rows = this.explorer!.render(side, h, this.focus === 'explorer', this.path);
-      const border = renderSegments([seg('│', theme.explorerBorder)]);
+      const explorerFocused = this.focus === 'explorer';
+      const rows = this.explorer!.render(side, h, explorerFocused, this.path);
+      const border = renderSegments([seg('│', explorerFocused ? theme.explorerBorder : theme.explorerBorderViewer)]);
       for (let r = 0; r < h; r++) body[r] = rows[r] + RESET + border + (body[r] ?? '');
     }
     // The help is about the whole window, explorer included: drawn over both, at full width.

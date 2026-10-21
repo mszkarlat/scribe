@@ -2,7 +2,7 @@
 
 A terminal markdown reader in the spirit of [glow](https://github.com/charmbracelet/glow), with three things glow lacks: rendered mermaid diagrams, code blocks that read as blocks, and live reload of the file on disk. Colours come from your terminal's own palette, so it matches any Ghostty theme.
 
-The file name decides how a file is shown. Files ending in `.md` (or `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are rendered as markdown. Any other file is shown whole as code, without the frame a code block gets, with search, selection, no-wrap, live reload, change markers and `e` working line by line: highlighted as YAML for `.yaml` and `.yml`, as shell for `.sh`, `.bash`, `.zsh`, shell startup files (`.bashrc`, `.bash_profile`, `.zshrc`, `.zshenv`, `.profile`, `.envrc` and the like) and files whose first line is a shell `#!` line; as plain text otherwise.
+The file name decides how a file is shown. Files ending in `.md` (or `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are rendered as markdown. Any other file is shown whole as code, without the frame a code block gets, with search, selection, no-wrap, live reload, change markers and `e` working line by line: highlighted as JSON for `.json` and `.jsonc`, as YAML for `.yaml` and `.yml`, as shell for `.sh`, `.bash`, `.zsh`, shell startup files (`.bashrc`, `.bash_profile`, `.zshrc`, `.zshenv`, `.profile`, `.envrc` and the like) and files whose first line is a shell `#!` line; as plain text otherwise.
 
 Give a folder instead (`scribe docs/`), or no argument at all for the working folder, to browse it: an explorer on the left lists every file and folder, hidden ones included, and the file under its cursor is shown on the right as you move, so you can flip through a folder with `j` / `k`. Binary files, files over 2 MB (press `r` to show one anyway) and files that cannot be read show a one-line notice instead.
 
@@ -50,7 +50,7 @@ When browsing a folder:
 
 | Key | Action |
 |---|---|
-| `Tab` | move the keys between the explorer and the file (a click in either does the same) |
+| `Tab` | move the keys between the explorer and the file (a click in either does the same); the divider between them turns cyan while the file has the keys |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
 | `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
 | `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |

@@ -11,6 +11,8 @@ import { Finder } from '../src/explorer/finder.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
+import { renderSegments, seg } from '../src/style/text.js';
+import { theme } from '../src/style/theme.js';
 
 let root: string;
 beforeEach(() => {
@@ -287,6 +289,19 @@ describe('viewer in browse mode', () => {
     expect(any.focus).toBe('viewer');
     key('t'); // shows it, with the keys
     expect(any.focus).toBe('explorer');
+  });
+
+  it('turns the divider cyan while the viewer has the keys', () => {
+    const { any, key } = browse();
+    const frames: string[][] = [];
+    const internals = any as unknown as { running: boolean; screen: { frame(body: readonly string[]): void } };
+    internals.running = true;
+    internals.screen.frame = body => { frames.push([...body]); };
+    const cyanBar = renderSegments([seg('│', theme.explorerBorderViewer)]);
+    key('tab');
+    expect(frames.at(-1)![0]).toContain(cyanBar);
+    key('tab');
+    expect(frames.at(-1)![0]).not.toContain(cyanBar);
   });
 
   it('lays the document out in the pane right of the explorer, and in the whole width without it', () => {

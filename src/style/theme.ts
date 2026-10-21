@@ -55,6 +55,7 @@ export interface Theme {
   explorerShown: Style;
   explorerCursor: Style;
   explorerBorder: Style;
+  explorerBorderViewer: Style;
 }
 
 export const theme: Theme = {
@@ -123,6 +124,8 @@ export const theme: Theme = {
   explorerShown: { fg: C.brightCyan, bold: true },
   explorerCursor: { inverse: true, bold: true },
   explorerBorder: { fg: C.brightBlack },
+  // The divider while the viewer has the keys, so Tab's effect is visible.
+  explorerBorderViewer: { fg: C.cyan },
 };
 
 /** Colour for a highlighted token class (see highlight.ts). */
