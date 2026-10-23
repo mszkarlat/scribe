@@ -64,13 +64,28 @@ export function formatTime(when: Date, now: Date): string {
   return `${day} ${hh}:${mm}`;
 }
 
-/** The line `m` shows. */
+/** A file's size, or a folder's count of entries. */
+function sizeText(meta: Meta): string {
+  if ((meta.mode & 0o170000) !== 0o040000) return formatSize(meta.size);
+  if (meta.entries === null) return 'unreadable';
+  return `${meta.entries} ${meta.entries === 1 ? 'entry' : 'entries'}`;
+}
+
+function nameText(meta: Meta): string {
+  return meta.link === null ? meta.name : `${meta.name} -> ${meta.link}`;
+}
+
+/** The line `m` shows when there is no explorer strip to show it in. */
 export function metaLine(meta: Meta, now: Date): string {
-  const isDir = (meta.mode & 0o170000) === 0o040000;
-  let size = formatSize(meta.size);
-  if (isDir) size = meta.entries === null ? 'unreadable' : `${meta.entries} ${meta.entries === 1 ? 'entry' : 'entries'}`;
-  const name = meta.link === null ? meta.name : `${meta.name} -> ${meta.link}`;
-  return [formatMode(meta.mode), meta.owner, meta.group, size, formatTime(meta.mtime, now), name].join('  ');
+  return [formatMode(meta.mode), meta.owner, meta.group, sizeText(meta), formatTime(meta.mtime, now), nameText(meta)].join('  ');
+}
+
+/** Rows in the explorer's info strip: one value each, to fit its narrow column. */
+export const META_ROWS = 5;
+
+/** The info strip's rows: the name (and a symlink's target), permissions, owner and group, size, time. */
+export function metaRows(meta: Meta, now: Date): string[] {
+  return [nameText(meta), formatMode(meta.mode), `${meta.owner} ${meta.group}`, sizeText(meta), formatTime(meta.mtime, now)];
 }
 
 /** `name:x:id:...` lines (/etc/passwd, /etc/group) as id → name; empty when the file is not there. */
@@ -92,6 +107,9 @@ async function readIdNames(path: string): Promise<Map<number, string>> {
   return names;
 }
 
+/** /etc/passwd and /etc/group, read once: the strip looks a row up on every cursor move. */
+let idFiles: Promise<[Map<number, string>, Map<number, string>]> | null = null;
+
 /**
  * Owner and group names, as ls finds them: the user running scribe by name, others and groups from
  * /etc/passwd and /etc/group (on macOS most accounts are only in its directory service, so another
@@ -99,7 +117,15 @@ async function readIdNames(path: string): Promise<Map<number, string>> {
  */
 async function idNames(uid: number, gid: number): Promise<{ owner: string; group: string }> {
   const me = userInfo();
-  const [users, groups] = await Promise.all([readIdNames('/etc/passwd'), readIdNames('/etc/group')]);
+  idFiles ??= Promise.all([readIdNames('/etc/passwd'), readIdNames('/etc/group')]);
+  let users: Map<number, string>;
+  let groups: Map<number, string>;
+  try {
+    [users, groups] = await idFiles;
+  } catch (err) {
+    idFiles = null; // tried again next time
+    throw err;
+  }
   const owner = uid === me.uid ? me.username : users.get(uid) ?? String(uid);
   return { owner, group: groups.get(gid) ?? String(gid) };
 }

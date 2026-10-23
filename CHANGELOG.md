@@ -10,7 +10,7 @@ A config file, `~/.config/scribe/config.toml` (honouring `$XDG_CONFIG_HOME`): `m
 
 `!` runs a shell command without leaving scribe, in the folder under the explorer's cursor, with `$f` set to the path under it (`rm -r "$f"` deletes the highlighted row). Its output shows in the status bar or a panel; `Esc` stops it. Afterwards the folders are read again and the file is reloaded if it changed. A `cd` is followed: a command that ends in another folder makes the explorer browse it (`cd -` goes back). `Tab` completes a program name or a file name. `Enter` on an empty prompt opens the full `$SHELL`.
 
-`m` shows one line about the file, or the explorer row under the cursor, as `ls -la` gives it: permissions, owner and group, size (a folder: how many entries), and when it was last changed. Sizes never take four digits: 1000 MB is shown as 1.0 GB.
+`m` shows or hides an info strip at the foot of the explorer: the row under the cursor's permissions, owner and group, size (a folder: how many entries), when it was last changed, and where a symlink points, updated as the cursor moves. With the explorer hidden, `m` says the same in one `ls -la` line. Sizes never take four digits: 1000 MB is shown as 1.0 GB.
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 

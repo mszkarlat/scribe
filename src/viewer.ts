@@ -4,7 +4,7 @@ import { readRegular } from './readfile.js';
 import { realpath, stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
-import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment } from './style/text.js';
+import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment, type Style } from './style/text.js';
 import { truncateCells } from './style/cells.js';
 import { theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
@@ -31,7 +31,7 @@ import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
 import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
 import { Finder } from './explorer/finder.js';
-import { metaLine, readMeta } from './explorer/meta.js';
+import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
@@ -98,7 +98,7 @@ const HELP: [string, string][] = [
   ['{ }', 'previous / next change (marked in the margin)'],
   ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
   ['r', 'reload the file'],
-  ['m', 'permissions, owner, size, date (explorer: the row)'],
+  ['m', 'permissions, owner, size, date (explorer: strip)'],
   ['!', 'run a command ($f: the path); Enter alone: shell'],
   ['?', 'toggle this help'],
   ['Esc', 'clear a number, selection, search, marks; close'],
@@ -113,6 +113,8 @@ const WHEEL_HSTEP = 4;
 /** The explorer takes a quarter of the window, within these widths, and hides below `EXPLORER_MIN_COLS`. */
 const EXPLORER_WIDTH = { min: 18, max: 36 };
 const EXPLORER_MIN_COLS = 50;
+/** The explorer's info strip (`m`) is shown only while it leaves the tree at least this many rows. */
+const MIN_TREE_ROWS = 8;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
 const MULTI_CLICK_MS = 400;
 
@@ -161,6 +163,10 @@ export class Viewer {
   private commandText = '';
   /** What the last Tab at the `!` prompt matched, shown beside it until the next key. */
   private commandMatches: string[] = [];
+  /** `m` with the explorer shown: the info strip at its foot, about the row under the cursor. */
+  private metaShown = false;
+  /** Details looked up for the strip, by path; null while a lookup runs. */
+  private readonly metaCache = new Map<string, { meta: Meta } | { error: string } | null>();
   /** The folder browsed before the last `cd` re-rooted the explorer: where `cd -` goes. */
   private previousRoot: string | null = null;
   /** The programs on $PATH, read at the first Tab that completes a command. */
@@ -268,6 +274,14 @@ export class Viewer {
     if (!this.explorer || !this.explorerShown || cols < EXPLORER_MIN_COLS) return 0;
     return Math.max(EXPLORER_WIDTH.min, Math.min(EXPLORER_WIDTH.max, Math.floor(cols / 4)));
   }
+  /** Rows the info strip takes at the foot of the explorer (its rule and its rows): 0 when off or the window is too short. */
+  private get stripRows(): number {
+    if (!this.metaShown || !this.explorerCols) return 0;
+    const rows = META_ROWS + 1;
+    return this.bodyHeight - rows >= MIN_TREE_ROWS ? rows : 0;
+  }
+  /** Rows the explorer's tree takes: the body, less the info strip. */
+  private get explorerHeight(): number { return this.bodyHeight - this.stripRows; }
   /** The document's pane: its first screen column (0-based) and its width. */
   private get paneLeft(): number { const w = this.explorerCols; return w ? w + 1 : 0; }
   private get paneCols(): number { return this.screen.cols - this.paneLeft; }
@@ -346,6 +360,8 @@ export class Viewer {
   update(tree: Root, source: string): void {
     // While the editor runs, its own saves land here: `e` re-reads the file when it returns.
     if (this.suspended || this.closed) return;
+    // Its size and time changed: the strip looks it up again.
+    if (this.path !== null) this.metaCache.delete(resolvePath(this.path));
     this.guarded(() => this.applyContent(tree, source, `updated ${clock()}`, 'updated'));
   }
 
@@ -667,7 +683,7 @@ export class Viewer {
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
       case 'e': void this.edit(); return;
-      case 'm': void this.showMeta(); return;
+      case 'm': return this.toggleMeta();
       case '!': this.setMode('command'); this.commandText = ''; this.commandMatches = []; return this.paint();
       case '/': this.searchTarget = 'document'; this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
@@ -708,7 +724,7 @@ export class Viewer {
       this.refreshExplorer();
       return false;
     }
-    const action = this.explorer!.key(name, this.bodyHeight);
+    const action = this.explorer!.key(name, this.explorerHeight);
     if (!action) return false;
     this.explorerAction(action);
     return true;
@@ -735,7 +751,7 @@ export class Viewer {
       case 'n': case 'N':
         // With no name search, n / N step the document's search as they do elsewhere.
         if (!explorer.query) return false;
-        this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.bodyHeight));
+        this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.explorerHeight));
         return true;
       case 'escape':
         // Esc ends a name search first, as it ends the document's: one press per thing drawn.
@@ -751,7 +767,7 @@ export class Viewer {
   private findInExplorer(query: string): void {
     const explorer = this.explorer!;
     if (!query) { explorer.clearSearch(); return this.paint(); }
-    this.showFound(query, explorer.find(query, this.bodyHeight));
+    this.showFound(query, explorer.find(query, this.explorerHeight));
   }
 
   /** Move to an explorer match (showing the file) and say which one it is. */
@@ -782,14 +798,75 @@ export class Viewer {
    */
   private reroot(root: string): void {
     const explorer = this.explorer!;
+    this.metaCache.clear();
     if (root !== explorer.tree.root) this.previousRoot = explorer.tree.root;
     explorer.setRoot(root);
     const first = explorer.initialFile();
     if (first) {
-      explorer.select(first, this.bodyHeight);
+      explorer.select(first, this.explorerHeight);
       if (first !== this.path) this.opts.select?.(first);
     }
     void this.loadIgnored();
+  }
+
+  /**
+   * `m`: show or hide the explorer's info strip; with the explorer hidden (or the window too
+   * narrow for it), say it in one line instead.
+   */
+  private toggleMeta(): void {
+    if (!this.explorerCols) { void this.showMeta(); return; }
+    this.metaShown = !this.metaShown;
+    if (this.metaShown && !this.stripRows) {
+      this.metaShown = false;
+      return this.notify('the window is too short for the info strip');
+    }
+    // The tree got shorter or taller: keep the cursor in view.
+    const row = this.explorer!.current;
+    if (row) this.explorer!.select(row.path, this.explorerHeight);
+    this.paint();
+  }
+
+  /**
+   * The info strip's rows, each `width` cells: a rule, then the details of the row under the
+   * cursor. Drawing a row not looked up yet starts the lookup; it is drawn again when it lands.
+   */
+  private metaStrip(width: number): string[] {
+    const line = (text: string, style: Style): string => {
+      const fitted = fitText(oneLine(text), width - 1);
+      return renderSegments([seg(` ${fitted}${' '.repeat(Math.max(0, width - 1 - textWidth(fitted)))}`, style)]);
+    };
+    const out = [renderSegments([seg('─'.repeat(width), theme.explorerBorder)])];
+    const row = this.explorer!.current;
+    let texts: string[] = ['nothing here'];
+    if (row) {
+      const entry = this.metaCache.get(row.path);
+      if (entry === undefined) {
+        this.metaCache.set(row.path, null);
+        void this.loadMeta(row.path);
+      }
+      if (!entry) texts = ['…'];
+      else if ('error' in entry) texts = [entry.error];
+      else texts = metaRows(entry.meta, new Date());
+    }
+    texts.forEach((text, i) => out.push(line(text, i === 0 ? theme.explorerHeader : {})));
+    while (out.length < META_ROWS + 1) out.push(' '.repeat(width));
+    return out;
+  }
+
+  /** Look `path` up for the strip; drawn if the cursor is still on it. */
+  private async loadMeta(path: string): Promise<void> {
+    let entry: { meta: Meta } | { error: string };
+    try {
+      entry = { meta: await readMeta(path) };
+    } catch (err) {
+      entry = { error: `cannot read: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}` };
+    }
+    // Forgotten meanwhile (the folders were read again): the next frame looks it up afresh.
+    if (this.metaCache.get(path) !== null) return;
+    // Browsing a large tree visits many rows: keep the cache from growing without end.
+    if (this.metaCache.size > 1000) this.metaCache.clear();
+    this.metaCache.set(path, entry);
+    if (this.stripRows && this.explorer?.current?.path === path) this.paint();
   }
 
   /** `m`: a line as `ls -la` gives it, about the row under the explorer's cursor (with the keys), else the file shown. */
@@ -809,7 +886,8 @@ export class Viewer {
   /** Read the explorer's folders again, and ask git again what it ignores. */
   private refreshExplorer(): void {
     if (!this.explorer) return;
-    this.explorer.refresh(this.bodyHeight);
+    this.metaCache.clear();
+    this.explorer.refresh(this.explorerHeight);
     void this.loadIgnored();
   }
 
@@ -874,9 +952,9 @@ export class Viewer {
     const path = join(explorer.tree.root, rel);
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).
-    if (!explorer.select(path, this.bodyHeight)) {
+    if (!explorer.select(path, this.explorerHeight)) {
       this.refreshExplorer();
-      explorer.select(path, this.bodyHeight);
+      explorer.select(path, this.explorerHeight);
     }
     this.explorerAction({ preview: path, focusViewer: true });
   }
@@ -1210,7 +1288,7 @@ export class Viewer {
     if (this.mode === 'help' || this.mode === 'outline' || this.mode === 'finder' || this.mode === 'output') return;
     if (key.x - 1 < this.paneLeft) {
       // Over the explorer: scroll its list.
-      if (key.dir === 'up' || key.dir === 'down') { this.explorer!.wheel(key.dir === 'down' ? 3 : -3, this.bodyHeight); this.paint(); }
+      if (key.dir === 'up' || key.dir === 'down') { this.explorer!.wheel(key.dir === 'down' ? 3 : -3, this.explorerHeight); this.paint(); }
       return;
     }
     const hinting = this.mode === 'hints';
@@ -1251,10 +1329,11 @@ export class Viewer {
     if (key.action === 'release') return this.release();
     if (this.mode !== 'normal') return;
     if (key.action === 'press' && col < 0 && !this.dragging) {
-      if (row >= this.bodyHeight) return;
+      // The status bar, or the info strip under the tree.
+      if (row >= this.explorerHeight) return;
       this.focus = 'explorer';
       this.clearSelection();
-      return this.explorerAction(this.explorer!.click(row, this.bodyHeight));
+      return this.explorerAction(this.explorer!.click(row, this.explorerHeight));
     }
     this.lastPointer = { row, col };
     if (key.action === 'press') {
@@ -1687,7 +1766,8 @@ export class Viewer {
     if (side) {
       // The explorer, its border, then the document's row (which starts with its own styles).
       const explorerFocused = this.focus === 'explorer';
-      const rows = this.explorer!.render(side, h, explorerFocused, this.path);
+      const rows = this.explorer!.render(side, this.explorerHeight, explorerFocused, this.path);
+      if (this.stripRows) rows.push(...this.metaStrip(side));
       const border = renderSegments([seg('│', explorerFocused ? theme.explorerBorder : theme.explorerBorderViewer)]);
       for (let r = 0; r < h; r++) body[r] = rows[r] + RESET + border + (body[r] ?? '');
     }

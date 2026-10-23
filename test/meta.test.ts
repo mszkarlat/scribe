@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { formatMode, formatTime, metaLine, readMeta, type Meta } from '../src/explorer/meta.js';
+import { formatMode, formatTime, META_ROWS, metaLine, metaRows, readMeta, type Meta } from '../src/explorer/meta.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'scribe-meta-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -37,6 +37,12 @@ describe('the line m shows', () => {
     expect(metaLine(base, now)).toBe('-rw-r--r--  me  staff  1.5 KB  Oct 23 14:10  a.md');
     expect(metaLine({ ...base, name: 'docs', mode: 0o040755, entries: 1 }, now)).toContain('  1 entry  ');
     expect(metaLine({ ...base, name: 'l', mode: 0o120755, link: 'a.md' }, now)).toMatch(/ l -> a\.md$/);
+  });
+
+  it('gives the strip one value per row, as many rows as it has', () => {
+    const rows = metaRows(base, now);
+    expect(rows).toEqual(['a.md', '-rw-r--r--', 'me staff', '1.5 KB', 'Oct 23 14:10']);
+    expect(rows).toHaveLength(META_ROWS);
   });
 
   it('reads a real file, folder and symlink, and names the user running scribe', async () => {
