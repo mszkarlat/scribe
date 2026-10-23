@@ -31,6 +31,7 @@ import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
 import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
 import { Finder } from './explorer/finder.js';
+import { metaLine, readMeta } from './explorer/meta.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
@@ -97,6 +98,7 @@ const HELP: [string, string][] = [
   ['{ }', 'previous / next change (marked in the margin)'],
   ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
   ['r', 'reload the file'],
+  ['m', 'permissions, owner, size, date (explorer: the row)'],
   ['!', 'run a command ($f: the path); Enter alone: shell'],
   ['?', 'toggle this help'],
   ['Esc', 'clear a number, selection, search, marks; close'],
@@ -665,6 +667,7 @@ export class Viewer {
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
       case 'e': void this.edit(); return;
+      case 'm': void this.showMeta(); return;
       case '!': this.setMode('command'); this.commandText = ''; this.commandMatches = []; return this.paint();
       case '/': this.searchTarget = 'document'; this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
@@ -787,6 +790,20 @@ export class Viewer {
       if (first !== this.path) this.opts.select?.(first);
     }
     void this.loadIgnored();
+  }
+
+  /** `m`: a line as `ls -la` gives it, about the row under the explorer's cursor (with the keys), else the file shown. */
+  private async showMeta(): Promise<void> {
+    const row = this.explorerFocused ? this.explorer!.current : undefined;
+    const path = row ? row.path : this.path === null ? null : resolvePath(this.path);
+    if (!path) return this.notify(this.fromStdin ? 'stdin is not a file' : 'no file here');
+    let line: string;
+    try {
+      line = metaLine(await readMeta(path), new Date());
+    } catch (err) {
+      return this.notify(`cannot read ${oneLine(basename(path))}: ${(err as Error).message}`, 4000);
+    }
+    this.notify(line, 8000);
   }
 
   /** Read the explorer's folders again, and ask git again what it ignores. */

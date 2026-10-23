@@ -956,6 +956,8 @@ for c in b'cat REA': key(bytes([c]), 0.01)
 key(b'\t', 0.5)
 checks['command: after cd .. from a folder, Tab completes in the browsed folder'] = last_frame()[-1].startswith('$ cat README.md')
 key(b'\x1b', 0.3)
+key(b'm', 0.5)  # the cursor on README.md
+checks['m: ls -la line for the row under the cursor'] = '-rw' in last_frame()[-1] and 'bytes' in last_frame()[-1]
 checks['command run: exit status 0'] = nav_quit()
 
 ok = True

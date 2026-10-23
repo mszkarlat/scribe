@@ -320,6 +320,8 @@ describe('loading a picked file', () => {
     expect(PREVIEW_MAX_BYTES).toBeGreaterThan(1024 * 1024);
     expect(formatSize(1536)).toBe('1.5 KB');
     expect(formatSize(1024 * 1024 - 1)).toBe('1.0 MB');
+    expect(formatSize(999)).toBe('999 bytes');
+    expect(formatSize(1000 * 1024 * 1024)).toBe('1.0 GB'); // never four digits: not 1000 MB
     symlinkSync(join(root, 'nowhere'), join(root, 'dangling.md'));
     expect(await note(join(root, 'dangling.md'))).toContain('broken symbolic link');
   });

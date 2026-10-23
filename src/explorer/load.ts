@@ -27,12 +27,12 @@ export function notice(message: string): Loaded {
 
 /** 1.5 KB, 3.2 MB: a size for a notice. */
 export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1000) return `${bytes} bytes`;
   const units = ['KB', 'MB', 'GB', 'TB'];
   let n = bytes / 1024;
   let u = 0;
-  // Promote on the rounded value: 1,048,575 bytes is "1.0 MB", not "1024 KB".
-  while (Math.round(n) >= 1024 && u < units.length - 1) { n /= 1024; u++; }
+  // Never four digits: promote on the rounded value, so 1000 MB is "1.0 GB", not "1000 MB".
+  while (Math.round(n) >= 1000 && u < units.length - 1) { n /= 1024; u++; }
   return `${n < 10 ? n.toFixed(1) : Math.round(n)} ${units[u]}`;
 }
 
