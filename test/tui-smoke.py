@@ -932,6 +932,11 @@ key(b'\r', 0.5)
 checks['command: the status says it is running'] = 'running, Esc stops' in last_frame()[-1]
 key(b'\x1b', 1.0)
 checks['command: Esc stops it'] = 'stopped' in last_frame()[-1] and alive()
+key(b'!', 0.2)
+for c in b'cat REA': key(bytes([c]), 0.01)
+key(b'\t', 0.5)
+checks['command: Tab completes a file name'] = last_frame()[-1].startswith('$ cat README.md ')
+key(b'\x1b', 0.3)
 checks['command run: exit status 0'] = nav_quit()
 
 ok = True

@@ -8,7 +8,7 @@ Markdown from stdin: `cat FILE.md | scribe` or `scribe -` (before, `-` was taken
 
 A config file, `~/.config/scribe/config.toml` (honouring `$XDG_CONFIG_HOME`): `mouse`, `images`, `watch`, `restore` and `wrap` for every run, `max-width` to cap how wide the document is laid out (prose in a wide window), and `[keys]` to remap keys (`x = "q"`). Unknown settings are errors.
 
-`!` runs a shell command without leaving scribe, in the folder under the explorer's cursor, with `$f` set to the path under it (`rm -r "$f"` deletes the highlighted row). Its output shows in the status bar or a panel; `Esc` stops it. Afterwards the folders are read again and the file is reloaded if it changed. `Enter` on an empty prompt opens the full `$SHELL`.
+`!` runs a shell command without leaving scribe, in the folder under the explorer's cursor, with `$f` set to the path under it (`rm -r "$f"` deletes the highlighted row). Its output shows in the status bar or a panel; `Esc` stops it. Afterwards the folders are read again and the file is reloaded if it changed. `Tab` completes a program name or a file name. `Enter` on an empty prompt opens the full `$SHELL`.
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 

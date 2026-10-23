@@ -25,6 +25,7 @@ import { runInTerminal, type ChildExit } from './term/child.js';
 import { readProblem } from './watch.js';
 import { shellCommand, shellFolder, shellOutcome } from './nav/shell.js';
 import { commandStatus, outputLines, runCommand, type RunningCommand } from './nav/command.js';
+import { commandCandidates, completeLine, fileCandidates, lastWord, type Candidate } from './nav/complete.js';
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
@@ -141,6 +142,10 @@ export class Viewer {
   private suspended = false;
   /** The command typed at the `!` prompt. */
   private commandText = '';
+  /** What the last Tab at the `!` prompt matched, shown beside it until the next key. */
+  private commandMatches: string[] = [];
+  /** The programs on $PATH, read at the first Tab that completes a command. */
+  private commands: Promise<Candidate[]> | null = null;
   /** The `!` command running: keys other than Esc and Ctrl-C (which stop it) are ignored. */
   private commandRun: RunningCommand | null = null;
   /** Output of the last `!` command, shown in a panel until a key closes it. */
@@ -987,6 +992,8 @@ export class Viewer {
 
   /** A key at the `!` prompt: Enter runs the command, or opens $SHELL when nothing was typed. */
   private commandKey(key: Key & { kind: 'key' }): void {
+    this.commandMatches = [];
+    if (key.name === 'tab') { void this.completeCommand(); return; }
     if (key.name === 'escape') { this.mode = 'normal'; return this.paint(); }
     if (key.name === 'enter') {
       this.mode = 'normal';
@@ -1002,6 +1009,32 @@ export class Viewer {
     }
     if (key.alt || key.name.length !== 1) return;
     this.commandText += key.name;
+    this.paint();
+  }
+
+  /** Tab: complete the last word, a command from $PATH or a file in the folder the command runs in. */
+  private async completeCommand(): Promise<void> {
+    const line = this.commandText;
+    const word = lastWord(line);
+    if (!word) return;
+    let candidates: Candidate[];
+    try {
+      if (word.command && !word.value.includes('/')) {
+        this.commands ??= commandCandidates(process.env.PATH);
+        candidates = await this.commands;
+      } else {
+        candidates = await fileCandidates(word, this.commandPlace().folder, process.env.HOME);
+      }
+    } catch (err) {
+      this.commands = null;
+      this.commandMatches = [`cannot complete: ${(err as Error).message}`];
+      return this.paint();
+    }
+    // Typed on (or left the prompt) while the folder was read: that wins.
+    if (this.mode !== 'command' || this.commandRun || this.commandText !== line) return;
+    const done = completeLine(line, word, candidates);
+    this.commandText = done.line;
+    this.commandMatches = done.matches;
     this.paint();
   }
 
@@ -1268,6 +1301,7 @@ export class Viewer {
       return this.paint();
     }
     if (this.mode === 'command' && !this.commandRun) {
+      this.commandMatches = [];
       this.commandText += line;
       return this.paint();
     }
@@ -1743,7 +1777,8 @@ export class Viewer {
       // While it runs, the command and how to stop it; while typing, the plain cell is the cursor.
       const running = this.commandRun !== null;
       const text = running ? `$ ${fitText(sanitise(this.commandText), cols - 25)}` : '$ ' + fitTail(this.commandText, cols - 3);
-      const hint = running ? '  running, Esc stops' : '';
+      const matches = this.commandMatches.map(oneLine).join('  ');
+      const hint = running ? '  running, Esc stops' : matches ? `  ${fitText(matches, Math.max(0, cols - textWidth(text) - 3))}` : '';
       const segs = [seg(text, theme.statusKey), seg(running ? '' : ' ', PLAIN), seg(hint, theme.statusBar)];
       const used = textWidth(text) + (running ? 0 : 1) + textWidth(hint);
       segs.push(seg(' '.repeat(Math.max(0, cols - used)), theme.statusBar));
