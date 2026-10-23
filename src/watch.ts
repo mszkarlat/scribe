@@ -16,7 +16,8 @@ export interface Watcher {
   close(): Promise<void>;
 }
 
-function readProblem(err: NodeJS.ErrnoException): string {
+/** The status for a watched file that could not be read back. */
+export function readProblem(err: NodeJS.ErrnoException): string {
   return err.code === 'ENOENT' ? 'file missing, keeping last render' : `cannot read the file (${err.code ?? err.message}), keeping last render`;
 }
 

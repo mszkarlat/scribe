@@ -1,6 +1,7 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
 import { basename, join, relative, resolve as resolvePath } from 'node:path';
 import { readRegular } from './readfile.js';
+import { stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment } from './style/text.js';
@@ -19,7 +20,11 @@ import { assignHints, describeTarget, hintCount, hintPrompt, openExternal, resol
 import { renderRow, rowOverflow, scrollWidth, type Mark } from './nav/row.js';
 import { feedDigit, labelWidth, missingMessage, numberingStatus, placeLabels, typingPrompt } from './nav/numbers.js';
 import { copyWithTool, osc52 } from './nav/clipboard.js';
-import { editorCommand, editOutcome, runEditor, type EditorExit } from './nav/editor.js';
+import { editorCommand, editOutcome } from './nav/editor.js';
+import { runInTerminal, type ChildExit } from './term/child.js';
+import { readProblem } from './watch.js';
+import { shellCommand, shellFolder, shellOutcome } from './nav/shell.js';
+import { commandStatus, outputLines, runCommand, type RunningCommand } from './nav/command.js';
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
@@ -29,8 +34,11 @@ import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, step
 
 export interface ViewerOptions {
   mouse: boolean;
-  /** Where keys and terminal replies come from (default: stdin). */
-  input?: NodeJS.ReadStream;
+  /**
+   * Opens the stream keys and terminal replies come from (default: stdin). A stream other than
+   * stdin (/dev/tty) is closed while a child has the terminal and opened again after.
+   */
+  input?: () => NodeJS.ReadStream;
   highlight?: HighlightFn | undefined;
   /**
    * Called on `r`: must return the file's contents and their freshly parsed tree, or null when the
@@ -88,6 +96,7 @@ const HELP: [string, string][] = [
   ['{ }', 'previous / next change (marked in the margin)'],
   ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
   ['r', 'reload the file'],
+  ['!', 'run a command ($f: the path); Enter alone: shell'],
   ['?', 'toggle this help'],
   ['Esc', 'clear a number, selection, search, marks; close'],
   ['q Ctrl-C', 'quit'],
@@ -104,7 +113,7 @@ const EXPLORER_MIN_COLS = 50;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
 const MULTI_CLICK_MS = 400;
 
-type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints' | 'finder';
+type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints' | 'finder' | 'command' | 'output';
 
 /** HH:MM:SS, local time. */
 function clock(now = new Date()): string {
@@ -121,7 +130,8 @@ export class Viewer {
   private message: { text: string | ((width: number) => string); until: number } | null = null;
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
-  private readonly input: NodeJS.ReadStream;
+  private readonly openInput: () => NodeJS.ReadStream;
+  private input: NodeJS.ReadStream;
   /** A SIGTERM or SIGHUP arrived while the editor had the terminal: quit once it is back. */
   private quitWhenBack = false;
   private resolveDone: (() => void) | null = null;
@@ -129,6 +139,12 @@ export class Viewer {
   private closed = false;
   /** The terminal is handed to the editor (`e`): nothing may be written or handled until it returns. */
   private suspended = false;
+  /** The command typed at the `!` prompt. */
+  private commandText = '';
+  /** The `!` command running: keys other than Esc and Ctrl-C (which stop it) are ignored. */
+  private commandRun: RunningCommand | null = null;
+  /** Output of the last `!` command, shown in a panel until a key closes it. */
+  private output: { title: string; lines: string[] } | null = null;
   /** Exact source line of the most recent mouse press, for `e`. */
   private clickSource: number | null = null;
   private readonly decoder = new KeyDecoder();
@@ -203,7 +219,8 @@ export class Viewer {
     this.fromStdin = path === null && this.explorer === null;
     if (this.explorer) this.focus = 'explorer';
     this.source = opts.source ?? '';
-    this.input = opts.input ?? process.stdin;
+    this.openInput = opts.input ?? (() => process.stdin);
+    this.input = this.openInput();
     this.screen = new Screen(process.stdout, { mouse: opts.mouse });
   }
 
@@ -455,7 +472,6 @@ export class Viewer {
     this.screen.enter();
     if (this.guarded(() => this.relayout()) && this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
-    this.input.setEncoding('utf8');
     this.attachInput();
     this.screen.write(this.probe.query());
     process.stdout.on('resize', this.onResize);
@@ -468,6 +484,7 @@ export class Viewer {
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
         this.stopEdgeScroll();
+        this.commandRun?.stop();
         process.stdout.off('resize', this.onResize);
         process.off('SIGTERM', this.onSigterm);
         process.off('SIGHUP', this.onSigterm);
@@ -481,6 +498,8 @@ export class Viewer {
 
   /** Read keys: raw mode (no echo, no line buffering) and our data listener. */
   private attachInput(): void {
+    if (this.input.destroyed) this.input = this.openInput();
+    this.input.setEncoding('utf8');
     this.input.setRawMode?.(true);
     this.input.on('data', this.onData);
     this.input.resume();
@@ -491,6 +510,10 @@ export class Viewer {
     this.input.off('data', this.onData);
     this.input.setRawMode?.(false);
     this.input.pause();
+    // Only process.stdin stops reading on pause: a /dev/tty stream we opened would keep taking the
+    // keys typed into a child (and fail with EIO once a shell takes the terminal), and would keep
+    // scribe from exiting. Closed; `attachInput` opens it again.
+    if (this.input !== process.stdin) this.input.destroy();
   }
 
   private readonly onData = (raw: string): void => {
@@ -559,9 +582,15 @@ export class Viewer {
     if (key.kind === 'wheel') return this.onWheel(key);
     if (key.kind === 'mouse') return this.onMouse(key);
     if (key.kind === 'paste') return this.onPaste(key.text);
+    if (this.commandRun) {
+      if (key.name === 'escape' || (key.ctrl && key.name === 'c')) this.commandRun.stop();
+      return;
+    }
     if (key.ctrl && key.name === 'c') return this.quit();
     switch (this.mode) {
       case 'help': this.mode = 'normal'; return this.paint();
+      case 'command': return this.commandKey(key);
+      case 'output': this.output = null; this.mode = 'normal'; return this.paint();
       case 'search': return this.searchKey(key);
       case 'outline': return this.outlineKey(key);
       case 'hints': return this.hintKey(key);
@@ -613,6 +642,7 @@ export class Viewer {
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
       case 'e': void this.edit(); return;
+      case '!': this.setMode('command'); this.commandText = ''; return this.paint();
       case '/': this.searchTarget = 'document'; this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
       case 'N': return this.step(-1);
@@ -828,7 +858,7 @@ export class Viewer {
     const path = this.path;
     const cmd = editorCommand(process.env, resolvePath(path), line);
     let before: string | null = null;
-    let exit: EditorExit = { code: null, signal: null, error: null };
+    let exit: ChildExit = { code: null, signal: null, error: null };
     let source: string | null = null;
     let handed = false;
     /** Not a regular file (browse mode can show a FIFO or a device): not edited, and never read, which could block for good. */
@@ -838,26 +868,25 @@ export class Viewer {
         const r = await readRegular(path);
         if (r.kind === 'text') before = r.source; else refused = true;
       } catch { /* compared as changed if it appears */ }
-      // Probe replies typed into the editor would be garbage: let the probe finish (or time out) first.
       if (!refused) {
-        await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
-        if (this.closed) return;
-        this.handOver();
+        const back = await this.withTerminal(async () => {
+          const childExit = await runInTerminal(cmd.file, cmd.argv);
+          let after: string | null = null;
+          try {
+            const r = await readRegular(path);
+            if (r.kind === 'text') after = r.source;
+          } catch { /* reported as a missing file below */ }
+          return { childExit, after };
+        });
+        if (!back) return;
         handed = true;
-        await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
-        exit = await runEditor(cmd);
-        try {
-          const r = await readRegular(path);
-          source = r.kind === 'text' ? r.source : null;
-        } catch { source = null; }
+        exit = back.childExit;
+        source = back.after;
       }
     } catch (err) {
       exit = { code: null, signal: null, error: (err as Error).message };
     } finally {
-      if (!this.closed) {
-        if (handed) this.takeBack();
-        this.suspended = false;
-      }
+      if (!this.closed) this.suspended = false;
     }
     if (this.quitWhenBack) return this.quit();
     if (this.closed) return;
@@ -886,6 +915,146 @@ export class Viewer {
     this.notify(outcome, 4000);
   }
 
+  /**
+   * `!`: hand the terminal to $SHELL in the folder under the explorer's cursor (else the shown
+   * file's), then take it back, read the folders again and reload the file, as `r` does.
+   */
+  private async shell(): Promise<void> {
+    if (this.suspended || this.closed || !this.running) return;
+    this.suspended = true; // synchronously: the rest of this input chunk is dropped
+    const cmd = shellCommand(process.env);
+    const { folder } = this.commandPlace();
+    let exit: ChildExit = { code: null, signal: null, error: null };
+    try {
+      // Checked first: spawn blames the shell ("spawn zsh ENOENT") for a missing folder.
+      const st = await stat(folder);
+      if (!st.isDirectory()) throw new Error(`not a folder: ${folder}`);
+      const back = await this.withTerminal(() => {
+        // A folder name can hold control characters: none reaches the terminal raw.
+        process.stdout.write(`scribe: ${cmd.name} in ${sanitise(folder)}; type exit to come back\n`);
+        return runInTerminal(cmd.file, [], folder);
+      });
+      if (!back) return;
+      exit = back;
+    } catch (err) {
+      exit = { code: null, signal: null, error: (err as Error).message };
+    } finally {
+      if (!this.closed) this.suspended = false;
+    }
+    if (this.quitWhenBack) return this.quit();
+    if (this.closed) return;
+    const outcome = shellOutcome(cmd, exit);
+    if (outcome) return this.notify(outcome, 4000);
+    // Files may have been added, moved or deleted, and the watcher was ignored meanwhile.
+    this.explorer?.refresh(this.bodyHeight);
+    // The cursor may have moved off a deleted file onto another: show that one.
+    this.syncExplorer();
+    await this.reloadIfChanged();
+  }
+
+  /**
+   * Where `!` runs: the folder under the explorer's cursor (else the shown file's), and the path
+   * `$f` names (the row under the cursor, else the shown file, else nothing).
+   */
+  private commandPlace(): { folder: string; target: string } {
+    const row = this.explorerFocused ? this.explorer!.current : undefined;
+    const shown = this.path === null ? null : resolvePath(this.path);
+    const folder = shellFolder({
+      cursor: row ?? null,
+      shown,
+      root: this.explorer?.tree.root ?? null,
+      cwd: process.cwd(),
+    });
+    return { folder, target: row?.path ?? shown ?? '' };
+  }
+
+  /** A key at the `!` prompt: Enter runs the command, or opens $SHELL when nothing was typed. */
+  private commandKey(key: Key & { kind: 'key' }): void {
+    if (key.name === 'escape') { this.mode = 'normal'; return this.paint(); }
+    if (key.name === 'enter') {
+      this.mode = 'normal';
+      const text = this.commandText.trim();
+      if (!text) { void this.shell(); return; }
+      void this.runCommandLine(text);
+      return;
+    }
+    if (key.name === 'backspace') { this.commandText = [...this.commandText].slice(0, -1).join(''); return this.paint(); }
+    if (key.ctrl) {
+      if (key.name === 'u') { this.commandText = ''; this.paint(); }
+      return;
+    }
+    if (key.alt || key.name.length !== 1) return;
+    this.commandText += key.name;
+    this.paint();
+  }
+
+  /**
+   * Run a `!` command while scribe stays on screen. Then read the folders again and reload the
+   * file if it changed, and show the output: one line in the status bar, more in a panel.
+   */
+  private async runCommandLine(text: string): Promise<void> {
+    const { folder, target } = this.commandPlace();
+    try {
+      const st = await stat(folder);
+      if (!st.isDirectory()) return this.notify(`not a folder: ${folder}`, 4000);
+    } catch (err) {
+      return this.notify(`cannot run here: ${(err as Error).message}`, 4000);
+    }
+    if (this.closed) return;
+    const run = runCommand(text, folder, target);
+    this.commandRun = run;
+    this.setMode('command');
+    this.paint();
+    const { exit, output } = await run.done;
+    this.commandRun = null;
+    if (this.closed) return;
+    this.mode = 'normal';
+    // Files may have been added, moved or deleted: the explorer and the file first, then the result.
+    this.explorer?.refresh(this.bodyHeight);
+    this.syncExplorer();
+    await this.reloadIfChanged();
+    if (this.closed) return;
+    const lines = outputLines(output);
+    const status = commandStatus(exit, lines);
+    if (lines.length > 1) {
+      this.output = { title: `$ ${sanitise(text)}  (${status}; any key closes)`, lines };
+      this.setMode('output');
+    }
+    this.notify(status, 4000);
+  }
+
+  /** Back from the shell: reload the shown file only if it changed, and say so if it is gone. */
+  private async reloadIfChanged(): Promise<void> {
+    const path = this.path;
+    if (path === null || !this.opts.reload) return this.paint();
+    let r: Awaited<ReturnType<typeof readRegular>>;
+    try {
+      r = await readRegular(path);
+    } catch (err) {
+      return this.notify(readProblem(err as NodeJS.ErrnoException));
+    }
+    if (this.closed || this.path !== path) return;
+    if (r.kind === 'text' && r.source === this.source) return this.paint();
+    return this.reload();
+  }
+
+  /**
+   * Hand the terminal to a child for `run` (the editor, the shell), and take it back after. Null
+   * when scribe closed while waiting for the probe, before anything was handed over.
+   */
+  private async withTerminal<T>(run: () => Promise<T>): Promise<T | null> {
+    // Probe replies typed into the child would be garbage: let the probe finish (or time out) first.
+    await Promise.race([this.probe.done, new Promise(r => setTimeout(r, 600))]);
+    if (this.closed) return null;
+    this.handOver();
+    try {
+      await new Promise(r => setImmediate(r)); // stdin.pause() stops reading one tick later
+      return await run();
+    } finally {
+      if (!this.closed) this.takeBack();
+    }
+  }
+
   /** Give the terminal to a child: normal screen, cursor, no mouse, cooked mode, stdin not read. */
   private handOver(): void {
     if (this.escTimer) { clearTimeout(this.escTimer); this.escTimer = null; }
@@ -906,7 +1075,7 @@ export class Viewer {
   // ---- mouse: wheel and selection ----
 
   private onWheel(key: Key & { kind: 'wheel' }): void {
-    if (this.mode === 'help' || this.mode === 'outline' || this.mode === 'finder') return;
+    if (this.mode === 'help' || this.mode === 'outline' || this.mode === 'finder' || this.mode === 'output') return;
     if (key.x - 1 < this.paneLeft) {
       // Over the explorer: scroll its list.
       if (key.dir === 'up' || key.dir === 'down') { this.explorer!.wheel(key.dir === 'down' ? 3 : -3, this.bodyHeight); this.paint(); }
@@ -1079,6 +1248,10 @@ export class Viewer {
     const line = sanitise(text.split('\n')[0]!.replace(/\t/g, ' '));
     if (this.mode === 'finder' && this.finder) {
       this.finder.setQuery(this.finder.query + line);
+      return this.paint();
+    }
+    if (this.mode === 'command' && !this.commandRun) {
+      this.commandText += line;
       return this.paint();
     }
     if (this.mode !== 'search') return;
@@ -1387,6 +1560,7 @@ export class Viewer {
     }
     // The help is about the whole window, explorer included: drawn over both, at full width.
     if (this.mode === 'help') this.overlayHelp(body);
+    if (this.mode === 'output') this.overlayOutput(body);
     if (this.mode === 'finder') this.overlayFinder(body);
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
   }
@@ -1450,6 +1624,17 @@ export class Viewer {
     const keyW = Math.max(...help.map(([k]) => k.length));
     const rows = help.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
     this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]), this.screen.cols);
+  }
+
+  /** The output of a `!` command, over the whole window: its last lines when they do not all fit. */
+  private overlayOutput(body: string[]): void {
+    const { title, lines } = this.output!;
+    const room = Math.max(1, this.bodyHeight - 3); // the frame and the title take three rows
+    const shown = lines.length > room ? lines.slice(lines.length - room + 1) : lines;
+    const rows: Segment[][] = [[seg(` ${title} `, theme.statusKey)]];
+    if (shown.length < lines.length) rows.push([seg(` … ${lines.length - shown.length} earlier lines`, theme.helpBox)]);
+    for (const line of shown) rows.push([seg(` ${line} `, PLAIN)]);
+    this.drawBox(body, rows, this.screen.cols);
   }
 
   /** The find-a-file box, over the whole window: long paths need the width. */
@@ -1535,6 +1720,16 @@ export class Viewer {
       // Keep the end of a long query (where the typing happens) on screen; the plain cell is the cursor.
       const text = '/' + fitTail(this.prompt, cols - 2);
       const segs = [seg(text, theme.statusKey), seg(' ', PLAIN), seg(' '.repeat(Math.max(0, cols - textWidth(text) - 1)), theme.statusBar)];
+      return truncateCells(renderSegments(segs), cols);
+    }
+    if (this.mode === 'command') {
+      // While it runs, the command and how to stop it; while typing, the plain cell is the cursor.
+      const running = this.commandRun !== null;
+      const text = running ? `$ ${fitText(sanitise(this.commandText), cols - 25)}` : '$ ' + fitTail(this.commandText, cols - 3);
+      const hint = running ? '  running, Esc stops' : '';
+      const segs = [seg(text, theme.statusKey), seg(running ? '' : ' ', PLAIN), seg(hint, theme.statusBar)];
+      const used = textWidth(text) + (running ? 0 : 1) + textWidth(hint);
+      segs.push(seg(' '.repeat(Math.max(0, cols - used)), theme.statusBar));
       return truncateCells(renderSegments(segs), cols);
     }
     const pct = this.maxTop === 0 ? 100 : Math.round((this.top / this.maxTop) * 100);

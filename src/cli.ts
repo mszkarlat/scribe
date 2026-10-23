@@ -223,9 +223,8 @@ async function main(): Promise<void> {
     if (at) viewer.notify(`back at line ${at.line}, where you left off`);
   };
 
-  const input = keyInput();
   const viewer = new Viewer(cur.path, cur.tree, {
-    mouse: args.mouse, input, highlight: hl.highlight, initial, source: cur.source,
+    mouse: args.mouse, input: keyInput, highlight: hl.highlight, initial, source: cur.source,
     ...(fromStdin ? {} : { reload }),
     // Back from the editor on a notice (a binary, a large file): load it afresh, as it is now.
     edited: next => {
@@ -305,8 +304,6 @@ async function main(): Promise<void> {
   startWatching();
 
   await done;
-  // A /dev/tty stream we opened keeps reading after pause (only process.stdin stops): close it, or scribe never exits.
-  if (input !== process.stdin) input.destroy();
   explorer?.stopListing();
   // Save before the slower closes below, so nothing can lose the position.
   savePositionNow();

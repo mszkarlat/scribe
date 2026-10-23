@@ -894,6 +894,46 @@ key(b'r', 0.3)
 checks['stdin: r says there is nothing to reload'] = 'nothing to reload' in last_frame()[-1]
 checks['stdin run: exit status 0 (the /dev/tty stream is closed)'] = nav_quit()
 
+# `!` with stdin piped: the shell gets the terminal, every typed key reaches it (none taken by
+# scribe's /dev/tty reader), and exit comes back to scribe
+typed_file = os.path.join(tmpdir, 'shell-typed.txt')
+nav_run(['-', '--no-restore'], stdin=b'# SHELL-STDIN\n', env={**base_env, 'SHELL': '/bin/sh'})
+key(b'!', 0.2)
+key(b'\r', 0.8)  # Enter on an empty prompt opens the full shell
+for c in f'echo SHELL-TYPED-ABCDEF > {typed_file}; exit\n'.encode():
+    key(bytes([c]), 0.02)
+drain(1.5)
+checks['shell: stays open and gets every key with stdin piped'] = os.path.exists(typed_file) and open(typed_file).read() == 'SHELL-TYPED-ABCDEF\n'
+checks['shell: exit comes back to scribe'] = alive() and row_of('SHELL-STDIN') >= 0
+checks['shell run: exit status 0'] = nav_quit()
+
+# `!` command prompt in browse mode: $f is the row under the cursor; scribe stays on screen
+cdir = os.path.join(tmpdir, 'cmd')
+os.makedirs(cdir)
+with open(os.path.join(cdir, 'README.md'), 'w') as f: f.write('# CMD-README\n')
+with open(os.path.join(cdir, 'zz-doomed.txt'), 'w') as f: f.write('DOOMED\n')
+nav_run([cdir, '--no-restore'])
+key(b'G', 0.5)  # the cursor on zz-doomed.txt, the last row
+key(b'!', 0.2)
+checks['command: ! opens a $ prompt'] = last_frame()[-1].startswith('$ ')
+for c in b'rm "$f"': key(bytes([c]), 0.01)
+key(b'\r', 1.0)
+checks['command: rm "$f" deletes the row under the cursor'] = not os.path.exists(os.path.join(cdir, 'zz-doomed.txt'))
+checks['command: the explorer is read again, the screen stays'] = row_of('zz-doomed') < 0 and row_of('README.md') >= 0 and alive()
+key(b'!', 0.2)
+for c in b'printf "LINE-A\\nLINE-B\\n"': key(bytes([c]), 0.01)
+key(b'\r', 1.0)
+checks['command: output of several lines shows in a panel'] = row_of('LINE-A') >= 0 and row_of('LINE-B') >= 0
+key(b'x', 0.3)
+checks['command: any key closes the panel'] = row_of('LINE-A') < 0 and alive()
+key(b'!', 0.2)
+for c in b'sleep 30': key(bytes([c]), 0.01)
+key(b'\r', 0.5)
+checks['command: the status says it is running'] = 'running, Esc stops' in last_frame()[-1]
+key(b'\x1b', 1.0)
+checks['command: Esc stops it'] = 'stopped' in last_frame()[-1] and alive()
+checks['command run: exit status 0'] = nav_quit()
+
 ok = True
 for name, passed in checks.items():
     print(('PASS ' if passed else 'FAIL ') + name); ok &= passed

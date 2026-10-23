@@ -1,6 +1,6 @@
 // Hand-off to the user's editor (`e`): which command to run and how to word the outcome. Pure
-// pieces with unit tests, plus the one function that spawns the editor.
-import { spawn } from 'node:child_process';
+// pieces with unit tests; `term/child.ts` runs it.
+import type { ChildExit } from '../term/child.js';
 import { basename } from 'node:path';
 
 export interface EditorCommand {
@@ -79,20 +79,12 @@ export function editorCommand(env: NodeJS.ProcessEnv, file: string, line: number
   return { editor, name, file: 'sh', argv: ['-c', `${editor} "$@"`, 'sh', ...args], args };
 }
 
-export interface EditorExit {
-  /** Exit code, or null when killed by a signal or never started. */
-  code: number | null;
-  signal: string | null;
-  /** Set when the editor could not be started at all (no `sh`). */
-  error: string | null;
-}
-
 /**
  * The status message after the editor returns. `changed` is whether the file's bytes differ from
  * before the hand-off; `missing` when it could not be read back. `sh` exits 127 for a command it
  * cannot find and 126 for one it cannot execute.
  */
-export function editOutcome(cmd: Pick<EditorCommand, 'editor' | 'name'>, exit: EditorExit, changed: boolean, missing = false): string {
+export function editOutcome(cmd: Pick<EditorCommand, 'editor' | 'name'>, exit: ChildExit, changed: boolean, missing = false): string {
   // The command's basename keeps the status short; "not found" quotes the whole string, since the
   // string itself is what is wrong.
   const name = cmd.name;
@@ -103,20 +95,4 @@ export function editOutcome(cmd: Pick<EditorCommand, 'editor' | 'name'>, exit: E
   if (exit.code === 126) return `editor "${name}" could not be run (permission denied?)`;
   if (exit.code !== 0) return `editor "${name}" exited with status ${exit.code}; ${after}`;
   return after;
-}
-
-/** Run the editor with the terminal inherited. Resolves once, on exit or on a start failure. */
-export function runEditor(cmd: EditorCommand): Promise<EditorExit> {
-  return new Promise(resolve => {
-    let done = false;
-    const finish = (e: EditorExit) => { if (!done) { done = true; resolve(e); } };
-    try {
-      // Same process group (never detached): the editor must be in the terminal's foreground group.
-      const child = spawn(cmd.file, cmd.argv, { stdio: 'inherit' });
-      child.on('error', (err) => finish({ code: null, signal: null, error: err.message }));
-      child.on('exit', (code, signal) => finish({ code, signal, error: null }));
-    } catch (err) {
-      finish({ code: null, signal: null, error: (err as Error).message });
-    }
-  });
 }
