@@ -1,7 +1,7 @@
 // The explorer pane on the left of browse mode: a cursor over the file tree, its keys, and its rows.
-import { basename } from 'node:path';
+import { basename, relative, sep } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
-import { listFiles, type FileList } from './files.js';
+import { ignoredPaths, listFiles, type FileList } from './files.js';
 import { foldName } from './finder.js';
 import { fitText, graphemes, renderSegments, sanitise, seg, segmentsWidth, textWidth, truncateSegments, type Segment, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
@@ -179,11 +179,49 @@ export class Explorer {
     return { action, index: k, total: matches.length, wrapped };
   }
 
-  /** Stop a listing in flight and forget the list (on quit, a running walk would keep scribe alive). */
+  /** What git ignores under the root (relative paths), drawn dim; empty until `loadIgnored`. */
+  private ignored = new Set<string>();
+  private ignoring: AbortController | null = null;
+
+  /**
+   * Ask git what it ignores (once at start, again after `refresh`). False when a later call or
+   * `stopListing` superseded this one: nothing changed. Outside a git work tree nothing is ignored.
+   */
+  async loadIgnored(): Promise<boolean> {
+    this.ignoring?.abort();
+    const ctl = new AbortController();
+    this.ignoring = ctl;
+    let found: Set<string> | null;
+    try {
+      found = await ignoredPaths(this.tree.root, ctl.signal);
+    } catch (err) {
+      if (ctl.signal.aborted) return false;
+      throw err;
+    }
+    if (this.ignoring !== ctl) return false;
+    this.ignoring = null;
+    this.ignored = found ?? new Set();
+    return true;
+  }
+
+  /** `path` or a folder above it (up to the root) is one git ignores. */
+  isIgnored(path: string): boolean {
+    if (!this.ignored.size) return false;
+    let rel = '';
+    for (const part of relative(this.tree.root, path).split(sep)) {
+      rel = rel ? `${rel}/${part}` : part;
+      if (this.ignored.has(rel)) return true;
+    }
+    return false;
+  }
+
+  /** Stop listings in flight and forget the file list (on quit, a running walk would keep scribe alive). */
   stopListing(): void {
     this.listing?.abort();
     this.listing = null;
     this.fileList = null;
+    this.ignoring?.abort();
+    this.ignoring = null;
   }
 
   /** Rows available for the tree under the header. */
@@ -307,6 +345,7 @@ export class Explorer {
       let style: Style = r.kind === 'dir' ? theme.explorerDir
         : r.kind === 'error' ? theme.explorerError
         : r.name.startsWith('.') ? theme.explorerHidden : {};
+      if (r.kind !== 'error' && this.isIgnored(r.path)) style = { ...style, ...theme.explorerIgnored };
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
       if (focused && i === this.cursor) style = theme.explorerCursor;
       const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);

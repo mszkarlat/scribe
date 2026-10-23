@@ -51,6 +51,7 @@ export interface Theme {
   explorerHeader: Style;
   explorerDir: Style;
   explorerHidden: Style;
+  explorerIgnored: Style;
   explorerError: Style;
   explorerShown: Style;
   explorerCursor: Style;
@@ -120,6 +121,8 @@ export const theme: Theme = {
   explorerHeader: { bold: true },
   explorerDir: { fg: C.brightBlue },
   explorerHidden: { dim: true },
+  // What .gitignore ignores: greyed, keeping a folder's colour.
+  explorerIgnored: { dim: true },
   explorerError: { dim: true, italic: true },
   explorerShown: { fg: C.brightCyan, bold: true },
   explorerCursor: { inverse: true, bold: true },

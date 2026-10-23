@@ -68,6 +68,23 @@ export async function gitFiles(root: string, limit: number, signal?: AbortSignal
   return { paths: paths.slice(0, limit), from: 'git', partial };
 }
 
+/**
+ * What git ignores under `root`: paths relative to it, `/`-separated, a wholly ignored folder as the
+ * folder alone (`node_modules`, not its files); null when `root` is not in a git work tree. Past
+ * `FILE_LIMIT` entries the rest are left out.
+ */
+export async function ignoredPaths(root: string, signal?: AbortSignal): Promise<Set<string> | null> {
+  const run = await runGit(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], FILE_LIMIT, signal);
+  if (!run) return null;
+  const paths = new Set<string>();
+  for (const entry of run.entries) {
+    const path = entry.endsWith('/') ? entry.slice(0, -1) : entry;
+    // `./`: the browsed folder holds only ignored files. It is not a row; its entries are listed too.
+    if (path !== '.') paths.add(path);
+  }
+  return paths;
+}
+
 /** One `git` run's NUL-separated output, at most `limit` entries; null when there is no work tree. */
 async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal): Promise<{ entries: string[]; partial: boolean } | null> {
   const env = { ...process.env };

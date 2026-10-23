@@ -187,6 +187,31 @@ describe('explorer pane', () => {
   });
 });
 
+describe('ignored files (greyed)', () => {
+  it('greys what git ignores, and everything under an ignored folder', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'node_modules/\n*.log\n');
+    mkdirSync(join(root, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'node_modules', 'pkg', 'a.js'), '');
+    writeFileSync(join(root, 'docs', 'deep', 'x.log'), '');
+    const e = new Explorer(root);
+    expect(await e.loadIgnored()).toBe(true);
+    expect(e.isIgnored(join(root, 'node_modules'))).toBe(true);
+    expect(e.isIgnored(join(root, 'node_modules', 'pkg', 'a.js'))).toBe(true);
+    expect(e.isIgnored(join(root, 'docs', 'deep', 'x.log'))).toBe(true);
+    expect(e.isIgnored(join(root, 'docs'))).toBe(false);
+    expect(e.isIgnored(join(root, 'README.md'))).toBe(false);
+    const row = e.render(40, 12, false, null).find(r => stripAnsi(r).includes('node_modules'));
+    expect(row).toContain(sgr({ ...theme.explorerDir, ...theme.explorerIgnored }));
+  });
+
+  it('greys nothing outside a git work tree', async () => {
+    const e = new Explorer(root);
+    expect(await e.loadIgnored()).toBe(true);
+    expect(e.isIgnored(join(root, 'README.md'))).toBe(false);
+  });
+});
+
 describe('find a file (p)', () => {
   it('in a git repo lists what git does: ignored folders left out, untracked files in', async () => {
     execFileSync('git', ['init', '-q'], { cwd: root });

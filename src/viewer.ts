@@ -472,6 +472,7 @@ export class Viewer {
     this.screen.enter();
     if (this.guarded(() => this.relayout()) && this.opts.initial) this.top = Math.min(this.maxTop, topFor(this.lines, this.opts.initial));
     this.paint();
+    if (this.explorer) void this.loadIgnored();
     this.attachInput();
     this.screen.write(this.probe.query());
     process.stdout.on('resize', this.onResize);
@@ -679,7 +680,7 @@ export class Viewer {
   private explorerKey(name: string): boolean {
     if (name === 'r') {
       // `r` reads the folders again, and the file in the viewer too.
-      this.explorer!.refresh(this.bodyHeight);
+      this.refreshExplorer();
       return false;
     }
     const action = this.explorer!.key(name, this.bodyHeight);
@@ -750,6 +751,22 @@ export class Viewer {
     void this.listForFinder(finder);
   }
 
+  /** Read the explorer's folders again, and ask git again what it ignores. */
+  private refreshExplorer(): void {
+    if (!this.explorer) return;
+    this.explorer.refresh(this.bodyHeight);
+    void this.loadIgnored();
+  }
+
+  /** Grey what git ignores in the explorer, once git has said what that is. */
+  private async loadIgnored(): Promise<void> {
+    try {
+      if (await this.explorer!.loadIgnored()) this.paint();
+    } catch (err) {
+      this.notify(`cannot ask git what it ignores: ${(err as Error).message}`, 4000);
+    }
+  }
+
   private async listForFinder(finder: Finder): Promise<void> {
     try {
       const list = await this.explorer!.files();
@@ -803,7 +820,7 @@ export class Viewer {
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).
     if (!explorer.select(path, this.bodyHeight)) {
-      explorer.refresh(this.bodyHeight);
+      this.refreshExplorer();
       explorer.select(path, this.bodyHeight);
     }
     this.explorerAction({ preview: path, focusViewer: true });
@@ -946,7 +963,7 @@ export class Viewer {
     const outcome = shellOutcome(cmd, exit);
     if (outcome) return this.notify(outcome, 4000);
     // Files may have been added, moved or deleted, and the watcher was ignored meanwhile.
-    this.explorer?.refresh(this.bodyHeight);
+    this.refreshExplorer();
     // The cursor may have moved off a deleted file onto another: show that one.
     this.syncExplorer();
     await this.reloadIfChanged();
@@ -1010,7 +1027,7 @@ export class Viewer {
     if (this.closed) return;
     this.mode = 'normal';
     // Files may have been added, moved or deleted: the explorer and the file first, then the result.
-    this.explorer?.refresh(this.bodyHeight);
+    this.refreshExplorer();
     this.syncExplorer();
     await this.reloadIfChanged();
     if (this.closed) return;
