@@ -937,6 +937,25 @@ for c in b'cat REA': key(bytes([c]), 0.01)
 key(b'\t', 0.5)
 checks['command: Tab completes a file name'] = last_frame()[-1].startswith('$ cat README.md ')
 key(b'\x1b', 0.3)
+os.makedirs(os.path.join(cdir, 'inner'))
+with open(os.path.join(cdir, 'inner', 'INNER.md'), 'w') as f: f.write('# INNER-DOC\n')
+key(b'!', 0.2)
+for c in b'cd inner': key(bytes([c]), 0.01)
+key(b'\r', 1.0)
+checks['command: cd re-roots the explorer and shows its file'] = row_of('inner/') >= 0 and row_of('INNER-DOC') >= 0
+key(b'!', 0.2)
+for c in b'cd -': key(bytes([c]), 0.01)
+key(b'\r', 1.0)
+checks['command: cd - goes back'] = row_of('cmd/') >= 0 and row_of('CMD-README') >= 0
+key(b'g', 0.3)  # the cursor on the inner/ folder row: commands start inside it
+key(b'!', 0.2)
+for c in b'cd ..': key(bytes([c]), 0.01)
+key(b'\r', 1.0)
+key(b'!', 0.2)
+for c in b'cat REA': key(bytes([c]), 0.01)
+key(b'\t', 0.5)
+checks['command: after cd .. from a folder, Tab completes in the browsed folder'] = last_frame()[-1].startswith('$ cat README.md')
+key(b'\x1b', 0.3)
 checks['command run: exit status 0'] = nav_quit()
 
 ok = True

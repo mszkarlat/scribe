@@ -1,7 +1,7 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
-import { basename, join, relative, resolve as resolvePath } from 'node:path';
+import { basename, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { readRegular } from './readfile.js';
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment } from './style/text.js';
@@ -116,6 +116,21 @@ const MULTI_CLICK_MS = 400;
 
 type Mode = 'normal' | 'help' | 'search' | 'outline' | 'hints' | 'finder' | 'command' | 'output';
 
+/**
+ * Whether a `!` command's shell ended somewhere other than where it started. The same folder
+ * reached by another path (a symlink) is no move. A folder gone since (`cd x && rm -r ../x`) is
+ * still a move: the explorer then says it cannot read it.
+ */
+async function changedFolder(started: string, ended: string): Promise<boolean> {
+  if (started === ended) return false;
+  try {
+    return (await realpath(started)) !== (await realpath(ended));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw err;
+  }
+}
+
 /** HH:MM:SS, local time. */
 function clock(now = new Date()): string {
   return [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
@@ -144,6 +159,8 @@ export class Viewer {
   private commandText = '';
   /** What the last Tab at the `!` prompt matched, shown beside it until the next key. */
   private commandMatches: string[] = [];
+  /** The folder browsed before the last `cd` re-rooted the explorer: where `cd -` goes. */
+  private previousRoot: string | null = null;
   /** The programs on $PATH, read at the first Tab that completes a command. */
   private commands: Promise<Candidate[]> | null = null;
   /** The `!` command running: keys other than Esc and Ctrl-C (which stop it) are ignored. */
@@ -756,6 +773,22 @@ export class Viewer {
     void this.listForFinder(finder);
   }
 
+  /**
+   * Browse `root` instead, opened at its README (or first file), as `scribe DIR` opens. The file
+   * is shown even with the explorer hidden: what is shown decides where the next command runs.
+   */
+  private reroot(root: string): void {
+    const explorer = this.explorer!;
+    if (root !== explorer.tree.root) this.previousRoot = explorer.tree.root;
+    explorer.setRoot(root);
+    const first = explorer.initialFile();
+    if (first) {
+      explorer.select(first, this.bodyHeight);
+      if (first !== this.path) this.opts.select?.(first);
+    }
+    void this.loadIgnored();
+  }
+
   /** Read the explorer's folders again, and ask git again what it ignores. */
   private refreshExplorer(): void {
     if (!this.explorer) return;
@@ -980,7 +1013,12 @@ export class Viewer {
    */
   private commandPlace(): { folder: string; target: string } {
     const row = this.explorerFocused ? this.explorer!.current : undefined;
-    const shown = this.path === null ? null : resolvePath(this.path);
+    let shown = this.path === null ? null : resolvePath(this.path);
+    // Browsing: a file from outside the browsed folder (shown before a `cd`, or through a link)
+    // does not decide where commands run; the browsed folder does.
+    const root = this.explorer?.tree.root;
+    const outside = shown && root ? relative(root, shown) : '';
+    if (outside === '..' || outside.startsWith('..' + sep)) shown = null;
     const folder = shellFolder({
       cursor: row ?? null,
       shown,
@@ -1051,21 +1089,47 @@ export class Viewer {
       return this.notify(`cannot run here: ${(err as Error).message}`, 4000);
     }
     if (this.closed) return;
-    const run = runCommand(text, folder, target);
+    const run = runCommand(text, folder, target, this.previousRoot);
     this.commandRun = run;
     this.setMode('command');
     this.paint();
-    const { exit, output } = await run.done;
+    let result: Awaited<RunningCommand['done']>;
+    try {
+      result = await run.done;
+    } catch (err) {
+      this.commandRun = null;
+      this.mode = 'normal';
+      return this.notify(`the command ran, but its folder could not be read: ${(err as Error).message}`, 4000);
+    }
+    const { exit, output, folder: ended } = result;
     this.commandRun = null;
     if (this.closed) return;
     this.mode = 'normal';
-    // Files may have been added, moved or deleted: the explorer and the file first, then the result.
-    this.refreshExplorer();
-    this.syncExplorer();
+    // A command stopped with Esc still runs its EXIT trap: where it was stopped is no `cd`.
+    let moved = false;
+    let note = '';
+    try {
+      moved = ended !== null && exit.signal === null && await changedFolder(folder, ended);
+    } catch (err) {
+      note = `cannot follow the cd: ${(err as Error).message}`;
+    }
+    if (this.closed) return;
+    // A `cd`: browse where the shell ended up (the browsed folder too, from one of its folders:
+    // `cd ..` there starts it afresh). Else files may have been added, moved or deleted.
+    // The explorer and the file first, then the result.
+    if (moved && ended !== null && this.explorer) {
+      this.reroot(ended);
+      note = `browsing ${oneLine(basename(ended) || ended)}/`;
+    } else {
+      if (moved) note = 'cd is followed only when browsing a folder';
+      this.refreshExplorer();
+      this.syncExplorer();
+    }
     await this.reloadIfChanged();
     if (this.closed) return;
     const lines = outputLines(output);
-    const status = commandStatus(exit, lines);
+    const ran = commandStatus(exit, lines);
+    const status = note ? `${ran} · ${note}` : ran;
     if (lines.length > 1) {
       this.output = { title: `$ ${sanitise(text)}  (${status}; any key closes)`, lines };
       this.setMode('output');

@@ -92,14 +92,29 @@ function markedLine(segs: Segment[], style: Style, width: number): string {
 const README = /^readme(\.(md|markdown|mdown|mkd|mkdn|txt|rst))?$/i;
 
 export class Explorer {
-  readonly tree: FileTree;
+  private fileTree: FileTree;
   /** Index of the cursor row in `tree.rows()`. */
   private cursor = 0;
   /** First tree row drawn (the row under the header). */
   private scroll = 0;
 
-  constructor(root: string, fs: TreeFs = nodeFs) {
-    this.tree = new FileTree(root, fs);
+  constructor(root: string, private readonly fs: TreeFs = nodeFs) {
+    this.fileTree = new FileTree(root, fs);
+  }
+
+  get tree(): FileTree { return this.fileTree; }
+
+  /**
+   * Browse another folder (a `!` command that ended in a `cd`): a fresh tree with every folder
+   * closed, the cursor at the top, no search, and nothing ignored until `loadIgnored` runs again.
+   */
+  setRoot(root: string): void {
+    this.stopListing();
+    this.fileTree = new FileTree(root, this.fs);
+    this.cursor = 0;
+    this.scroll = 0;
+    this.ignored = new Set();
+    this.clearSearch();
   }
 
   get rows(): TreeRow[] { return this.tree.rows(); }

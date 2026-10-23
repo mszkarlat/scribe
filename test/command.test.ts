@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -37,7 +37,7 @@ describe('running a command', () => {
     const name = 'x; touch pwned; $(touch pwned2)';
     const target = join(dir, name);
     writeFileSync(target, '');
-    const { done } = runCommand('pwd; rm "$f"', dir, target);
+    const { done } = runCommand('pwd; rm "$f"', dir, target, null);
     const { exit, output } = await done;
     expect(exit.code).toBe(0);
     expect(outputLines(output)[0]).toMatch(/scribe-command-/);
@@ -47,19 +47,43 @@ describe('running a command', () => {
   });
 
   it('gives the command no input, so a prompt fails instead of waiting', async () => {
-    const { exit, output } = await runCommand('read line || echo no-input', dir, '').done;
+    const { exit, output } = await runCommand('read line || echo no-input', dir, '', null).done;
     expect(exit.code).toBe(0);
     expect(output).toBe('no-input\n');
   });
 
   it('captures stderr and the exit status', async () => {
-    const { exit, output } = await runCommand('echo oops >&2; exit 3', dir, '').done;
+    const { exit, output } = await runCommand('echo oops >&2; exit 3', dir, '', null).done;
     expect(exit.code).toBe(3);
     expect(output).toBe('oops\n');
   });
 
+  it('reports the folder the shell ended in, after a cd, with cd - going to the folder given', async () => {
+    mkdirSync(join(dir, 'inner'));
+    expect((await runCommand('true', dir, '', null).done).folder).toBe(dir);
+    expect((await runCommand('cd inner', dir, '', null).done).folder).toBe(join(dir, 'inner'));
+    expect((await runCommand('cd inner; exit 4', dir, '', null).done).folder).toBe(join(dir, 'inner'));
+    expect((await runCommand('cd - >/dev/null', dir, '', join(dir, 'inner')).done).folder).toBe(join(dir, 'inner'));
+    // The folder report stays out of the output.
+    expect((await runCommand('cd inner', dir, '', null).done).output).toBe('');
+  });
+
+  it('does not wait for a job the command leaves running, nor show it scribe\'s variables', async () => {
+    const started = Date.now();
+    const { output, folder } = await runCommand('sleep 3 >/dev/null 2>&1 & echo "${scribe_report-unset} ${scribe_oldpwd-unset}"', dir, '', dir).done;
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(output).toBe('unset unset\n');
+    expect(folder).toBe(dir);
+  });
+
+  it('keeps a folder reached through a symlink as given, so no cd is no move', async () => {
+    symlinkSync(dir, join(dir, 'self'));
+    const via = join(dir, 'self');
+    expect((await runCommand('true', via, '', null).done).folder).toBe(via);
+  });
+
   it('stop ends the command and what it started', async () => {
-    const run = runCommand('sleep 30; echo late', dir, '');
+    const run = runCommand('sleep 30; echo late', dir, '', null);
     setTimeout(() => run.stop(), 100);
     const started = Date.now();
     const { exit, output } = await run.done;

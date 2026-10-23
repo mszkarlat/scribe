@@ -187,6 +187,19 @@ describe('explorer pane', () => {
   });
 });
 
+describe('re-rooting (a cd at the ! prompt)', () => {
+  it('browses the new folder from the top, every folder closed, no search', () => {
+    const e = new Explorer(root);
+    e.tree.expand(join(root, 'docs'));
+    e.find('guide', 20);
+    e.setRoot(join(root, 'docs'));
+    expect(e.tree.root).toBe(join(root, 'docs'));
+    expect(e.rows.map(r => r.name)).toEqual(['deep', 'guide.md']);
+    expect(e.current?.name).toBe('deep');
+    expect(e.query).toBe('');
+  });
+});
+
 describe('ignored files (greyed)', () => {
   it('greys what git ignores, and everything under an ignored folder', async () => {
     execFileSync('git', ['init', '-q'], { cwd: root });
