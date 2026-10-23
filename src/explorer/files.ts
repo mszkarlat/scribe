@@ -70,23 +70,31 @@ export async function gitFiles(root: string, limit: number, signal?: AbortSignal
 
 /**
  * What git ignores under `root`: paths relative to it, `/`-separated, a wholly ignored folder as the
- * folder alone (`node_modules`, not its files); null when `root` is not in a git work tree. Past
- * `FILE_LIMIT` entries the rest are left out.
+ * folder alone (`node_modules`, not its files), and `.` alone when `root` itself is ignored; null
+ * when `root` is not in a git work tree. Past `FILE_LIMIT` entries the rest are left out.
  */
 export async function ignoredPaths(root: string, signal?: AbortSignal): Promise<Set<string> | null> {
+  // Asked first: inside an ignored folder ls-files lists only `./`, or below one fails outright.
+  // check-ignore exits 0 when the path is ignored, 1 when it is not.
+  const self = await runGit(root, ['check-ignore', '-q', '.'], 1, signal, [0, 1]);
+  if (!self) return null;
+  if (self.code === 0) return new Set(['.']);
   const run = await runGit(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], FILE_LIMIT, signal);
   if (!run) return null;
   const paths = new Set<string>();
   for (const entry of run.entries) {
     const path = entry.endsWith('/') ? entry.slice(0, -1) : entry;
-    // `./`: the browsed folder holds only ignored files. It is not a row; its entries are listed too.
+    // `./`: the browsed folder (not itself ignored) holds only ignored files, which are listed too.
     if (path !== '.') paths.add(path);
   }
   return paths;
 }
 
-/** One `git` run's NUL-separated output, at most `limit` entries; null when there is no work tree. */
-async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal): Promise<{ entries: string[]; partial: boolean } | null> {
+/**
+ * One `git` run's NUL-separated output, at most `limit` entries, and its exit code (one of
+ * `accept`); null when there is no work tree.
+ */
+async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal, accept: readonly number[] = [0]): Promise<{ entries: string[]; partial: boolean; code: number } | null> {
   const env = { ...process.env };
   for (const name of REPO_VARIABLES) delete env[name];
   // The repo is only being browsed: nothing in its config may run a program (core.fsmonitor can).
@@ -120,14 +128,14 @@ async function runGit(root: string, args: string[], limit: number, signal?: Abor
   });
   // ENOENT is also what a missing `root` gives: the walk then reports it.
   if ('missing' in result) return null;
-  if (partial) return { entries, partial: true };
+  if (partial) return { entries, partial: true, code: 0 };
   // 128: not a git work tree (or one git will not read).
   if (result.code === 128) return null;
-  if (result.code !== 0) {
+  if (result.code === null || !accept.includes(result.code)) {
     const how = result.signal ? `killed by ${result.signal}` : `exit ${result.code}`;
-    throw new Error(`git ls-files failed: ${stderr.trim() || how}`);
+    throw new Error(`git ${args[0]} failed: ${stderr.trim() || how}`);
   }
-  return { entries, partial: false };
+  return { entries, partial: false, code: result.code };
 }
 
 /** Breadth first, so a limit reached leaves out the deepest files rather than whole top folders. */

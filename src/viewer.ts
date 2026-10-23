@@ -665,7 +665,7 @@ export class Viewer {
       case '{': return this.stepChange(-1);
       case 'r': void this.reload(); return;
       case 'e': void this.edit(); return;
-      case '!': this.setMode('command'); this.commandText = ''; return this.paint();
+      case '!': this.setMode('command'); this.commandText = ''; this.commandMatches = []; return this.paint();
       case '/': this.searchTarget = 'document'; this.setMode('search'); this.prompt = ''; return this.paint();
       case 'n': return this.step(1);
       case 'N': return this.step(-1);
@@ -1065,6 +1065,7 @@ export class Viewer {
       }
     } catch (err) {
       this.commands = null;
+      if (this.mode !== 'command' || this.commandRun || this.commandText !== line) return;
       this.commandMatches = [`cannot complete: ${(err as Error).message}`];
       return this.paint();
     }
@@ -1840,7 +1841,7 @@ export class Viewer {
     if (this.mode === 'command') {
       // While it runs, the command and how to stop it; while typing, the plain cell is the cursor.
       const running = this.commandRun !== null;
-      const text = running ? `$ ${fitText(sanitise(this.commandText), cols - 25)}` : '$ ' + fitTail(this.commandText, cols - 3);
+      const text = running ? `$ ${fitText(oneLine(this.commandText), cols - 25)}` : '$ ' + fitTail(oneLine(this.commandText), cols - 3);
       const matches = this.commandMatches.map(oneLine).join('  ');
       const hint = running ? '  running, Esc stops' : matches ? `  ${fitText(matches, Math.max(0, cols - textWidth(text) - 3))}` : '';
       const segs = [seg(text, theme.statusKey), seg(running ? '' : ' ', PLAIN), seg(hint, theme.statusBar)];

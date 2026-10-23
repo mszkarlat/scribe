@@ -218,6 +218,25 @@ describe('ignored files (greyed)', () => {
     expect(row).toContain(sgr({ ...theme.explorerDir, ...theme.explorerIgnored }));
   });
 
+  it('greys everything when the browsed folder is itself ignored, at any depth', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(join(root, '.gitignore'), 'docs/\n');
+    for (const at of [join(root, 'docs'), join(root, 'docs', 'deep')]) {
+      const e = new Explorer(at);
+      expect(await e.loadIgnored()).toBe(true);
+      expect(e.rows.every(r => e.isIgnored(r.path))).toBe(true);
+    }
+  });
+
+  it('drops a lookup a later one replaced', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    const e = new Explorer(root);
+    const first = e.loadIgnored();
+    const second = e.loadIgnored();
+    expect(await first).toBe(false);
+    expect(await second).toBe(true);
+  });
+
   it('greys nothing outside a git work tree', async () => {
     const e = new Explorer(root);
     expect(await e.loadIgnored()).toBe(true);

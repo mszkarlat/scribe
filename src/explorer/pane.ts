@@ -222,6 +222,8 @@ export class Explorer {
   /** `path` or a folder above it (up to the root) is one git ignores. */
   isIgnored(path: string): boolean {
     if (!this.ignored.size) return false;
+    // The browsed folder is itself ignored (`scribe node_modules`): so is everything in it.
+    if (this.ignored.has('.')) return true;
     let rel = '';
     for (const part of relative(this.tree.root, path).split(sep)) {
       rel = rel ? `${rel}/${part}` : part;

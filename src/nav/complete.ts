@@ -45,6 +45,9 @@ export function lastWord(line: string): Word | null {
       continue;
     }
     if (OPERATOR.has(c)) {
+      // `&>`, `>&` and `>|` are redirections: the word after them is a file.
+      const redirect = (c === '&' && (line[i + 1] === '>' || line[i - 1] === '>')) || (c === '|' && line[i - 1] === '>');
+      if (redirect) { start = i + 1; continue; }
       command = true;
       start = i + 1;
     }
@@ -61,18 +64,33 @@ export function splitPath(value: string): { dir: string; base: string } {
   return { dir: value.slice(0, slash + 1), base: value.slice(slash + 1) };
 }
 
-/** A name as one shell word: every character that is not plainly safe gets a backslash. */
+/** A name as one shell word: each character the shell treats specially gets a backslash. */
 export function escapeWord(name: string): string {
-  return name.replace(/[^A-Za-z0-9_\-.,:+@%/=]/g, '\\$&');
+  return name.replace(/[\s'"\\$`!&|;<>(){}[\]*?#~^]/gu, '\\$&');
 }
 
+/** The longest start all `names` share, cut between characters (never inside an emoji's pair). */
 export function commonPrefix(names: readonly string[]): string {
   if (!names.length) return '';
-  let prefix = names[0]!;
+  let prefix = Array.from(names[0]!);
   for (const name of names) {
-    while (!name.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    const chars = Array.from(name);
+    let n = 0;
+    while (n < prefix.length && n < chars.length && prefix[n] === chars[n]) n++;
+    prefix = prefix.slice(0, n);
   }
-  return prefix;
+  return prefix.join('');
+}
+
+/**
+ * Whether Tab offers `name` for the typed `base`: it starts with it, it is hidden only when the
+ * base starts with a dot, and it has no control character (a newline cannot be written with a
+ * backslash: the shell reads backslash-newline as nothing).
+ */
+export function offered(name: string, base: string): boolean {
+  if (!name.startsWith(base)) return false;
+  if (name.startsWith('.') && !base.startsWith('.')) return false;
+  return !/\p{Cc}/u.test(name);
 }
 
 export interface Completed {
@@ -85,14 +103,13 @@ export interface Completed {
 /**
  * Complete `word` (the last of `line`) from `candidates`, the entries of the folder it points into
  * or the commands on $PATH. One match is filled in whole, a folder with `/` after it, anything
- * else with a space; several are filled in as far as they agree. Hidden names are offered only
- * when the word starts with a dot.
+ * else with a space; several are filled in as far as they agree (see `offered` for which count).
  */
 export function completeLine(line: string, word: Word, candidates: readonly Candidate[]): Completed {
   const { base } = splitPath(word.value);
   const rawDir = word.raw.slice(0, word.raw.lastIndexOf('/') + 1);
   const hits = candidates
-    .filter(c => c.name.startsWith(base) && (base.startsWith('.') || !c.name.startsWith('.')))
+    .filter(c => offered(c.name, base))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const before = line.slice(0, word.start) + rawDir;
   if (!hits.length) return { line, matches: [] };
@@ -115,11 +132,15 @@ function expandHome(dir: string, home: string | undefined): string {
 }
 
 /** Errors that mean "nothing to offer here": a folder that is not there (yet) or not readable. */
-const NOTHING_HERE = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM']);
+const NOTHING_HERE = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP']);
 
-/** The entries of the folder `word` points into, relative to `cwd`, symlinks to folders as folders. */
+/**
+ * The entries of the folder `word` points into (relative to `cwd`) that Tab would offer, symlinks
+ * to folders as folders. Only those are looked at: a folder of many links is not stat'ed whole.
+ */
 export async function fileCandidates(word: Word, cwd: string, home: string | undefined): Promise<Candidate[]> {
-  const folder = resolve(cwd, expandHome(splitPath(word.value).dir, home));
+  const { dir, base } = splitPath(word.value);
+  const folder = resolve(cwd, expandHome(dir, home));
   let entries;
   try {
     entries = await readdir(folder, { withFileTypes: true });
@@ -127,13 +148,15 @@ export async function fileCandidates(word: Word, cwd: string, home: string | und
     if (NOTHING_HERE.has((err as NodeJS.ErrnoException).code ?? '')) return [];
     throw err;
   }
-  return Promise.all(entries.map(async e => {
+  return Promise.all(entries.filter(e => offered(e.name, base)).map(async e => {
     if (!e.isSymbolicLink()) return { name: e.name, dir: e.isDirectory() };
     try {
       return { name: e.name, dir: (await stat(join(folder, e.name))).isDirectory() };
-    } catch {
-      // A broken link is offered as a file: it is a name the user may still want (to rm it).
-      return { name: e.name, dir: false };
+    } catch (err) {
+      // A dangling or looping link is offered as a file: a name the user may still want (to rm it).
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ELOOP') return { name: e.name, dir: false };
+      throw err;
     }
   }));
 }

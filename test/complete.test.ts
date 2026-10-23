@@ -25,6 +25,8 @@ describe('the word Tab completes', () => {
     expect(lastWord('make && ec')).toMatchObject({ value: 'ec', command: true });
     expect(lastWord('ls ')).toMatchObject({ start: 3, value: '', command: false });
     expect(lastWord('echo x >ou')).toMatchObject({ value: 'ou', command: false });
+    expect(lastWord('make &>ou')).toMatchObject({ value: 'ou', command: false });
+    expect(lastWord('echo x >|ou')).toMatchObject({ value: 'ou', command: false });
   });
 
   it('keeps escaped spaces in the word and leaves quoted words alone', () => {
@@ -49,6 +51,17 @@ describe('completing it', () => {
     expect(tab('cat docs/gu', [file('guide.md')]).line).toBe('cat docs/guide.md ');
     expect(tab('rm my\\ fi', [file('my file.md')]).line).toBe('rm my\\ file.md ');
     expect(escapeWord("it's $HOME & (x)")).toBe("it\\'s\\ \\$HOME\\ \\&\\ \\(x\\)");
+  });
+
+  it('keeps characters outside the basic plane whole, and escapes only what the shell would read', () => {
+    expect(escapeWord('a😀1 é.md')).toBe('a😀1\\ é.md');
+    expect(tab('cat a', [file('a😀1'), file('a😁2')])).toEqual({ line: 'cat a', matches: ['a😀1', 'a😁2'] });
+    expect(tab('cat a😀', [file('a😀1'), file('a😀2')]).line).toBe('cat a😀');
+  });
+
+  it('keeps the escapes typed when several match, and never offers a name with a newline', () => {
+    expect(tab('cat my\\ f', [file('my file1'), file('my file2')]).line).toBe('cat my\\ file');
+    expect(tab('cat a', [file('a\nb'), file('ab')]).line).toBe('cat ab ');
   });
 
   it('offers hidden names only after a dot', () => {
