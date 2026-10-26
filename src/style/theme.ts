@@ -39,6 +39,7 @@ export interface Theme {
   statusBar: Style;
   statusKey: Style;
   helpBox: Style;
+  helpHeading: Style;
   selection: Style;
   searchMatch: Style;
   searchCurrent: Style;
@@ -103,6 +104,7 @@ export const theme: Theme = {
   statusBar: { inverse: true },
   statusKey: { inverse: true, bold: true },
   helpBox: { fg: C.brightBlack },
+  helpHeading: { bold: true },
   selection: { inverse: true },
   searchMatch: { fg: C.black, bg: C.yellow },
   searchCurrent: { fg: C.black, bg: C.brightGreen, bold: true },

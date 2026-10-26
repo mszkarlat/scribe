@@ -76,36 +76,75 @@ type NoteAbout = 'file' | 'folder';
 /** Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do. */
 export const ESC_HINT = 'press q to quit';
 
-/** Browse mode's keys, shown at the top of the help. */
-const EXPLORER_HELP: [string, string][] = [
-  ['Tab  t  o p', 'explorer: focus; hide; find a file by name'],
-  ['j k ← → Enter  h l', 'explorer: move; close / open a folder; cd .. / cd'],
-];
+/** One heading of the help and its keys, as [keys, what they do]. */
+interface HelpGroup {
+  title: string;
+  keys: [string, string][];
+}
 
-// Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal. And to
-// 80 columns: a description is at most 49 characters.
-const HELP: [string, string][] = [
-  ['j k ↓ ↑', 'scroll one line'],
-  ['d u  space b PgDn PgUp', 'half page / page, down / up'],
-  ['g G Home End', 'top / bottom'],
-  ['/ n N', 'search; next / previous match (explorer: names)'],
-  ['1-999', 'during a search: type a match\'s number to jump'],
-  ['o [ ]', 'outline (in the file); previous / next heading'],
-  ['f', 'number the links on screen, type one to open it'],
-  ['c', 'copy the whole file (its text as on disk)'],
-  ['drag, 2 / 3 clicks', 'select text / a word / a line; copied'],
-  ['w', 'no-wrap: code and tables keep their width'],
-  ['h l ← →', 'no-wrap: scroll the topmost wide block sideways'],
-  ['F', 'follow mode: jump to the end on every change'],
-  ['J', 'jump mode: scroll to the change on every change'],
-  ['{ }', 'previous / next change (marked in the margin)'],
-  ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
-  ['r', 'reload the file'],
-  ['m', 'permissions, owner, size, date (explorer: strip)'],
-  ['!', 'run a command ($f: the path); Enter alone: shell'],
-  ['?', 'toggle this help'],
-  ['Esc', 'clear a number, selection, search, marks; close'],
-  ['q Ctrl-C', 'quit'],
+/** Browse mode's keys, shown at the top of the help. */
+const EXPLORER_HELP: HelpGroup = {
+  title: 'Explorer',
+  keys: [
+    ['Tab  t  o p', 'focus; hide; find a file by name'],
+    ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
+  ],
+};
+
+// A description is at most 49 characters, so the box fits 80 columns. Each heading takes a row:
+// on a short terminal the bottom of the box is cut.
+const HELP: HelpGroup[] = [
+  {
+    title: 'Move',
+    keys: [
+      ['j k ↓ ↑', 'scroll one line'],
+      ['d u  space b PgDn PgUp', 'half page / page, down / up'],
+      ['g G Home End', 'top / bottom'],
+      ['o [ ]', 'outline (in the file); previous / next heading'],
+      ['w', 'no-wrap: code and tables keep their width'],
+      ['h l ← →', 'no-wrap: scroll the topmost wide block sideways'],
+    ],
+  },
+  {
+    title: 'Search',
+    keys: [
+      ['/ n N', 'search; next / previous match (explorer: names)'],
+      ['1-999', 'during a search: type a match\'s number to jump'],
+    ],
+  },
+  {
+    title: 'Links and copying',
+    keys: [
+      ['f', 'number the links on screen, type one to open it'],
+      ['c', 'copy the whole file (its text as on disk)'],
+      ['drag, 2 / 3 clicks', 'select text / a word / a line; copied'],
+    ],
+  },
+  {
+    title: 'Changes',
+    keys: [
+      ['F', 'follow mode: jump to the end on every change'],
+      ['J', 'jump mode: scroll to the change on every change'],
+      ['{ }', 'previous / next change (marked in the margin)'],
+      ['r', 'reload the file'],
+    ],
+  },
+  {
+    title: 'File',
+    keys: [
+      ['e', 'edit the file in $VISUAL / $EDITOR at this line'],
+      ['m', 'permissions, owner, size, date (explorer: strip)'],
+      ['!', 'run a command ($f: the path); Enter alone: shell'],
+    ],
+  },
+  {
+    title: 'General',
+    keys: [
+      ['?', 'toggle this help'],
+      ['Esc', 'clear a number, selection, search, marks; close'],
+      ['q Ctrl-C', 'quit'],
+    ],
+  },
 ];
 
 /** Layout margin (cells each side), matching `layout()`'s default. */
@@ -1792,6 +1831,10 @@ export class Viewer {
       body.push(line.width > cols ? truncateCells(row, cols) : row);
     }
     if (this.mode === 'outline') this.overlayOutline(body);
+    // The help sits in the document's pane, leaving the explorer in view, unless it is too wide for it.
+    const help = this.mode === 'help' ? this.helpRows() : null;
+    const helpInPane = help !== null && this.helpWidth(help) + 2 <= this.paneCols;
+    if (help && helpInPane) this.drawBox(body, help);
     const side = this.explorerCols;
     if (side) {
       // The explorer, its border, then the document's row (which starts with its own styles).
@@ -1804,8 +1847,7 @@ export class Viewer {
       const sideRows = background ? rows.map(row => onBackground(row, background)) : rows;
       for (let r = 0; r < h; r++) body[r] = sideRows[r] + RESET + border + (body[r] ?? '');
     }
-    // The help is about the whole window, explorer included: drawn over both, at full width.
-    if (this.mode === 'help') this.overlayHelp(body);
+    if (help && !helpInPane) this.drawBox(body, help, this.screen.cols);
     if (this.mode === 'output') this.overlayOutput(body);
     if (this.mode === 'finder') this.overlayFinder(body);
     this.screen.frame(body, this.statusBar(), this.diagrams?.pendingSequences() ?? '');
@@ -1865,11 +1907,24 @@ export class Viewer {
     });
   }
 
-  private overlayHelp(body: string[]): void {
-    const help = this.explorer ? [...EXPLORER_HELP, ...HELP] : HELP;
-    const keyW = Math.max(...help.map(([k]) => k.length));
-    const rows = help.map(([k, d]) => `  ${k.padEnd(keyW)}   ${d}  `);
-    this.drawBox(body, rows.map(r => [seg(r, theme.helpBox)]), this.screen.cols);
+  /** The help's rows: each group's heading, then its keys, the key column as wide as the widest key. */
+  private helpRows(): Segment[][] {
+    const groups = this.explorer ? [EXPLORER_HELP, ...HELP] : HELP;
+    const keyW = Math.max(...groups.flatMap(g => g.keys.map(([k]) => textWidth(k))));
+    const rows: Segment[][] = [];
+    for (const group of groups) {
+      rows.push([seg(` ${group.title}`, theme.helpHeading)]);
+      for (const [k, d] of group.keys) {
+        const pad = ' '.repeat(keyW - textWidth(k));
+        rows.push([seg(`  ${k}${pad}   ${d}  `, theme.helpBox)]);
+      }
+    }
+    return rows;
+  }
+
+  /** The widest of the help's rows, in cells. */
+  private helpWidth(rows: Segment[][]): number {
+    return Math.max(...rows.map(r => r.reduce((w, s) => w + textWidth(s.text), 0)));
   }
 
   /** The output of a `!` command, over the whole window: its last lines when they do not all fit. */

@@ -522,17 +522,32 @@ describe('viewer in browse mode', () => {
     expect((any as unknown as { message: { text: string } | null }).message?.text).toBe('already at the top folder');
   });
 
-  it('the help fits an 80-column terminal: no row is cut', () => {
-    const { any } = browse();
-    const screen = (any as unknown as { screen: { out: { columns: number | undefined } } }).screen;
-    const saved = screen.out.columns;
-    screen.out.columns = 80;
-    const body: string[] = [];
-    (any as unknown as { overlayHelp(b: string[]): void }).overlayHelp(body);
-    screen.out.columns = saved;
-    const rows = body.map(stripAnsi).filter(r => r.includes('│'));
+  /** The body rows painted with the help open, at `cols` columns. */
+  function helpFrame(cols: number): string[] {
+    const { any, key } = browse();
+    const internals = any as unknown as { running: boolean; screen: { out: { columns: number | undefined }; frame(body: readonly string[]): void } };
+    const frames: string[][] = [];
+    const saved = internals.screen.out.columns;
+    internals.screen.out.columns = cols;
+    internals.running = true;
+    internals.screen.frame = body => { frames.push([...body]); };
+    key('?');
+    internals.screen.out.columns = saved;
+    return frames.at(-1)!.map(stripAnsi);
+  }
+
+  it('the help fits an 80-column terminal, over the explorer when the pane is too narrow: no row is cut', () => {
+    const rows = helpFrame(80).filter(r => r.includes('│'));
     expect(rows.length).toBeGreaterThan(10);
     for (const r of rows) expect(r.trimEnd().endsWith(' │')).toBe(true);
+  });
+
+  it('the help sits right of the explorer when the pane has room, its keys under headings', () => {
+    const body = helpFrame(160);
+    const top = body.find(r => r.includes('╭'))!;
+    // The explorer's header and border are still drawn left of the box's corner.
+    expect(top.slice(0, top.indexOf('╭'))).toMatch(/scribe-explorer-.*│/);
+    expect(body.some(r => /│ Move +│/.test(r))).toBe(true);
   });
 
   it('asks for the file under the cursor even when it is shown, so a load in flight is cancelled', () => {
