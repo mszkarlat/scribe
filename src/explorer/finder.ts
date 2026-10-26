@@ -1,5 +1,6 @@
-// The find-a-file box (`o` / `p` in browse mode): a query, the files whose name contains it, and the
-// selected one. Drawing and keys are the viewer's; this holds only the state.
+// The find-a-file box (`o` / `p` in browse mode) and the cd box (`l` in the explorer): a query, the
+// files (or folders) whose name contains it, and the selected one. Drawing and keys are the
+// viewer's; this holds only the state.
 import type { FileList } from './files.js';
 
 /**
@@ -10,7 +11,24 @@ export function foldName(name: string): string {
   return name.normalize('NFC').toLowerCase();
 }
 
+/**
+ * Every folder that holds a listed file, as relative `/`-separated paths, each once, in the order
+ * first met. A folder with no listed file in it (empty, or only ignored files) is not offered.
+ */
+export function folderList(list: FileList): FileList {
+  const seen = new Set<string>();
+  for (const path of list.paths) {
+    for (let at = path.indexOf('/'); at >= 0; at = path.indexOf('/', at + 1)) seen.add(path.slice(0, at));
+  }
+  return { paths: [...seen], from: list.from, partial: list.partial };
+}
+
+/** What the box lists: files to open, or folders to browse (`cd`). */
+export type FinderKind = 'file' | 'folder';
+
 export class Finder {
+  constructor(readonly kind: FinderKind) {}
+
   query = '';
   /** Index into `matches` of the selected file. */
   sel = 0;

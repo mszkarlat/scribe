@@ -59,8 +59,10 @@ When browsing a folder:
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
 | `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
 | `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
-| `l` `→` `Enter` `space` | in the explorer: open a folder (`l` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
-| `h` `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
+| `→` `Enter` `space` | in the explorer: open a folder (`→` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
+| `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
+| `l` | in the explorer: `cd` into a folder: a box lists every folder below the browsed one (those holding a file `o` would list), narrowed as you type; `Enter` browses the one picked, opened at its README. `cd -` at `!` comes back |
+| `h` | in the explorer: `cd ..`: browse the folder above the browsed one, opened at its README |
 | `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
 | `/` `n` `N` | in the explorer: search file and folder names (in open folders), ignoring case; next / previous match. Matches are marked as the file's are (yellow, the current one green). `Esc` ends it; a second `Esc` clears the file's search |
 

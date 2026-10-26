@@ -10,7 +10,7 @@ import { theme } from '../style/theme.js';
 export interface ExplorerAction {
   /** Show this file in the viewer (the cursor landed on it). */
   preview?: string;
-  /** Move the focus to the viewer (Enter or `l` on a file). */
+  /** Move the focus to the viewer (Enter or `→` on a file). */
   focusViewer?: boolean;
 }
 
@@ -272,7 +272,8 @@ export class Explorer {
       case 'b': case 'pgup': return this.moveTo(this.cursor - page, height);
       case 'g': case 'home': return this.moveTo(0, height);
       case 'G': case 'end': return this.moveTo(this.rows.length - 1, height);
-      case 'l': case 'right':
+      // `h` and `l` are the viewer's (cd .. and the cd box): the arrows move in the tree.
+      case 'right':
         // The wheel may have scrolled the cursor away: whatever a key does, it does in view.
         this.keepVisible(height);
         if (row?.kind === 'dir') {
@@ -287,7 +288,7 @@ export class Explorer {
         this.keepVisible(height);
         if (row?.kind === 'dir') { if (row.open) this.tree.collapse(row.path); else this.tree.expand(row.path); return {}; }
         return row?.kind === 'file' ? { focusViewer: true } : {};
-      case 'h': case 'left': {
+      case 'left': {
         this.keepVisible(height);
         if (row?.kind === 'dir' && row.open) { this.tree.collapse(row.path); return {}; }
         // Elsewhere: go up to the folder this row is in.

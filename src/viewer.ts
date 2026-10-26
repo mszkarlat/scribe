@@ -1,5 +1,5 @@
 // The pager: holds the laid-out lines, handles keys, mouse and resize, draws frames.
-import { basename, join, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { readRegular } from './readfile.js';
 import { realpath, stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
@@ -30,7 +30,7 @@ import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
 import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
-import { Finder } from './explorer/finder.js';
+import { Finder, folderList, type FinderKind } from './explorer/finder.js';
 import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
 import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
@@ -70,13 +70,16 @@ export interface ViewerOptions {
   keys?: ReadonlyMap<string, string>;
 }
 
+/** What a status note is about: a file's note goes when another file opens, a folder's stays. */
+type NoteAbout = 'file' | 'folder';
+
 /** Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do. */
 export const ESC_HINT = 'press q to quit';
 
 /** Browse mode's keys, shown at the top of the help. */
 const EXPLORER_HELP: [string, string][] = [
   ['Tab  t  o p', 'explorer: focus; hide; find a file by name'],
-  ['j k h l Enter space', 'explorer: move (shows the file); close / open'],
+  ['j k ← → Enter  h l', 'explorer: move; close / open a folder; cd .. / cd'],
 ];
 
 // Kept to 21 rows: with the explorer's 2 and the box's border it fits a 24-row terminal. And to
@@ -147,7 +150,8 @@ export class Viewer {
   /** 'off' | 'on' | 'paused' (paused: user scrolled up; F resumes). */
   private follow: 'off' | 'on' | 'paused' = 'off';
   /** A status message; a function is fitted to the cells left free when the status bar is drawn. */
-  private message: { text: string | ((width: number) => string); until: number } | null = null;
+  /** The status bar's note. One `about` the folder ("browsing sub/") outlives a file being opened. */
+  private message: { text: string | ((width: number) => string); until: number; about: NoteAbout } | null = null;
   private messageTimer: NodeJS.Timeout | null = null;
   private readonly screen: Screen;
   private readonly openInput: () => NodeJS.ReadStream;
@@ -411,7 +415,7 @@ export class Viewer {
     this.lastClick = { time: 0, line: -1, col: -1, count: 0 };
     this.numberTyped = '';
     // A message about the old file ("updated ...") must not stand under the new one's name.
-    this.message = null;
+    if (this.message?.about !== 'folder') this.message = null;
     if (this.mode === 'outline' || this.mode === 'hints') this.mode = 'normal';
     // Nothing of the old file may anchor the new one's position.
     this.lines = [];
@@ -654,7 +658,7 @@ export class Viewer {
       if (key.name === 'tab') return this.toggleFocus();
       if (key.name === 't') return this.toggleExplorer();
       // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.
-      if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder();
+      if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder('file');
       if (this.explorerFocused && this.explorerSearchKey(key.name)) return;
       // The explorer's own keys; any other key (q, ?, e, w ...) acts on the document as usual.
       if (this.explorerFocused && this.explorerKey(key.name)) return;
@@ -724,6 +728,8 @@ export class Viewer {
       this.refreshExplorer();
       return false;
     }
+    if (name === 'l') { this.openFinder('folder'); return true; }
+    if (name === 'h') { this.cdUp(); return true; }
     const action = this.explorer!.key(name, this.explorerHeight);
     if (!action) return false;
     this.explorerAction(action);
@@ -783,9 +789,12 @@ export class Viewer {
 
   // ---- browse mode: find a file by name ----
 
-  /** `o` (explorer) or `p`: the find-a-file box over the window; the files are listed in the background. */
-  private openFinder(): void {
-    const finder = new Finder();
+  /**
+   * `o` (explorer) or `p`: the find-a-file box over the window; `l` (explorer): the same box listing
+   * folders, to browse one. The files are listed in the background.
+   */
+  private openFinder(kind: FinderKind): void {
+    const finder = new Finder(kind);
     this.finder = finder;
     this.setMode('finder');
     this.paint();
@@ -807,6 +816,15 @@ export class Viewer {
       if (first !== this.path) this.opts.select?.(first);
     }
     void this.loadIgnored();
+  }
+
+  /** `h` in the explorer: browse the folder above the browsed one, as `cd ..` at `!` does. */
+  private cdUp(): void {
+    const root = this.explorer!.tree.root;
+    const parent = dirname(root);
+    if (parent === root) return this.notify('already at the top folder');
+    this.reroot(parent);
+    this.notify(`browsing ${oneLine(basename(parent) || parent)}/`, 2000, 'folder');
   }
 
   /**
@@ -904,7 +922,7 @@ export class Viewer {
     try {
       const list = await this.explorer!.files();
       if (this.finder !== finder) return;
-      finder.setList(list);
+      finder.setList(finder.kind === 'folder' ? folderList(list) : list);
     } catch (err) {
       if (this.finder !== finder) return;
       finder.error = `cannot list the files: ${(err as Error).message}`;
@@ -943,13 +961,20 @@ export class Viewer {
     this.paint();
   }
 
-  /** Enter: show the selected file, reveal it in the explorer, and give the keys to the viewer. */
+  /**
+   * Enter: show the selected file, reveal it in the explorer, and give the keys to the viewer; or,
+   * in the cd box, browse the selected folder (`cd -` comes back).
+   */
   private pickFound(finder: Finder): void {
     const rel = finder.selected();
     if (!rel) return;
     this.closeFinder();
     const explorer = this.explorer!;
     const path = join(explorer.tree.root, rel);
+    if (finder.kind === 'folder') {
+      this.reroot(path);
+      return this.notify(`browsing ${oneLine(basename(path))}/`, 2000, 'folder');
+    }
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).
     if (!explorer.select(path, this.explorerHeight)) {
@@ -1737,9 +1762,9 @@ export class Viewer {
 
   // ---- drawing ----
 
-  notify(text: string | ((width: number) => string), ms = 2000): void {
+  notify(text: string | ((width: number) => string), ms = 2000, about: NoteAbout = 'file'): void {
     if (this.closed) return;
-    this.message = { text, until: Date.now() + ms };
+    this.message = { text, until: Date.now() + ms, about };
     if (this.messageTimer) clearTimeout(this.messageTimer);
     this.messageTimer = setTimeout(() => { this.message = null; this.paint(); }, ms);
     this.messageTimer.unref?.();
@@ -1861,15 +1886,20 @@ export class Viewer {
       return [seg(fitted + ' '.repeat(Math.max(0, inner - textWidth(fitted))), style)];
     };
     const list = finder.list;
-    let count = 'listing files…';
+    const folders = finder.kind === 'folder';
+    const noun = folders ? 'folders' : 'files';
+    let count = `listing ${noun}…`;
     if (finder.error) count = 'failed';
     else if (list) {
-      const limit = list.partial ? `, stopped at ${list.paths.length.toLocaleString('en')}` : '';
-      count = `${finder.matches.length.toLocaleString('en')} of ${list.paths.length.toLocaleString('en')} files${limit}`;
+      // The limit counts files: a cut-short list may leave folders out, not stop at a folder count.
+      let limit = '';
+      if (list.partial) limit = folders ? ', some left out' : `, stopped at ${list.paths.length.toLocaleString('en')}`;
+      count = `${finder.matches.length.toLocaleString('en')} of ${list.paths.length.toLocaleString('en')} ${noun}${limit}`;
     }
     // The query is typed text: nothing in it reaches the terminal raw. The plain cell is the cursor.
     // Keep the end of a long query (where the typing happens) on screen, as the search prompt does.
-    const prompt = ` find: ${fitTail(oneLine(finder.query), Math.max(1, inner - 8 - 1 - textWidth(count) - 2))}`;
+    const label = folders ? ' cd: ' : ' find: ';
+    const prompt = `${label}${fitTail(oneLine(finder.query), Math.max(1, inner - textWidth(label) - 1 - 1 - textWidth(count) - 2))}`;
     const gap = Math.max(1, inner - textWidth(prompt) - 1 - textWidth(count) - 1);
     const rows: Segment[][] = [[seg(prompt, theme.helpBox), seg(' ', PLAIN), seg(' '.repeat(gap) + count + ' ', theme.helpBox)]];
     for (let k = 0; k < visible; k++) {
@@ -1879,7 +1909,7 @@ export class Viewer {
       const style = finder.scroll + k === finder.sel ? theme.outlineSelected : theme.helpBox;
       rows.push(line(` ${oneLine(list.paths[m]!)}`, style));
     }
-    rows.push(line(' ↑/↓ move  Enter open  Esc close'));
+    rows.push(line(folders ? ' ↑/↓ move  Enter browse it  Esc close' : ' ↑/↓ move  Enter open  Esc close'));
     this.drawBox(body, rows, this.screen.cols);
   }
 

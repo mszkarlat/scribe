@@ -31,7 +31,8 @@ keys: j/k scroll, d/u half page, space/b page, g/G top/bottom, / search, n/N nex
       $EDITOR (default vi) at the line being read, r reload, ? help, q quit; drag with the mouse
       to select and copy. Lines changed on disk are marked in the left margin until Esc
 explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
-      in it j/k move (showing each file), l/Enter/space open a folder (Enter or space again closes it), h closes it or goes up, r reads
+      in it j/k move (showing each file), →/Enter/space open a folder (Enter or space again closes it), ← closes it or goes up,
+      l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
       the folders again, / n N search names in open folders; o or p finds a file anywhere in the folder
 
 config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml): mouse, images,

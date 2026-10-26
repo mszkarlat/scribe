@@ -7,7 +7,7 @@ import { FileTree } from '../src/explorer/tree.js';
 import { Explorer, matchCells } from '../src/explorer/pane.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
-import { Finder } from '../src/explorer/finder.js';
+import { Finder, folderList } from '../src/explorer/finder.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
@@ -81,18 +81,20 @@ describe('explorer pane', () => {
     expect(new Explorer(root).initialFile()).toBe(join(root, '.env')); // hidden only when nothing else
   });
 
-  it('previews files as the cursor moves, opens folders with l, goes up with h', () => {
+  it('previews files as the cursor moves, opens folders with →, goes up with ←', () => {
     const e = new Explorer(root);
     expect(e.key('j', 20)).toEqual({}); // onto docs: a folder, nothing to show
-    expect(e.key('l', 20)).toEqual({}); // opens it
-    expect(e.key('l', 20)).toEqual({}); // onto deep
+    expect(e.key('right', 20)).toEqual({}); // opens it
+    expect(e.key('right', 20)).toEqual({}); // onto deep
     expect(e.key('j', 20)).toEqual({ preview: join(root, 'docs', 'guide.md') });
-    expect(e.key('l', 20)).toEqual({ focusViewer: true });
-    expect(e.key('h', 20)).toEqual({}); // up to docs
+    expect(e.key('right', 20)).toEqual({ focusViewer: true });
+    expect(e.key('left', 20)).toEqual({}); // up to docs
     expect(e.current?.name).toBe('docs');
-    e.key('h', 20); // closes it
+    e.key('left', 20); // closes it
     expect(e.rows.some(r => r.name === 'guide.md')).toBe(false);
     expect(e.key('q', 20)).toBeNull(); // not the explorer's: the viewer handles it
+    expect(e.key('h', 20)).toBeNull(); // cd .. and the cd box are the viewer's
+    expect(e.key('l', 20)).toBeNull();
   });
 
   it('space acts as Enter: it opens and closes a folder, and moves the keys to a file', () => {
@@ -162,7 +164,7 @@ describe('explorer pane', () => {
     for (let i = 0; i < 30; i++) mkdirSync(join(root, `d${String(i).padStart(2, '0')}`));
     const e = new Explorer(root);
     e.wheel(20, 10);
-    e.key('l', 10); // opens .git, the cursor row: scrolled back into view
+    e.key('right', 10); // opens .git, the cursor row: scrolled back into view
     expect(stripAnsi(e.render(30, 10, true, null)[1]!)).toContain('.git');
   });
 
@@ -299,12 +301,19 @@ describe('find a file (p)', () => {
   });
 
   it('narrows by file name, ignoring case, not by folder', () => {
-    const f = new Finder();
+    const f = new Finder('file');
     f.setList({ paths: ['docs/guide.md', 'guides/a.md', 'GUIDE-2.md'], from: 'walk', partial: false });
     f.setQuery('guide');
     expect(f.matches.map(i => f.list!.paths[i])).toEqual(['docs/guide.md', 'GUIDE-2.md']);
     f.move(5);
     expect(f.selected()).toBe('GUIDE-2.md');
+  });
+});
+
+describe('the cd box', () => {
+  it('offers every folder holding a listed file, once each, in the order first met', () => {
+    const list = { paths: ['README.md', 'docs/guide.md', 'docs/deep/x.sh', 'src/a.ts', 'docs/b.md'], from: 'git' as const, partial: false };
+    expect(folderList(list).paths).toEqual(['docs', 'docs/deep', 'src']);
   });
 });
 
@@ -444,6 +453,40 @@ describe('viewer in browse mode', () => {
     expect(select).toHaveBeenLastCalledWith(join(root, 'docs', 'deep', 'x.sh'));
     expect(explorer.current?.path).toBe(join(root, 'docs', 'deep', 'x.sh'));
     expect(any.focus).toBe('viewer');
+  });
+
+  it('l picks a folder by name and browses it; h browses the folder above; cd - comes back', async () => {
+    const { any, key, select } = browse();
+    const explorer = (any as unknown as { explorer: Explorer }).explorer;
+    const internals = any as unknown as { mode: string; previousRoot: string | null };
+    key('l');
+    expect(internals.mode).toBe('finder');
+    await explorer.files();
+    await new Promise(r => setImmediate(r));
+    for (const c of 'deep') key(c);
+    key('enter');
+    expect(internals.mode).toBe('normal');
+    expect(explorer.tree.root).toBe(join(root, 'docs', 'deep'));
+    expect(select).toHaveBeenLastCalledWith(join(root, 'docs', 'deep', 'x.sh')); // its first file
+    expect(any.focus).toBe('explorer');
+    expect(internals.previousRoot).toBe(root);
+    key('h');
+    expect(explorer.tree.root).toBe(join(root, 'docs'));
+    expect(select).toHaveBeenLastCalledWith(join(root, 'docs', 'guide.md'));
+    expect(internals.previousRoot).toBe(join(root, 'docs', 'deep'));
+    // The arrows still move in the tree.
+    key('g');
+    key('right');
+    expect(explorer.rows.map(r => r.name)).toContain('x.sh');
+  });
+
+  it('h at / stays there', () => {
+    const { any, key } = browse();
+    const explorer = (any as unknown as { explorer: Explorer }).explorer;
+    explorer.setRoot('/');
+    key('h');
+    expect(explorer.tree.root).toBe('/');
+    expect((any as unknown as { message: { text: string } | null }).message?.text).toBe('already at the top folder');
   });
 
   it('the help fits an 80-column terminal: no row is cut', () => {

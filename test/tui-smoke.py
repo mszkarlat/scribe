@@ -878,12 +878,19 @@ key(b'g', 0.2); key(b' ', 0.3)
 checks['browse: space opens a folder'] = row_of('▾ sub') >= 0
 key(b' ', 0.3)
 checks['browse: space again closes it'] = row_of('▸ sub') >= 0 and row_of('▾ sub') < 0
-key(b'l', 0.2); key(b'j', 0.5)
-checks['browse: l opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in last_frame()[-1]
+key(b'\x1b[C', 0.2); key(b'j', 0.5)
+checks['browse: → opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in last_frame()[-1]
 key(b'c', 0.3)
 checks['browse: c copies the whole file over OSC 52'] = base64.b64encode(b'# BROWSE-INNER\n') in out and 'copied the whole file' in last_frame()[-1]
 key(b't', 0.3)
 checks['browse: t hides the explorer'] = row_of('▸ sub') < 0 and row_of('▾ sub') < 0 and row_of('BROWSE-INNER') >= 0
+key(b't', 0.3)  # shows it again, with the keys
+key(b'l', 0.3)
+for k in [b's', b'u', b'b']: key(k, 0.05)
+key(b'\r', 0.5)
+checks['browse: l picks a folder by name and browses it'] = 'browsing sub/' in last_frame()[-1] and row_of('blob.bin') < 0 and row_of('BROWSE-INNER') >= 0
+key(b'h', 0.5)
+checks['browse: h browses the folder above'] = 'browsing browse/' in last_frame()[-1] and row_of('▸ sub') >= 0
 checks['browse run: exit status 0'] = nav_quit()
 
 # ---- stdin: markdown piped in, keys from the terminal; q must still end scribe ----
