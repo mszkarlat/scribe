@@ -1,4 +1,5 @@
-// Theme built from the terminal's own 16-colour palette, so it matches any Ghostty theme.
+// Theme built from the terminal's own 16-colour palette, so it matches any Ghostty theme. The one
+// exception is the explorer's background: the terminal's own background (from the probe), darkened.
 import type { Style } from './text.js';
 
 // Palette indices: 0 black 1 red 2 green 3 yellow 4 blue 5 magenta 6 cyan 7 white, +8 = bright.
@@ -148,3 +149,19 @@ export const codeColors = {
   markupItalic: { italic: true } as Style,
   variable: {} as Style,
 };
+
+/** How much of the terminal's background the explorer keeps: about tokyonight's bg_dark and catppuccin's mantle. */
+const SIDEBAR_SHADE = 0.8;
+
+/**
+ * The explorer's background as an SGR sequence: the terminal's background (`#rrggbb`, as the probe
+ * reports it) darkened. Null when the terminal did not say, or its background is black already.
+ */
+export function sidebarBackground(bg: string | null): string | null {
+  if (!bg) return null;
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(bg);
+  if (!m) throw new Error(`not a #rrggbb colour: ${bg}`);
+  const [r, g, b] = [m[1]!, m[2]!, m[3]!].map(hex => Math.round(parseInt(hex, 16) * SIDEBAR_SHADE));
+  if (r === 0 && g === 0 && b === 0) return null;
+  return `\x1b[48;2;${r};${g};${b}m`;
+}

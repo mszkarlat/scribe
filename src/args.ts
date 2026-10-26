@@ -21,6 +21,7 @@ export const USAGE = `usage: scribe [options] FILE
   --color        keep ANSI colour when piping
   --no-color     strip colour when piping (the default)
   --timing       print startup timings to stderr on exit
+  --config       open the config file in $VISUAL / $EDITOR (written first, all defaults, when there is none)
   --             end of options (for a file name that starts with -)
   -v, --version  print the version
   -h, --help     show this help
@@ -35,8 +36,9 @@ explorer (browsing a folder): Tab moves the keys between it and the file, t hide
       l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
       the folders again, / n N search names in open folders; o or p finds a file anywhere in the folder
 
-config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml): mouse, images,
-      watch, restore, wrap (true or false), max-width = N columns, and [keys] remaps (x = "q")
+config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml; scribe --config
+      opens it): mouse, images, watch, restore, wrap, icons (true or false), max-width = N columns,
+      and [keys] remaps (x = "q")
 position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
 clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only`;
 
@@ -58,6 +60,8 @@ export type Parsed =
   | { kind: 'run'; args: Args }
   | { kind: 'help' }
   | { kind: 'version' }
+  /** `--config`: open the config file in the editor. */
+  | { kind: 'config' }
   /** A usage error: print `message` to stderr and exit with status 2. */
   | { kind: 'error'; message: string };
 
@@ -98,6 +102,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     if (arg === '--') { options = false; continue; }
     if (arg === '-h' || arg === '--help') return { kind: 'help' };
     if (arg === '-v' || arg === '--version') return { kind: 'version' };
+    if (arg === '--config') return { kind: 'config' };
     if (arg === '--width' || arg.startsWith('--width=')) {
       const value = arg === '--width' ? argv[++i] : arg.slice('--width='.length);
       const w = width(value);

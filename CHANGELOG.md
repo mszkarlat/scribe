@@ -14,6 +14,12 @@ In the explorer, `l` opens a box listing every folder below the browsed one, nar
 
 `m` shows or hides an info strip at the foot of the explorer: the row under the cursor's permissions, owner and group, size (a folder: how many entries), when it was last changed, and where a symlink points, updated as the cursor moves. With the explorer hidden, `m` says the same in one `ls -la` line. Sizes never take four digits: 1000 MB is shown as 1.0 GB.
 
+`icons = true` in the config file draws a coloured Nerd Font icon before each name in the explorer, by file name or extension (folders open and closed, `.git`, `node_modules` and `.github` their own); the name keeps its usual colour. Off by default: without a Nerd Font the icons are boxes.
+
+The explorer is drawn a shade darker than the document: the terminal's own background (as it reports it), darkened by a fifth. Unchanged when the terminal does not report one, or it is black.
+
+`scribe --config` opens the config file in `$VISUAL` / `$EDITOR`, writing it first with every setting commented out at its default when there is none.
+
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 
 Initial release: a terminal markdown reader with framed code blocks, mermaid diagrams as Kitty images (text listings elsewhere), live reload with follow and jump-to-change modes, mouse selection and copy, case-insensitive search with numbered results, outline, link hints, no-wrap mode, remembered positions and a hand-off to `$EDITOR`. Only `.md` (and `.markdown`) files are rendered as markdown; other files are shown whole as code, unframed: highlighted in the language of any extension shiki knows (`.py`, `.ts`, `.rs`, `.json`, `.yml`, `.sh`…), `Dockerfile`, `Makefile`, `CMakeLists.txt` and shell startup files (`.bashrc`, `.zshrc`) by name, a shell `#!` line as shell, anything else as plain text.

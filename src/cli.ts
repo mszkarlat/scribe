@@ -11,6 +11,7 @@ import { layout } from './layout/index.js';
 import { Viewer } from './viewer.js';
 import { leaveAllScreens } from './term/screen.js';
 import { fstatSync, openSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { ReadStream as TtyReadStream } from 'node:tty';
 import { watchFile, type Watcher } from './watch.js';
 import type { Caps } from './term/caps.js';
@@ -22,7 +23,8 @@ import { sanitise } from './style/text.js';
 import { Explorer } from './explorer/pane.js';
 import { loadFile, notice, type Loaded } from './explorer/load.js';
 import { readRegular } from './readfile.js';
-import { configPath, loadConfig, type Config } from './config.js';
+import { configPath, createConfigFile, loadConfig, type Config } from './config.js';
+import { editorCommand } from './nav/editor.js';
 
 /** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
 function die(message: string, code = 1): never {
@@ -55,7 +57,22 @@ function parseArgsOrExit(argv: string[]): Args {
     console.log(`scribe ${pkg.version}`); process.exit(0);
   }
   if (r.kind === 'error') { console.error(`${sanitise(r.message)}\n\n${USAGE}`); process.exit(2); }
+  if (r.kind === 'config') editConfig();
   return r.args;
+}
+
+/**
+ * `scribe --config`: open the config file in the editor, writing the commented defaults first when
+ * there is none, then exit with the editor's status. The config is not loaded: a broken one can be fixed.
+ */
+function editConfig(): never {
+  const path = configPath(process.env);
+  if (createConfigFile(path)) console.error(`wrote ${path}`);
+  const cmd = editorCommand(process.env, path, 1);
+  const run = spawnSync(cmd.file, cmd.argv, { stdio: 'inherit' });
+  if (run.error) die(`could not start editor "${cmd.name}": ${run.error.message}`);
+  if (run.status === 127) die(`editor not found: "${cmd.editor}" (set $VISUAL or $EDITOR)`);
+  process.exit(run.status ?? 1);
 }
 
 /**
@@ -126,7 +143,7 @@ async function main(): Promise<void> {
   let cur: { path: string | null } & Loaded;
   let explorer: Explorer | undefined;
   if (folder) {
-    explorer = new Explorer(resolvePath(target));
+    explorer = new Explorer(resolvePath(target), { icons: config.icons });
     const first = explorer.initialFile();
     if (first) explorer.select(first);
     cur = first ? { path: first, ...await loadFile(first) }

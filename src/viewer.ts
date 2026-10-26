@@ -4,9 +4,9 @@ import { readRegular } from './readfile.js';
 import { realpath, stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
 import { layout, type Line } from './layout/index.js';
-import { fitTail, fitText, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment, type Style } from './style/text.js';
+import { fitTail, fitText, onBackground, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment, type Style } from './style/text.js';
 import { truncateCells } from './style/cells.js';
-import { theme } from './style/theme.js';
+import { sidebarBackground, theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
 import { Screen } from './term/screen.js';
 import { KeyDecoder, type Key } from './term/input.js';
@@ -295,8 +295,13 @@ export class Viewer {
   private get explorerFocused(): boolean { return this.focus === 'explorer' && this.explorerCols > 0; }
   private get maxTop(): number { return Math.max(0, this.lines.length - this.bodyHeight); }
 
-  /** Be told when the terminal answers the probe after it already timed out. */
-  onLateCaps(cb: (caps: Caps) => void): void { this.probe.onLate = cb; }
+  /** Be told when the terminal answers the probe after it already timed out (the explorer's background may have come with it). */
+  onLateCaps(cb: (caps: Caps) => void): void {
+    this.probe.onLate = caps => {
+      this.paint();
+      cb(caps);
+    };
+  }
 
   /** Turn on image rendering (after the capability probe) or choose the text form for fences. */
   setDiagrams(service: DiagramService | null, text: 'source' | 'listing'): void {
@@ -1794,7 +1799,10 @@ export class Viewer {
       const rows = this.explorer!.render(side, this.explorerHeight, explorerFocused, this.path);
       if (this.stripRows) rows.push(...this.metaStrip(side));
       const border = renderSegments([seg('│', explorerFocused ? theme.explorerBorder : theme.explorerBorderViewer)]);
-      for (let r = 0; r < h; r++) body[r] = rows[r] + RESET + border + (body[r] ?? '');
+      // Darker than the document, when the terminal said what its background is.
+      const background = sidebarBackground(this.probe.result.bg);
+      const sideRows = background ? rows.map(row => onBackground(row, background)) : rows;
+      for (let r = 0; r < h; r++) body[r] = sideRows[r] + RESET + border + (body[r] ?? '');
     }
     // The help is about the whole window, explorer included: drawn over both, at full width.
     if (this.mode === 'help') this.overlayHelp(body);

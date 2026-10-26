@@ -1,10 +1,11 @@
 // The config file: preferences, a width cap and key remaps, checked strictly.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { configPath, DEFAULT_CONFIG, loadConfig, parseConfig } from '../src/config.js';
+import { CONFIG_TEMPLATE, configPath, DEFAULT_CONFIG, loadConfig, parseConfig, SETTINGS } from '../src/config.js';
+import { parseArgs } from '../src/args.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 
@@ -16,8 +17,8 @@ describe('config file', () => {
   });
 
   it('reads preferences, max-width and key remaps', () => {
-    const c = parseConfig('mouse = false\nwrap = false\nmax-width = 100\n\n[keys]\nx = "q"\nspace = "d"\nescape = "q"\n');
-    expect(c).toMatchObject({ mouse: false, wrap: false, images: true, watch: true, restore: true, maxWidth: 100 });
+    const c = parseConfig('mouse = false\nwrap = false\nicons = true\nmax-width = 100\n\n[keys]\nx = "q"\nspace = "d"\nescape = "q"\n');
+    expect(c).toMatchObject({ mouse: false, wrap: false, icons: true, images: true, watch: true, restore: true, maxWidth: 100 });
     expect([...c.keys]).toEqual([['x', 'q'], [' ', 'd'], ['escape', 'q']]);
     expect(parseConfig('')).toEqual(DEFAULT_CONFIG);
   });
@@ -42,6 +43,30 @@ describe('config file', () => {
       expect(loadConfig(path)).toBe(DEFAULT_CONFIG);
       writeFileSync(path, 'max-width = "wide"\n');
       expect(() => loadConfig(path)).toThrow(`${path}: max-width must be a positive whole number of columns`);
+    });
+
+    it('scribe --config writes the commented defaults once, then opens the file in the editor, even a broken one', () => {
+      expect(parseArgs(['--config'])).toEqual({ kind: 'config' });
+      expect(parseConfig(CONFIG_TEMPLATE)).toEqual(DEFAULT_CONFIG); // all commented out: changes nothing
+      for (const name of SETTINGS) expect(CONFIG_TEMPLATE).toContain(`# ${name === 'keys' ? '[keys]' : `${name} =`}`);
+      dir = mkdtempSync(join(tmpdir(), 'scribe-config-'));
+      const path = join(dir, 'scribe', 'config.toml');
+      const cli = join(import.meta.dirname, '..', 'src', 'cli.ts');
+      // The editor records the file it was given.
+      const editor = `sh -c 'echo "$2" > ${join(dir, 'opened')}' sh`;
+      const run = () => spawnSync(process.execPath, ['--import', 'tsx', cli, '--config'], {
+        encoding: 'utf8', env: { ...process.env, XDG_CONFIG_HOME: dir, VISUAL: editor },
+      });
+      const first = run();
+      expect(first.status).toBe(0);
+      expect(first.stderr).toContain(`wrote ${path}`);
+      expect(readFileSync(path, 'utf8')).toBe(CONFIG_TEMPLATE);
+      expect(readFileSync(join(dir, 'opened'), 'utf8').trim()).toBe(path);
+      writeFileSync(path, 'colour = true\n'); // broken: scribe itself would refuse to start
+      const second = run();
+      expect(second.status).toBe(0);
+      expect(second.stderr).not.toContain('wrote');
+      expect(readFileSync(path, 'utf8')).toBe('colour = true\n');
     });
 
     it('is read by scribe: piped output keeps to max-width, and a broken file stops it with status 2', () => {

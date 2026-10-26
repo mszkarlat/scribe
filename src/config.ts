@@ -1,8 +1,8 @@
 // The config file: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml).
 // Preferences that are also flags (a flag can only turn one off), a width cap, and key remaps.
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { parse } from 'smol-toml';
 import { MAX_WIDTH } from './args.js';
 
@@ -13,6 +13,8 @@ export interface Config {
   restore: boolean;
   /** Start with long lines wrapped (`w` toggles it). */
   wrap: boolean;
+  /** Nerd Font file-type icons in the explorer (off by default: without a Nerd Font they are boxes). */
+  icons: boolean;
   /** The widest the document is laid out, in columns; null fills the pane. */
   maxWidth: number | null;
   /** Remapped keys: the key pressed → the built-in key it acts as. */
@@ -20,11 +22,11 @@ export interface Config {
 }
 
 export const DEFAULT_CONFIG: Config = {
-  mouse: true, images: true, watch: true, restore: true, wrap: true, maxWidth: null, keys: new Map(),
+  mouse: true, images: true, watch: true, restore: true, wrap: true, icons: false, maxWidth: null, keys: new Map(),
 };
 
-const SWITCHES = ['mouse', 'images', 'watch', 'restore', 'wrap'] as const;
-const SETTINGS = [...SWITCHES, 'max-width', 'keys'];
+const SWITCHES = ['mouse', 'images', 'watch', 'restore', 'wrap', 'icons'] as const;
+export const SETTINGS = [...SWITCHES, 'max-width', 'keys'];
 
 /** Keys with a name, as the input reader names them; any other key is one printable character. */
 const NAMED_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'end', 'pgup', 'pgdn', 'delete', 'escape', 'enter', 'tab', 'backspace']);
@@ -34,6 +36,35 @@ export function configPath(env: NodeJS.ProcessEnv): string {
   const xdg = env['XDG_CONFIG_HOME'];
   const base = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   return join(base, 'scribe', 'config.toml');
+}
+
+/** What `scribe --config` writes when there is no config file: every setting, commented out at its default. */
+export const CONFIG_TEMPLATE = `# scribe's config. Every setting is optional; remove the # to change one.
+# A flag can only turn a preference off: --no-mouse wins over mouse = true.
+
+# mouse = true      # false: as --no-mouse
+# images = true     # false: as --no-images
+# watch = true      # false: as --no-watch
+# restore = true    # false: as --no-restore
+# wrap = true       # false: start in no-wrap mode (w still toggles it)
+# icons = false     # true: file-type icons in the explorer (needs a Nerd Font in the terminal)
+# max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
+
+# [keys]            # a key = the built-in key it acts as
+# x = "q"           # x quits
+# space = "d"       # space scrolls half a page
+`;
+
+/** Write `CONFIG_TEMPLATE` to `path` (and its folder) unless a file is there. Whether it wrote one. */
+export function createConfigFile(path: string): boolean {
+  mkdirSync(dirname(path), { recursive: true });
+  try {
+    writeFileSync(path, CONFIG_TEMPLATE, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+  return true;
 }
 
 /** The config at `path`: the defaults when there is no file. A file that cannot be read or is not valid throws, naming it. */

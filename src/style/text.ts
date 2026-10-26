@@ -71,6 +71,15 @@ export function sgr(s: Style): string {
 export const RESET = '\x1b[0m';
 
 /**
+ * A rendered row drawn on background `bgSgr`: set at its start and again after every reset inside
+ * it (each styled run ends with one, and unstyled text has no sequence of its own), reset at its end.
+ * A run with its own background (a search match) keeps it.
+ */
+export function onBackground(row: string, bgSgr: string): string {
+  return bgSgr + row.replaceAll(RESET, RESET + bgSgr) + RESET;
+}
+
+/**
  * Render segments to one ANSI string. Every styled run is closed with a full reset,
  * so a rendered line never leaks style into the next one.
  */

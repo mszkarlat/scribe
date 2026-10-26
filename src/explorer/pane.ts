@@ -3,6 +3,7 @@ import { basename, relative, sep } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
 import { ignoredPaths, listFiles, type FileList } from './files.js';
 import { foldName } from './finder.js';
+import { iconFor } from './icons.js';
 import { fitText, graphemes, renderSegments, sanitise, seg, segmentsWidth, textWidth, truncateSegments, type Segment, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
 
@@ -98,8 +99,12 @@ export class Explorer {
   /** First tree row drawn (the row under the header). */
   private scroll = 0;
 
-  constructor(root: string, private readonly fs: TreeFs = nodeFs) {
+  /** Draw a Nerd Font icon before each name (the `icons` setting). */
+  private readonly icons: boolean;
+
+  constructor(root: string, options: { icons?: boolean } = {}, private readonly fs: TreeFs = nodeFs) {
     this.fileTree = new FileTree(root, fs);
+    this.icons = options.icons ?? false;
   }
 
   get tree(): FileTree { return this.fileTree; }
@@ -357,8 +362,8 @@ export class Explorer {
       const i = this.scroll + k;
       const r = rows[i];
       if (!r) { out.push(' '.repeat(width)); continue; }
-      const icon = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
-      const prefix = ` ${'  '.repeat(r.depth)}${icon}`;
+      const arrow = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
+      const prefix = ` ${'  '.repeat(r.depth)}${arrow}`;
       const shownName = oneLine(r.name);
       let style: Style = r.kind === 'dir' ? theme.explorerDir
         : r.kind === 'error' ? theme.explorerError
@@ -367,11 +372,24 @@ export class Explorer {
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
       if (focused && i === this.cursor) style = theme.explorerCursor;
       const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);
-      if (!ranges.length) { out.push(line(prefix + shownName, style)); continue; }
+      if (!ranges.length && !this.icons) { out.push(line(prefix + shownName, style)); continue; }
       const matchStyle = r.path === this.currentMatch ? theme.searchCurrent : theme.searchMatch;
-      out.push(markedLine([seg(prefix, style), ...markName(shownName, ranges, style, matchStyle)], style, width));
+      const head = [seg(prefix, style)];
+      if (this.icons) head.push(this.iconSegment(r, style, focused && i === this.cursor));
+      out.push(markedLine([...head, ...markName(shownName, ranges, style, matchStyle)], style, width));
     }
     while (out.length < height) out.push(' '.repeat(width));
     return out;
+  }
+
+  /**
+   * A row's icon and the space after it: in the icon's colour (dim with a dim row), the name
+   * staying in the row's style. On the cursor it takes the cursor's style: a colour inverted
+   * would paint the cell, not the glyph.
+   */
+  private iconSegment(row: TreeRow, style: Style, onCursor: boolean): Segment {
+    const icon = iconFor(row);
+    if (onCursor || icon.color === null) return seg(`${icon.glyph} `, style);
+    return seg(`${icon.glyph} `, { ...style, fg: icon.color });
   }
 }

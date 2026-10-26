@@ -11,8 +11,8 @@ import { Finder, folderList } from '../src/explorer/finder.js';
 import { parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
-import { RESET, renderSegments, seg, sgr } from '../src/style/text.js';
-import { theme } from '../src/style/theme.js';
+import { onBackground, RESET, renderSegments, seg, sgr, textWidth } from '../src/style/text.js';
+import { C, sidebarBackground, theme } from '../src/style/theme.js';
 
 let root: string;
 beforeEach(() => {
@@ -158,6 +158,39 @@ describe('explorer pane', () => {
     const rows = new Explorer(root).render(40, 12, false, null);
     expect(rows.join('')).not.toMatch(/\x1b\]|\x07|\n|\t/);
     expect(rows.map(stripAnsi).find(r => r.includes('two'))).toContain('two?lines?and tab.md');
+  });
+
+  it('draws a coloured Nerd Font icon before each name only with icons on, rows staying width wide', () => {
+    writeFileSync(join(root, 'constructor'), ''); // no extension, a name Object.prototype has
+    const e = new Explorer(root, { icons: true });
+    const rows = e.render(30, 10, false, null);
+    for (const r of rows) expect(textWidth(stripAnsi(r))).toBe(30);
+    const plain = rows.map(stripAnsi);
+    expect(plain.find(r => r.includes('README.md'))).toContain('\ue609 README.md');
+    expect(plain.find(r => r.includes('.git'))).toContain('▸ \ue5fb .git');
+    expect(plain.find(r => r.includes('docs'))).toContain('▸ \ue5ff docs');
+    expect(plain.find(r => r.includes('constructor'))).toContain('\u{f0214} constructor');
+    // The icon is coloured, the name in the row's own style.
+    expect(rows.join('')).toContain(renderSegments([seg('\ue609 ', { fg: C.brightWhite })]).replace(RESET, ''));
+    expect(new Explorer(root).render(30, 10, false, null).join('')).not.toContain('\ue609');
+  });
+
+  it('paints every cell of a row on the darker sidebar background, search matches keeping theirs', () => {
+    expect(sidebarBackground('#1a1b26')).toBe('\x1b[48;2;21;22;30m'); // 80% of tokyonight's background
+    expect(sidebarBackground('#000000')).toBeNull(); // nothing darker than black
+    expect(sidebarBackground(null)).toBeNull(); // the terminal did not say
+    const e = new Explorer(root, { icons: true });
+    e.find('read', 10);
+    const bg = sidebarBackground('#1a1b26')!;
+    for (const row of e.render(30, 10, true, null)) {
+      const tinted = onBackground(row, bg);
+      expect(tinted.startsWith(bg)).toBe(true);
+      // After every reset but the last, the background comes straight back: no cell on the viewer's.
+      const parts = tinted.split(RESET);
+      for (const part of parts.slice(1, -1)) expect(part.startsWith(bg)).toBe(true);
+      expect(parts.at(-1)).toBe('');
+    }
+    expect(onBackground(e.render(30, 10, true, null).join(''), bg)).toContain(sgr(theme.searchCurrent));
   });
 
   it('keys act on the cursor in view after the wheel scrolled it away', () => {
