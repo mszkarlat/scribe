@@ -13,7 +13,7 @@ export interface Config {
   restore: boolean;
   /** Start with long lines wrapped (`w` toggles it). */
   wrap: boolean;
-  /** Nerd Font file-type icons in the explorer (off by default: without a Nerd Font they are boxes). */
+  /** Nerd Font file-type icons in the explorer (without a Nerd Font in the terminal they are boxes). */
   icons: boolean;
   /** The widest the document is laid out, in columns; null fills the pane. */
   maxWidth: number | null;
@@ -22,7 +22,7 @@ export interface Config {
 }
 
 export const DEFAULT_CONFIG: Config = {
-  mouse: true, images: true, watch: true, restore: true, wrap: true, icons: false, maxWidth: null, keys: new Map(),
+  mouse: true, images: true, watch: true, restore: true, wrap: true, icons: true, maxWidth: null, keys: new Map(),
 };
 
 const SWITCHES = ['mouse', 'images', 'watch', 'restore', 'wrap', 'icons'] as const;
@@ -47,7 +47,7 @@ export const CONFIG_TEMPLATE = `# scribe's config. Every setting is optional; re
 # watch = true      # false: as --no-watch
 # restore = true    # false: as --no-restore
 # wrap = true       # false: start in no-wrap mode (w still toggles it)
-# icons = false     # true: file-type icons in the explorer (needs a Nerd Font in the terminal)
+# icons = true      # false: no file-type icons in the explorer (they need a Nerd Font; scribe --health shows one)
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
 
 # [keys]            # a key = the built-in key it acts as

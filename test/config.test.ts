@@ -17,8 +17,8 @@ describe('config file', () => {
   });
 
   it('reads preferences, max-width and key remaps', () => {
-    const c = parseConfig('mouse = false\nwrap = false\nicons = true\nmax-width = 100\n\n[keys]\nx = "q"\nspace = "d"\nescape = "q"\n');
-    expect(c).toMatchObject({ mouse: false, wrap: false, icons: true, images: true, watch: true, restore: true, maxWidth: 100 });
+    const c = parseConfig('mouse = false\nwrap = false\nicons = false\nmax-width = 100\n\n[keys]\nx = "q"\nspace = "d"\nescape = "q"\n');
+    expect(c).toMatchObject({ mouse: false, wrap: false, icons: false, images: true, watch: true, restore: true, maxWidth: 100 });
     expect([...c.keys]).toEqual([['x', 'q'], [' ', 'd'], ['escape', 'q']]);
     expect(parseConfig('')).toEqual(DEFAULT_CONFIG);
   });

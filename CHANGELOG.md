@@ -14,11 +14,13 @@ In the explorer, `l` opens a box listing every folder below the browsed one, nar
 
 `m` shows or hides an info strip at the foot of the explorer: the row under the cursor's permissions, owner and group, size (a folder: how many entries), when it was last changed, and where a symlink points, updated as the cursor moves. With the explorer hidden, `m` says the same in one `ls -la` line. Sizes never take four digits: 1000 MB is shown as 1.0 GB.
 
-`icons = true` in the config file draws a coloured Nerd Font icon before each name in the explorer, by file name or extension (folders open and closed, `.git`, `node_modules` and `.github` their own); the name keeps its usual colour. Off by default: without a Nerd Font the icons are boxes.
+The explorer draws a coloured Nerd Font icon before each name, by file name or extension (folders open and closed, `.git`, `node_modules` and `.github` their own); the name keeps its usual colour. Without a Nerd Font the icons are boxes: `icons = false` in the config turns them off.
 
 The explorer is drawn a shade darker than the document: the terminal's own background (as it reports it), darkened by a fifth. Unchanged when the terminal does not report one, or it is black.
 
 `scribe --config` opens the config file in `$VISUAL` / `$EDITOR`, writing it first with every setting commented out at its default when there is none.
+
+`scribe --health` checks what scribe uses (node, the config, `git`, the editor, the clipboard tool, `$SHELL`, the diagram renderer, and the terminal's images and background colour), with a sample icon to show whether the font has them. It exits with status 1 only when scribe cannot run (node too old, or a broken config).
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
 

@@ -21,6 +21,7 @@ export const USAGE = `usage: scribe [options] FILE
   --color        keep ANSI colour when piping
   --no-color     strip colour when piping (the default)
   --timing       print startup timings to stderr on exit
+  --health       check what scribe uses (git, editor, clipboard, the terminal's images and colours, icons)
   --config       open the config file in $VISUAL / $EDITOR (written first, all defaults, when there is none)
   --             end of options (for a file name that starts with -)
   -v, --version  print the version
@@ -62,6 +63,8 @@ export type Parsed =
   | { kind: 'version' }
   /** `--config`: open the config file in the editor. */
   | { kind: 'config' }
+  /** `--health`: check what scribe needs and uses, and print it. */
+  | { kind: 'health' }
   /** A usage error: print `message` to stderr and exit with status 2. */
   | { kind: 'error'; message: string };
 
@@ -103,6 +106,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     if (arg === '-h' || arg === '--help') return { kind: 'help' };
     if (arg === '-v' || arg === '--version') return { kind: 'version' };
     if (arg === '--config') return { kind: 'config' };
+    if (arg === '--health') return { kind: 'health' };
     if (arg === '--width' || arg.startsWith('--width=')) {
       const value = arg === '--width' ? argv[++i] : arg.slice('--width='.length);
       const w = width(value);

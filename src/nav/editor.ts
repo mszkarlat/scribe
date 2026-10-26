@@ -47,6 +47,17 @@ export function shellWords(s: string): string[] {
   return out;
 }
 
+/** The editor as the user wrote it: $VISUAL, else $EDITOR, else `vi` (an empty or blank variable counts as unset). */
+export function editorString(env: NodeJS.ProcessEnv): string {
+  const pick = (v: string | undefined) => (v && v.trim() ? v.trim() : null);
+  return pick(env['VISUAL']) ?? pick(env['EDITOR']) ?? 'vi';
+}
+
+/** The program an editor string runs: its first word that is not a leading NAME=value assignment. */
+export function editorProgram(editor: string): string {
+  return shellWords(editor).find(w => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? editor;
+}
+
 const VSCODE = new Set(['code', 'code-insiders', 'codium', 'vscodium', 'cursor']);
 const WAIT_COLON = new Set(['subl', 'zed']);
 const COLON = new Set(['hx', 'helix']);
@@ -62,11 +73,9 @@ const COLON = new Set(['hx', 'helix']);
  * The file path is never part of the shell string: it is a positional parameter.
  */
 export function editorCommand(env: NodeJS.ProcessEnv, file: string, line: number): EditorCommand {
-  const pick = (v: string | undefined) => (v && v.trim() ? v.trim() : null);
-  const editor = pick(env['VISUAL']) ?? pick(env['EDITOR']) ?? 'vi';
+  const editor = editorString(env);
   const words = shellWords(editor);
-  // Skip leading NAME=value assignments to find the command word.
-  const cmd = words.find(w => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) ?? editor;
+  const cmd = editorProgram(editor);
   let name = basename(cmd).toLowerCase();
   if (name.endsWith('.exe')) name = name.slice(0, -4);
   const waits = words.some(w => w === '-w' || w === '--wait');

@@ -25,6 +25,7 @@ import { loadFile, notice, type Loaded } from './explorer/load.js';
 import { readRegular } from './readfile.js';
 import { configPath, createConfigFile, loadConfig, type Config } from './config.js';
 import { editorCommand } from './nav/editor.js';
+import { gatherFacts, healthChecks, healthExitCode, healthReport } from './health.js';
 
 /** Print a failure and exit. File names and system messages quote the file name: no byte of it reaches the terminal raw. */
 function die(message: string, code = 1): never {
@@ -49,7 +50,7 @@ function keyInput(): NodeJS.ReadStream {
   catch { die('stdin is not a terminal and /dev/tty cannot be opened; pipe the output instead (scribe FILE.md | less -R)', 2); }
 }
 
-function parseArgsOrExit(argv: string[]): Args {
+function parseArgsOrExit(argv: string[]): Args | 'health' {
   const r = parseArgs(argv);
   if (r.kind === 'help') { console.log(USAGE); process.exit(0); }
   if (r.kind === 'version') {
@@ -58,6 +59,7 @@ function parseArgsOrExit(argv: string[]): Args {
   }
   if (r.kind === 'error') { console.error(`${sanitise(r.message)}\n\n${USAGE}`); process.exit(2); }
   if (r.kind === 'config') editConfig();
+  if (r.kind === 'health') return 'health';
   return r.args;
 }
 
@@ -103,8 +105,16 @@ function loadConfigOrExit(): Config {
   catch (err) { die((err as Error).message, 2); }
 }
 
+/** `scribe --health`: print each check, then exit 1 when scribe cannot run, else 0. */
+async function health(): Promise<never> {
+  const checks = healthChecks(await gatherFacts(process.env));
+  console.log(`scribe ${packageJson().version}\n${healthReport(checks, process.stdout.isTTY)}`);
+  process.exit(healthExitCode(checks));
+}
+
 async function main(): Promise<void> {
   const parsed = parseArgsOrExit(process.argv.slice(2));
+  if (parsed === 'health') return health();
   const config = loadConfigOrExit();
   // A flag can only turn a preference off; the config file can turn it off for every run.
   const args: Args = {

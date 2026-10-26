@@ -82,7 +82,7 @@ Options: `--width N` (piped output; the default is `$COLUMNS` or 80, and 10,000 
 
 ### Config file
 
-`~/.config/scribe/config.toml` (under `$XDG_CONFIG_HOME` when that is set) holds what you want every time. `scribe --config` opens it in `$VISUAL` / `$EDITOR`, first writing one with every setting commented out at its default when there is none (it never overwrites one, and opens a broken one too, so it can be fixed). Every setting is optional:
+`~/.config/scribe/config.toml` (under `$XDG_CONFIG_HOME` when that is set) holds what you want every time. `scribe --config` opens it in `$VISUAL` / `$EDITOR`, first writing one with every setting commented out at its default when there is none (it never overwrites one, and opens a broken one too, so it can be fixed). `scribe --health` checks what scribe uses: node, the config, `git`, your editor, the clipboard tool, `$SHELL`, the diagram renderer and, run in a terminal, whether it shows images and reports its background colour; it prints a sample icon to show whether your font has them, and exits with status 1 only when scribe cannot run. Every setting is optional:
 
 ```toml
 mouse = true      # false: as --no-mouse
@@ -91,14 +91,14 @@ watch = true      # false: as --no-watch
 restore = true    # false: as --no-restore
 wrap = true       # false: start in no-wrap mode (w still toggles it)
 max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
-icons = false     # true: file-type icons in the explorer (needs a Nerd Font in the terminal)
+icons = true      # false: no file-type icons in the explorer (they need a Nerd Font)
 
 [keys]            # a key = the built-in key it acts as
 x = "q"           # x quits
 space = "d"       # space scrolls half a page
 ```
 
-A flag can only turn a preference off, so `--no-mouse` wins over `mouse = true`. `max-width` applies to piped output too, unless `--width` is given. `icons` draws a coloured [Nerd Font](https://www.nerdfonts.com) glyph before each explorer name, picked by file name or extension; it is off by default because without a Nerd Font the glyphs show as boxes. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`. A remap applies to the document's and the explorer's keys, not while typing a search or in the outline, `q` keeps working, and `x` loses whatever it did before. Ctrl and Alt combinations are never remapped (Ctrl-C always quits). Digits cannot be remapped, since they type search-result numbers. A setting scribe does not know, or a value of the wrong kind, stops it with the file and the reason (exit status 2), so a typo never goes unnoticed.
+A flag can only turn a preference off, so `--no-mouse` wins over `mouse = true`. `max-width` applies to piped output too, unless `--width` is given. The explorer draws a coloured [Nerd Font](https://www.nerdfonts.com) icon before each name, picked by file name or extension. Ghostty, WezTerm and kitty include the icons; in other terminals (iTerm2, Terminal.app) choose a Nerd Font, or set `icons = false`, if they show as boxes. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`. A remap applies to the document's and the explorer's keys, not while typing a search or in the outline, `q` keeps working, and `x` loses whatever it did before. Ctrl and Alt combinations are never remapped (Ctrl-C always quits). Digits cannot be remapped, since they type search-result numbers. A setting scribe does not know, or a value of the wrong kind, stops it with the file and the reason (exit status 2), so a typo never goes unnoticed.
 
 ## Develop
 
