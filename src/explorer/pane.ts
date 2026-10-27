@@ -271,8 +271,8 @@ export class Explorer {
     switch (name) {
       case 'j': case 'down': return this.moveTo(this.cursor + 1, height);
       case 'k': case 'up': return this.moveTo(this.cursor - 1, height);
-      case 'd': return this.moveTo(this.cursor + Math.floor(page / 2), height);
-      case 'u': return this.moveTo(this.cursor - Math.floor(page / 2), height);
+      case 'd': case 'J': return this.moveTo(this.cursor + Math.floor(page / 2), height);
+      case 'u': case 'K': return this.moveTo(this.cursor - Math.floor(page / 2), height);
       case 'pgdn': return this.moveTo(this.cursor + page, height);
       case 'b': case 'pgup': return this.moveTo(this.cursor - page, height);
       case 'g': case 'home': return this.moveTo(0, height);

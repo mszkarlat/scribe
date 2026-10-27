@@ -10,6 +10,8 @@ A config file, `~/.config/scribe/config.toml` (honouring `$XDG_CONFIG_HOME`): `m
 
 `!` runs a shell command without leaving scribe, in the folder under the explorer's cursor, with `$f` set to the path under it (`rm -r "$f"` deletes the highlighted row). Its output shows in the status bar or a panel; `Esc` stops it. Afterwards the folders are read again and the file is reloaded if it changed. A `cd` is followed: a command that ends in another folder makes the explorer browse it (`cd -` goes back). `Tab` completes a program name or a file name. `Enter` on an empty prompt opens the full `$SHELL`.
 
+`J` / `K` scroll half a page, as `d` / `u` do (in the explorer, they move the cursor half a page). Every change (a save on disk, `r`, coming back from `e`) highlights the rows it touched in green for a moment; the margin markers stay.
+
 In the explorer, `l` opens a box listing every folder below the browsed one, narrowed as you type; `Enter` browses the folder picked (a `cd`), and `h` browses the folder above (`cd ..`). Opening and closing folders in the tree moves to `→` and `←` (and `Enter` / `space`, as before).
 
 `m` shows or hides an info strip at the foot of the explorer: the row under the cursor's permissions, owner and group, size (a folder: how many entries), when it was last changed, and where a symlink points, updated as the cursor moves. With the explorer hidden, `m` says the same in one `ls -la` line. Sizes never take four digits: 1000 MB is shown as 1.0 GB.
@@ -22,6 +24,6 @@ The explorer is drawn a shade darker than the document: the terminal's own backg
 
 `scribe --health` checks what scribe uses (node, the config, `git`, the editor, the clipboard tool, `$SHELL`, the diagram renderer, and the terminal's images and background colour), with a sample icon to show whether the font has them. It exits with status 1 only when scribe cannot run (node too old, or a broken config).
 
-`c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `J`, so `c` and `C` are not two unrelated keys.
+`c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `z`, so `c` and `C` are not two unrelated keys.
 
 Initial release: a terminal markdown reader with framed code blocks, mermaid diagrams as Kitty images (text listings elsewhere), live reload with follow and jump-to-change modes, mouse selection and copy, case-insensitive search with numbered results, outline, link hints, no-wrap mode, remembered positions and a hand-off to `$EDITOR`. Only `.md` (and `.markdown`) files are rendered as markdown; other files are shown whole as code, unframed: highlighted in the language of any extension shiki knows (`.py`, `.ts`, `.rs`, `.json`, `.yml`, `.sh`…), `Dockerfile`, `Makefile`, `CMakeLists.txt` and shell startup files (`.bashrc`, `.zshrc`) by name, a shell `#!` line as shell, anything else as plain text.

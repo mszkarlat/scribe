@@ -430,7 +430,7 @@ def logged_args():
 
 nav_run([doc, '--no-restore'], env=edit_env(fake, 'append'))
 key(b']', 0.2); key(b']', 0.2)
-key(b'J', 0.2)                                       # jump mode on: coming back from the editor still never jumps
+key(b'z', 0.2)                                       # jump mode on: coming back from the editor still never jumps
 checks['edit: scrolled to the third section first'] = 'Third section' in last_frame()[0]
 mark = len(out)
 key(b'e', 2.0)
@@ -447,7 +447,7 @@ checks['edit: status says edited (not "updated")'] = 'edited' in fr[-1] and 'upd
 checks['edit: reading position kept (third section on top)'] = 'Third section' in fr[0]
 key(b'G', 0.4)
 checks['edit: a following key scrolls; appended text visible at the end'] = any('EDITED-BY-FAKE' in r for r in body_rows())
-checks['edit: the change made in the editor is marked (no jump even in J mode)'] = any(r.startswith('▎ EDITED-BY-FAKE') for r in body_rows())
+checks['edit: the change made in the editor is marked (no jump even in jump mode)'] = any(r.startswith('▎ EDITED-BY-FAKE') for r in body_rows())
 checks['edit run: q exits with status 0'] = nav_quit()
 checks['edit run: nothing painted after the final leave'] = b'\x1b[?2026h' not in out.rsplit(b'\x1b[?1049l', 1)[-1]
 
@@ -745,7 +745,7 @@ checks['args: -- ends options (file named -x.md opens)'] = p.returncode == 0 and
 code, so, se = run_cli(['--width', '40', nav])
 checks['args: --width 40 still works'] = code == 0 and max(len(l) for l in so.split('\n')) <= 40
 
-# ---- Phase 6: change markers, jump to change (J), stepping ({ }) ----
+# ---- Phase 6: change markers, jump to change (z), stepping ({ }) ----
 CHG_MARK, DEL_ABOVE = '▎', '▔'                     # src/nav/changes.ts markGlyph, column 0
 def P(i): return f'Paragraph {i:02d} of the change test.'
 chg = os.path.join(tmpdir, 'changes.md')
@@ -793,11 +793,11 @@ key(b'}', 0.2)
 checks['changes: } with no markers says why'] = 'change marks cleared' in last_frame()[-1]
 checks['changes run: exit status 0'] = nav_quit()
 
-# jump mode: J shows the badge; the next edit scrolls to it; F turns J off
+# jump mode: z shows the badge; the next edit scrolls to it; F turns z off
 with open(chg, 'w') as f: f.write(chg_base)
 nav_run([chg, '--no-restore'])
-key(b'J', 0.3)
-checks['jump: J shows the JUMP badge'] = 'JUMP' in last_frame()[-1]
+key(b'z', 0.3)
+checks['jump: z shows the JUMP badge'] = 'JUMP' in last_frame()[-1]
 put(chg_base.replace(P(45), 'Paragraph 45 JUMPED-TO edit.'))
 r = row_of('JUMPED-TO')
 checks['jump: the edit scrolled into view, a third of the way down'] = 4 <= r <= 10
@@ -807,9 +807,9 @@ put(open(chg).read().replace(P(46), 'Paragraph 46 visible edit.'))
 checks['jump: a change already on screen does not move the view'] = last_frame()[0] == top_text and row_of('visible edit') >= 0
 key(b'F', 0.3)
 fr = last_frame()
-checks['jump: F turns J off (FOLLOW badge, no JUMP)'] = 'FOLLOW' in fr[-1] and 'JUMP' not in fr[-1] and 'jump to change off' in fr[-1]
-key(b'J', 0.3)
-checks['jump: J turns follow off again'] = 'JUMP' in last_frame()[-1] and 'FOLLOW' not in last_frame()[-1]
+checks['jump: F turns z off (FOLLOW badge, no JUMP)'] = 'FOLLOW' in fr[-1] and 'JUMP' not in fr[-1] and 'jump to change off' in fr[-1]
+key(b'z', 0.3)
+checks['jump: z turns follow off again'] = 'JUMP' in last_frame()[-1] and 'FOLLOW' not in last_frame()[-1]
 # an overlay open during a change is not yanked; the markers still arrive
 key(b'g', 0.2); key(b'?', 0.3)
 top_help = last_frame()[0]

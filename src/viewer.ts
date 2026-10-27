@@ -98,7 +98,8 @@ const HELP: HelpGroup[] = [
     title: 'Move',
     keys: [
       ['j k ↓ ↑', 'scroll one line'],
-      ['d u  space b PgDn PgUp', 'half page / page, down / up'],
+      ['d u J K', 'half page, down / up'],
+      ['space b PgDn PgUp', 'page, down / up'],
       ['g G Home End', 'top / bottom'],
       ['o [ ]', 'outline (in the file); previous / next heading'],
       ['w', 'no-wrap: code and tables keep their width'],
@@ -124,8 +125,8 @@ const HELP: HelpGroup[] = [
     title: 'Changes',
     keys: [
       ['F', 'follow mode: jump to the end on every change'],
-      ['J', 'jump mode: scroll to the change on every change'],
-      ['{ }', 'previous / next change (marked in the margin)'],
+      ['z', 'jump mode: scroll to the change on every change'],
+      ['{ }', 'previous / next change (flashed, then marked)'],
       ['r', 'reload the file'],
     ],
   },
@@ -149,6 +150,8 @@ const HELP: HelpGroup[] = [
 
 /** Layout margin (cells each side), matching `layout()`'s default. */
 const MARGIN = 2;
+/** How long a change is highlighted. */
+const FLASH_MS = 1500;
 /** Cells per `h` / `l` press, and per horizontal wheel notch. */
 const HSTEP = 8;
 const WHEEL_HSTEP = 4;
@@ -269,8 +272,10 @@ export class Viewer {
 
   // Change markers. `source` is what is on screen; every content change is diffed against it.
   private source: string;
-  /** Jump-to-change mode (`J`); mutually exclusive with follow mode. */
+  /** Jump-to-change mode (`z`); mutually exclusive with follow mode. */
   private jump = false;
+  /** Every change briefly highlights the changed rows; this clears the highlight. */
+  private flashTimer: NodeJS.Timeout | null = null;
   /** Hunks of the last content change, in source lines: markers are recomputed from them on every layout. */
   private changes: Hunk[] | null = null;
   private marks: ChangeMarks | null = null;
@@ -418,6 +423,7 @@ export class Viewer {
     const busy = this.interacting(); // before takeContent, which ends a drag
     const hunks = this.takeContent(tree, source);
     if (hunks.length && !busy) this.jumpToChange();
+    if (hunks.length) this.flashChanges();
     this.notifyChange(lead, short, hunks, 3000);
   }
 
@@ -493,6 +499,21 @@ export class Viewer {
     this.revealTarget(0);
   }
 
+  /** Highlight the changed rows for FLASH_MS, then leave only the margin markers. */
+  private flashChanges(): void {
+    if (this.flashTimer) clearTimeout(this.flashTimer);
+    this.flashTimer = setTimeout(() => {
+      this.flashTimer = null;
+      this.paint();
+    }, FLASH_MS);
+  }
+
+  private stopFlash(): void {
+    if (!this.flashTimer) return;
+    clearTimeout(this.flashTimer);
+    this.flashTimer = null;
+  }
+
   /** Scroll so change `index` is on screen (a third of the way down), unless some of it already is. */
   private revealTarget(index: number): void {
     const t = this.marks?.targets[index];
@@ -515,6 +536,7 @@ export class Viewer {
     this.marks = null;
     this.changeCurrent = -1;
     this.noMarks = 'cleared';
+    this.stopFlash();
   }
 
   /** `{` / `}`: go to the previous / next change, wrapping around. */
@@ -546,7 +568,7 @@ export class Viewer {
     this.notify('follow on');
   }
 
-  /** `J`: jump-to-change mode on or off; turning it on turns follow mode off. */
+  /** `z`: jump-to-change mode on or off; turning it on turns follow mode off. */
   private toggleJump(): void {
     if (this.jump) { this.jump = false; this.notify('jump to change off'); return; }
     this.jump = true;
@@ -572,6 +594,7 @@ export class Viewer {
         this.closed = true;
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
+        this.stopFlash();
         this.stopEdgeScroll();
         this.commandRun?.stop();
         process.stdout.off('resize', this.onResize);
@@ -717,15 +740,15 @@ export class Viewer {
         return this.notify(ESC_HINT);
       case 'j': case 'down': return this.scrollTo(this.top + 1);
       case 'k': case 'up': return this.scrollTo(this.top - 1);
-      case 'd': return this.scrollTo(this.top + Math.floor(h / 2));
-      case 'u': return this.scrollTo(this.top - Math.floor(h / 2));
+      case 'd': case 'J': return this.scrollTo(this.top + Math.floor(h / 2));
+      case 'u': case 'K': return this.scrollTo(this.top - Math.floor(h / 2));
       case ' ': case 'pgdn': return this.scrollTo(this.top + h);
       case 'b': case 'pgup': return this.scrollTo(this.top - h);
       case 'g': case 'home': return this.scrollTo(0);
       case 'G': case 'end': return this.scrollTo(this.maxTop);
       case '?': this.setMode('help'); return this.paint();
       case 'F': return this.toggleFollow();
-      case 'J': return this.toggleJump();
+      case 'z': return this.toggleJump();
       case 'c': return this.copyAll();
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
@@ -1894,6 +1917,8 @@ export class Viewer {
     }
     const scrolls = !this.wrap && line.scrollFrom !== undefined;
     const mark = this.marks?.rows.get(i);
+    // Under the selection and search marks, so those stay readable during the flash.
+    if (this.flashTimer && mark === 'change' && line.width > 0) marks.unshift({ start: 0, end: line.width, style: theme.changeFlash });
     return renderRow(line, {
       gutter: mark ? { glyph: markGlyph(mark), style: mark === 'change' ? theme.changeMark : theme.deleteMark } : null,
       marks,

@@ -9,7 +9,7 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 ## Viewer
 
 - [ ] `scribe test/fixtures/architecture.md` opens in the alternate screen, cursor hidden, status bar on the last row.
-- [ ] `j`/`k`, arrows, `d`/`u`, `space`/`b`, `PgUp`/`PgDn`, `g`/`G`, `Home`/`End` all move as expected; no scrolling past the end.
+- [ ] `j`/`k`, arrows, `d`/`u`, `J`/`K`, `space`/`b`, `PgUp`/`PgDn`, `g`/`G`, `Home`/`End` all move as expected; no scrolling past the end.
 - [ ] Mouse wheel scrolls three lines; `--no-mouse` leaves the mouse to the terminal (its own text selection works, the wheel scrolls the terminal).
 - [ ] `?` shows the help box; any key closes it.
 - [ ] `r` shows "reloaded" in the status bar and picks up edits made to the file.
@@ -115,17 +115,17 @@ The quickest pass is `scribe spikes/visual-check.md`: one document that exercise
 - [ ] Delete the file while viewing: "file missing" message, last render stays; recreate it: it reloads.
 - [ ] `--no-watch` ignores edits until `r`.
 
-## Change markers and jump to change (`J`, `{` `}`)
+## Change markers and jump to change (`z`, `{` `}`)
 
-- [ ] Open a long file and, from another pane, change one line in the middle (`sed -i '' '40s/$/ EDITED/' FILE` on macOS, `sed -i` on Linux): the view does not move and the status says `updated HH:MM:SS, 1 line changed below`. Scroll there: that paragraph has a green `▎` in the first column, nothing covers its text.
+- [ ] Open a long file and, from another pane, change one line in the middle (`sed -i '' '40s/$/ EDITED/' FILE` on macOS, `sed -i` on Linux): the view does not move and the status says `updated HH:MM:SS, 1 line changed below`. Edit a line on screen: its rows flash green for about a second and a half, leaving the `▎` marker; the flash reads well on dark and light themes. Scroll there: that paragraph has a green `▎` in the first column, nothing covers its text.
 - [ ] The marker colours read well on a dark and on a light terminal theme (green `▎`, red `▔` / `▁`).
 - [ ] Delete a line inside a code block: the code line just below the gap gets a red `▔`; delete the last lines of the file: the last row gets a red `▁`.
 - [ ] Change a line inside a code block: only that code line (and its `↳` rows) is marked. Change one word of a wrapped paragraph, a table cell, a list item, a quote, the front matter: the whole block is marked.
 - [ ] Change a mermaid fence with images on: the image rows get the marker in column 0 and the image itself is intact.
 - [ ] Edit above the screen: the text at the top stays where it was, and the status says `above`.
-- [ ] Press `J`: the status bar shows `JUMP`. Edit something far below: the view scrolls so the change sits a third of the way down. Edit a line that is already on screen: the view does not move.
+- [ ] Press `z`: the status bar shows `JUMP`. Edit something far below: the view scrolls so the change sits a third of the way down. Edit a line that is already on screen: the view does not move.
 - [ ] With `JUMP` on, open the help (`?`) or the outline (`o`), or start typing a search number, then edit the file: the view stays put; after closing, `}` goes to the change.
-- [ ] `F` turns `JUMP` off (status `follow on, jump to change off`); `J` turns `FOLLOW` off.
+- [ ] `F` turns `JUMP` off (status `follow on, jump to change off`); `z` turns `FOLLOW` off.
 - [ ] Make two separate edits: `}` and `{` step between them (`change 1/2`, `change 2/2`) and wrap around with a note.
 - [ ] `Esc` with markers shown clears them (no quit, no `press q to quit`); `}` then says the marks were cleared. A partly typed number and a search are cleared before the markers.
 - [ ] Resize the window and press `w`: the markers stay on the changed rows.

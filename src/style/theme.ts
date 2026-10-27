@@ -49,6 +49,7 @@ export interface Theme {
   scrollMark: Style;
   outlineSelected: Style;
   changeMark: Style;
+  changeFlash: Style;
   deleteMark: Style;
   explorerHeader: Style;
   explorerDir: Style;
@@ -118,6 +119,8 @@ export const theme: Theme = {
   // Change markers in the first margin cell: normal (not bright) green and red, which keep their
   // contrast on light backgrounds as well as dark ones.
   changeMark: { fg: C.green },
+  // The brief highlight of the rows a change touched.
+  changeFlash: { fg: C.black, bg: C.green },
   deleteMark: { fg: C.red },
   // Browse mode's explorer: folders in blue, the file in the viewer in bold cyan, the cursor (while
   // the explorer has the focus) inverted, as the outline's selection is.

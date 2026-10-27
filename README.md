@@ -28,7 +28,7 @@ To try it without installing: `npx scribe-md FILE.md`.
 | Key | Action |
 |---|---|
 | `j` `k` `↓` `↑` | line |
-| `d` `u` | half page |
+| `d` `u` `J` `K` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
 | `/` `n` `N` | search (ignores case); next, previous match |
@@ -40,8 +40,8 @@ To try it without installing: `npx scribe-md FILE.md`.
 | `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block on screen sideways |
 | `c` | copy the whole file to the clipboard, as it is on disk (the markdown source, not the rendered text) |
 | mouse drag | select text; it is copied to the clipboard on release. Double-click: word, triple-click: line |
-| `F` | follow mode: jump to the end on every change; scrolling up pauses it. Turns `J` off |
-| `J` | jump-to-change mode (badge `JUMP`): on every change, scroll to the first changed place unless part of it is already on screen. Turns `F` off |
+| `F` | follow mode: jump to the end on every change; scrolling up pauses it. Turns `z` off |
+| `z` | jump-to-change mode (badge `JUMP`): on every change, scroll to the first changed place unless part of it is already on screen. Turns `F` off |
 | `{` `}` | previous, next changed place (wraps around), in any mode, while change markers are shown |
 | `e` | edit the file in `$VISUAL` / `$EDITOR` (default `vi`) at the line being read (the last clicked line if it is on screen, else the top line); back in scribe on exit, reloaded, at the same place |
 | `r` | reload the file now |
@@ -58,7 +58,7 @@ When browsing a folder:
 | `Tab` | move the keys between the explorer and the file (a click in either does the same); the divider between them turns cyan while the file has the keys |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
 | `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
-| `j` `k` `d` `u` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
+| `j` `k` `d` `u` `J` `K` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | in the explorer: open a folder (`→` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
 | `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
 | `l` | in the explorer: `cd` into a folder: a box lists every folder below the browsed one (those holding a file `o` would list), narrowed as you type; `Enter` browses the one picked, opened at its README. `cd -` at `!` comes back |
@@ -70,7 +70,7 @@ Every other key acts on the file shown, whichever side has the keys. A search st
 
 The file is watched: edits from an editor or an agent show up in place with an `updated HH:MM:SS` marker, and your position is kept: the same code line stays at the top, or the same row inside a paragraph, table or diagram (the same, too, after a resize, `w`, a reload or a diagram arriving). In follow mode every re-layout keeps the end in view.
 
-Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched get a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`J`) scrolls to them on every change.
+Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched flash green for a moment, then keep a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, and jump mode (`z`) scrolls to them on every change.
 
 Mermaid fences (flowcharts, state, sequence, class, ER, and C4 context/container/component diagrams) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere in the viewer, or with `--no-images`, flowcharts, state, sequence and C4 diagrams become a structured text listing (transitions grouped by state, elements grouped by boundary, one line per message); class and ER diagrams, and piped output, show the fence's source. Rendered images are cached under `$XDG_CACHE_HOME/scribe/`, which defaults to `~/.cache/scribe/`.
 

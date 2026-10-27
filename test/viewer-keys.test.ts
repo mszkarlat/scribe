@@ -85,7 +85,7 @@ describe('q and Ctrl-C quit', () => {
   });
 });
 
-// Phase 6: change markers, jump-to-change mode (`J`) and stepping (`{` / `}`), driven without a terminal.
+// Phase 6: change markers, jump-to-change mode (`z`) and stepping (`{` / `}`), driven without a terminal.
 describe('change markers and jump to change', () => {
   const para = (i: number) => `Paragraph ${i} of the change test.`;
   const base = Array.from({ length: 80 }, (_, i) => para(i)).join('\n\n') + '\n';
@@ -134,7 +134,7 @@ describe('change markers and jump to change', () => {
   it('jump mode scrolls to the change a third of the way down, and not when it is visible', () => {
     vi.useFakeTimers();
     const { v, any, key, rowOf } = cv();
-    key('J');
+    key('z');
     expect(any.jump).toBe(true);
     const next = edit(base, 60, 'Paragraph sixty, edited.');
     v.update(parseMarkdown(next), next);
@@ -146,10 +146,35 @@ describe('change markers and jump to change', () => {
     expect(any.top).toBe(top); // already on screen: no move
   });
 
+  it('J and K scroll half a page, as d and u do', () => {
+    const { any, key } = cv();
+    key('J');
+    expect(any.top).toBe(Math.floor(23 / 2));
+    key('J');
+    key('K');
+    expect(any.top).toBe(Math.floor(23 / 2));
+    expect(any.jump).toBe(false);
+  });
+
+  it('a change flashes the changed rows, then leaves only the margin marker', () => {
+    vi.useFakeTimers();
+    const { v, any, rowOf } = cv();
+    const next = edit(base, 60, 'Paragraph sixty, edited.');
+    v.update(parseMarkdown(next), next);
+    const flash = '\x1b[30;42m'; // theme.changeFlash: black on green
+    const row = (i: number) => (v as unknown as { row(l: object, i: number): string }).row(any.lines[i]!, i);
+    const changed = rowOf('sixty, edited');
+    expect(row(changed)).toContain(flash);
+    expect(row(changed + 2)).not.toContain(flash);
+    vi.advanceTimersByTime(1500);
+    expect(row(changed)).not.toContain(flash);
+    expect(row(changed)).toContain('▎');
+  });
+
   it('jump mode does not yank the view while an overlay or a drag is active', () => {
     vi.useFakeTimers();
     const { v, any, key } = cv();
-    key('J');
+    key('z');
     key('?');
     const next = edit(base, 60, 'Paragraph sixty, edited.');
     v.update(parseMarkdown(next), next);
@@ -162,20 +187,20 @@ describe('change markers and jump to change', () => {
     expect(any.top).toBe(0);
   });
 
-  it('F and C are mutually exclusive', () => {
+  it('F and z are mutually exclusive', () => {
     vi.useFakeTimers();
     const { any, key, msg } = cv();
-    key('J');
+    key('z');
     key('F');
     expect(any.jump).toBe(false);
     expect(any.follow).toBe('on');
     expect(msg()).toBe('follow on, jump to change off');
-    key('J');
+    key('z');
     expect(any.follow).toBe('off');
     expect(any.jump).toBe(true);
     key('k'); key('F'); key('k'); // follow paused
     expect(any.follow).toBe('paused');
-    key('J');
+    key('z');
     expect(any.follow).toBe('off');
   });
 
