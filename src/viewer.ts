@@ -144,7 +144,7 @@ const HELP: HelpGroup[] = [
     title: 'General',
     keys: [
       ['?', 'toggle this help'],
-      ['Esc', 'clear a number, selection, search, marks; close'],
+      ['Esc', 'clear a number, selection, search, d / D, marks; close'],
       ['q Ctrl-C', 'quit'],
     ],
   },
@@ -773,6 +773,8 @@ export class Viewer {
       case 'q': return this.quit();
       case 'escape':
         if (this.selection || this.search) { this.clearSelection(); this.clearSearch(); return this.paint(); }
+        // Leaving `d` / `D` comes before the markers: in `d` they are the mode's own, and go with it.
+        if (this.explorer?.showingChanges) return this.showEveryFile();
         if (this.changes) { this.clearChanges(); return this.paint(); }
         // Esc only dismisses; with nothing left to dismiss it says how to quit instead.
         return this.notify(ESC_HINT);

@@ -732,6 +732,21 @@ describe('changes against HEAD (d)', () => {
     expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)');
   });
 
+  it('Esc leaves d and D for every file, d with its markers', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { any, key, explorer } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).not.toBeNull());
+    key('escape');
+    expect(explorer.showingChanges).toBe(false);
+    expect(any.changes).toBeNull();
+    key('D');
+    await vi.waitFor(() => expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)'));
+    key('escape');
+    expect(explorer.showingChanges).toBe(false);
+  });
+
   it('picking an unchanged file with p leaves d wholly: every file listed, no markers against HEAD', async () => {
     const edited = committed.replace('one', 'one, edited');
     writeFileSync(join(root, 'docs', 'guide.md'), edited);

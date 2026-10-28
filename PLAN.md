@@ -484,7 +484,7 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | `f` | link hints (Phase 4; `f` is no longer a page-down alias) |
 | `w` `h` `l` `←` `→` | no-wrap mode, sideways scroll (Phase 4) |
 | mouse drag | select and copy (Phase 4) |
-| `Esc` | cancel a number, clear selection or search, then clear change markers (Phase 6), close a prompt or box; never quits (with nothing to dismiss: `press q to quit`; decided 2026-10-02, D14) |
+| `Esc` | cancel a number, clear selection or search, then leave `d` / `D` (2026-10-28), then clear change markers (Phase 6), close a prompt or box; never quits (with nothing to dismiss: `press q to quit`; decided 2026-10-02, D14) |
 | `q` `Ctrl-C` | quit |
 
 Diagram zoom keys are reserved in `BACKLOG.md`.
