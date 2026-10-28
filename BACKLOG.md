@@ -40,7 +40,7 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 ## Other files
 
 - [x] More languages by extension: any extension shiki knows, plus Dockerfile, Makefile and CMakeLists.txt by name (2026-10-21)
-- [ ] A script over 64 KB is shown plain (the per-block highlight cap); highlight a whole-file view in chunks
+- [ ] A file over 128 KB is shown plain (the per-block highlight cap, raised from 64 KB with the WASM engine on 2026-10-28); highlight a whole-file view in chunks, the rows on screen first
 
 ## Reading
 

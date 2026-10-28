@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+Faster first view of a file. Highlighting uses shiki's Oniguruma engine (WASM) instead of its JavaScript one, 3 to 4 times faster on TypeScript (a 45 KB test file: 1 s to 0.4 s), and files up to 128 KB are highlighted (64 KB before). A file with a non-ASCII character on many lines (box rules, arrows) no longer lays out slowly: a 387 KB snapshot file went from 350 ms to 60 ms.
+
 Content search: `/` in the explorer (or `s` anywhere in browse mode) lists only the files that contain a text, each with how many lines do, searching as you type. `j` / `k` flip through them; each file opens at its first match, and the document's search is set to the same text, so `n` / `N` and match numbers step through it. In `d` / `D` only the changed files are searched. It needs git: ignored and binary files are skipped. `Esc` ends it (the document's search stays until a second `Esc`). It replaces the explorer's name search; `p` finds a file by name.
 
 Browse a folder: `scribe DIR` (or `scribe` alone, for the working folder) shows an explorer on the left, a collapsible tree of every file and folder, and the file under its cursor on the right as the cursor moves. Tab moves the keys between the two, `t` hides the explorer. In the explorer, `space` opens and closes a folder, as Enter does. `o` in the explorer (or `p` anywhere) finds a file anywhere in the folder by name, in a box that narrows as you type; in a git repo it lists git's files, so ignored folders such as `node_modules` are left out. In a git repo, what `.gitignore` ignores is greyed in the tree (a folder and everything under it).

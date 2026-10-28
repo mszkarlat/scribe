@@ -512,6 +512,16 @@ Diagram zoom keys are reserved in `BACKLOG.md`.
 
 If a target cannot be met in TypeScript after the obvious fixes (lazy highlighting, incremental layout of only changed blocks), that is the trigger for the Rust pivot in section 9, not a reason to add a second process.
 
+**Measured 2026-10-28** (time to first screen, piped `--timing`, M-series laptop). Two slow previews in browse mode turned out to be fixable in TypeScript, not limits of it:
+
+| File | Before | After | Cause |
+|---|---|---|---|
+| `snapshots.test.ts.snap`, 387 KB, plain text | 350 ms layout | 60 ms | A bug: one non-ASCII character on a line sent every letter of it through `string-width` uncached (`graphemes` in `src/style/text.ts` now measures through the `textWidth` cache) |
+| `explorer.test.ts`, 45 KB TypeScript | 1,050 ms | 420 ms | shiki's JavaScript regex engine; the Oniguruma WASM engine is 3 to 4 times faster on the TypeScript grammar |
+| `pane.ts`, 23 KB TypeScript | 830 ms | 400 ms | The same |
+
+Scrolling stays under 3 ms a key whatever the file. With the faster engine the highlight cap went from 64 KB to 128 KB (`viewer.ts`, 108 KB, highlights in about 200 ms). What remains is about 120 ms of Node start and module loading on every launch, and highlighting on the UI thread for a file's first view (cached by content after that).
+
 ---
 
 ## 7. Testing strategy
@@ -541,6 +551,14 @@ If a target cannot be met in TypeScript after the obvious fixes (lazy highlighti
 If TypeScript cannot meet the budget in section 6, the equivalent Rust stack is: `ratatui` for the viewer, `ratatui-image` for Kitty/Sixel/iTerm2 images (handles Unicode placeholders and multiplexer re-upload), `pulldown-cmark` for parsing, `syntect` or `arborium` for highlighting, and the `mermaid-rs-renderer` crate (`mmdr`) in-process for diagrams. Known trade: `mmdr` rendered your C4 diagram cleanly but garbled the state diagram at the time of testing. `mdfried` is an existing Rust reader built on most of these pieces and is worth re-checking before starting a port.
 
 The line model, the C4 translator's rules, the fallback listing format and the test corpus all carry over unchanged.
+
+**When to pivot (reviewed 2026-10-28, after the measurements in section 6).** Not yet: the slow cases were a bug and an engine choice, both fixed in TypeScript. The pivot is worth it when one of these holds after the cheaper fix beside it has been tried:
+
+- **Launch time matters and has hit its floor.** About 120 ms of every launch is Node starting and loading modules; a Rust binary starts in under 10 ms, which counts when scribe is opened many times a day from the `/scribe` skill. Try first: Node's compile cache (`module.enableCompileCache()`) and an esbuild bundle.
+- **Highlighting or layout still blocks keys once off the UI thread.** Try first: highlight the rows on screen, then the rest in a worker thread, as diagrams already render in `src/diagram/worker.ts`.
+- **Files of tens of MB must stay smooth.** Node's memory per pre-rendered line becomes the limit there; no cheap fix.
+
+The stack would be Rust with `ratatui` for the viewer and explorer, `comrak` (GFM, front matter) or `pulldown-cmark` for parsing, and tree-sitter or `syntect` for highlighting, both much faster than TextMate grammars on the JavaScript engine. Go has glow's stack (`glamour`, `chroma`), which is what scribe set out to improve on. Either way the mermaid renderer is the gap: `mmdr` is still the only in-process option, so keeping `beautiful-mermaid` in a Node helper process may be the honest trade. The cost is the port itself: about 9,500 lines of TypeScript and 450 tests.
 
 ---
 

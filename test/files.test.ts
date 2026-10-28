@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { codeLanguage, fenceLanguages, parseFile, PLAIN_TEXT } from '../src/document.js';
-import { Highlighter } from '../src/highlight.js';
+import { Highlighter, MAX_HIGHLIGHT_CHARS } from '../src/highlight.js';
 import { layout, type Line } from '../src/layout/index.js';
 import { exactLines } from '../src/nav/anchor.js';
 import { changeMarks } from '../src/nav/changes.js';
@@ -87,6 +87,18 @@ describe('YAML file', () => {
     const text = layout(tree, { width: 80, color: true, highlight: hl.highlight }).map(l => l.text).join('\n');
     expect(text).toMatch(/\x1b\[2m# settings/);
     expect(text).toMatch(/\x1b\[\d+mname\x1b\[0m: \x1b\[\d+mCI/);
+  });
+});
+
+describe('highlight size cap', () => {
+  it('highlights a file up to 128 KB and shows a larger one plain', async () => {
+    const hl = new Highlighter();
+    await hl.ensure(['typescript']);
+    const line = 'const answer: number = 42;\n';
+    const fits = line.repeat(Math.floor(MAX_HIGHLIGHT_CHARS / line.length));
+    expect(fits.length).toBeGreaterThan(64 * 1024);
+    expect(hl.highlight(fits, 'ts')).not.toBeNull();
+    expect(hl.highlight(fits + line, 'ts')).toBeNull();
   });
 });
 
