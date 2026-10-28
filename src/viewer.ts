@@ -89,7 +89,7 @@ const EXPLORER_HELP: HelpGroup = {
   keys: [
     ['Tab  t  o p', 'focus; hide; find a file by name'],
     ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
-    ['d D', 'changed files only; d also marks them vs HEAD'],
+    ['d D', 'changed files: d diffs within file, D whole file'],
   ],
 };
 
@@ -944,7 +944,7 @@ export class Viewer {
     // From `d`: keep the list, drop the markers against HEAD.
     if (this.headMarks) {
       this.stopHeadMarks();
-      return this.notify('changed files only, no markers against HEAD');
+      return this.notify('changed files, each shown whole: no diff against HEAD');
     }
     if (explorer.showingChanges) return this.showEveryFile();
     if (!this.explorerShown) this.toggleExplorer();

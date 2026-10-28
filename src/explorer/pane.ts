@@ -478,7 +478,7 @@ export class Explorer {
     const count = this.changes.byPath.size;
     if (!count) return `No changes against HEAD (${key})`;
     if (this.changes.partial) return `Only the first ${count.toLocaleString('en-US')} changed files (${key})`;
-    return this.marked ? 'Changes against HEAD (d)' : 'Changed files only (D)';
+    return this.marked ? 'Changed, diff in file (d)' : 'Changed, whole file (D)';
   }
 
   /**

@@ -621,7 +621,7 @@ describe('changed files only (D)', () => {
     expect(await e.showChanges()).toBe('shown');
     expect(e.rows.map(r => r.name)).toEqual(['docs', 'deep', 'x.sh', 'guide.md', 'new.md']);
     const frame = e.render(30, 10, false, null);
-    expect(stripAnsi(frame[1]!).trimEnd()).toBe(' Changed files only (D)');
+    expect(stripAnsi(frame[1]!).trimEnd()).toBe(' Changed, whole file (D)');
     const row = (name: string) => frame.find(r => stripAnsi(r).includes(name))!;
     expect(stripAnsi(row('guide.md')).endsWith(' M')).toBe(true);
     expect(row('guide.md')).toContain(renderSegments([seg(' M', theme.explorerStatus.M)]));
@@ -713,7 +713,7 @@ describe('changes against HEAD (d)', () => {
     key('d');
     await vi.waitFor(() => expect(any.changes).toEqual([{ oldStart: 3, oldCount: 1, newStart: 3, newCount: 1 }]));
     expect(explorer.showingChanges).toBe(true);
-    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changes against HEAD (d)');
+    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed, diff in file (d)');
     // The agent saves again: the markers still show both edits, the flash only the new one.
     const again = edited.replace('three', 'three, edited');
     v.update(parseMarkdown(again), again);
@@ -737,7 +737,7 @@ describe('changes against HEAD (d)', () => {
     key('D');
     expect(any.changes).toBeNull();
     expect(explorer.showingChanges).toBe(true);
-    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)');
+    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed, whole file (D)');
   });
 
   it('Esc leaves d and D for every file, d with its markers', async () => {
@@ -750,7 +750,7 @@ describe('changes against HEAD (d)', () => {
     expect(explorer.showingChanges).toBe(false);
     expect(any.changes).toBeNull();
     key('D');
-    await vi.waitFor(() => expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)'));
+    await vi.waitFor(() => expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed, whole file (D)'));
     key('escape');
     expect(explorer.showingChanges).toBe(false);
   });
