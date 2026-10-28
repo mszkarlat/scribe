@@ -12,6 +12,7 @@ export const USAGE = `usage: scribe [options] FILE
 
   - (or no argument with something piped in) reads markdown from stdin; it is not watched
 
+  --diff         start a folder in d: the files changed against git's HEAD, each with its changes marked
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
   --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
   --no-watch     do not reload when the file changes on disk
@@ -55,6 +56,8 @@ export interface Args {
   cache: boolean;
   color: boolean | null;
   timing: boolean;
+  /** `--diff`: open the folder in `d` (changed files, marked against HEAD). Only for a folder: the caller checks. */
+  diff: boolean;
 }
 
 export type Parsed =
@@ -84,7 +87,7 @@ function width(value: string | undefined): number | string {
  * the first. A missing file is left to the caller (it prints the usage).
  */
 export function parseArgs(argv: readonly string[]): Parsed {
-  const a: Args = { file: null, stdin: false, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false };
+  const a: Args = { file: null, stdin: false, width: null, mouse: true, watch: true, restore: true, images: true, cache: true, color: null, timing: false, diff: false };
   let options = true;
   /** One input only: a second one is an error naming both. */
   const second = (next: string): string | null => {
@@ -122,6 +125,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     if (arg === '--color') { a.color = true; continue; }
     if (arg === '--no-color') { a.color = false; continue; }
     if (arg === '--timing') { a.timing = true; continue; }
+    if (arg === '--diff') { a.diff = true; continue; }
     return { kind: 'error', message: `unknown option: ${arg}` };
   }
   return { kind: 'run', args: a };

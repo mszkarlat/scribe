@@ -994,6 +994,12 @@ export class Viewer {
     this.paint();
   }
 
+  /** `--diff`: start in `d`, as if it were pressed as soon as the first screen is up. Browse mode only. */
+  startInDiff(): Promise<void> {
+    if (!this.explorer) throw new Error('--diff needs a folder');
+    return this.toggleHeadMarks();
+  }
+
   /**
    * `d`: list only the changed files, as `D` does, and mark everything the file shown differs from
    * HEAD by; again: every file, markers as usual (the last change only).

@@ -30,6 +30,10 @@ describe('parseArgs', () => {
     expect(parseArgs(['--', 'a.md', 'b.md']).kind).toBe('error');
     expect(parseArgs(['--bogus', 'a.md']).kind).toBe('error');
   });
+  it('reads --diff, off by default', () => {
+    expect(parseArgs(['--diff', 'docs'])).toMatchObject({ kind: 'run', args: { diff: true, file: 'docs' } });
+    expect(parseArgs(['docs'])).toMatchObject({ kind: 'run', args: { diff: false } });
+  });
   it('still answers help and version, and allows a missing file to be reported by the caller', () => {
     expect(parseArgs(['-h']).kind).toBe('help');
     expect(parseArgs(['--version']).kind).toBe('version');

@@ -148,6 +148,7 @@ async function main(): Promise<void> {
   if (!fromStdin) {
     try { folder = (await stat(target)).isDirectory(); } catch { /* reported by the read below */ }
   }
+  if (args.diff && !folder) die(`--diff needs a folder (it lists the files changed against git): ${docName} is not one`, 2);
   if (folder && !process.stdout.isTTY) die(`${target} is a folder: browsing a folder needs a terminal (give a file to print it)`, 2);
 
   // The file shown: in browse mode it changes as the explorer's cursor moves.
@@ -278,6 +279,7 @@ async function main(): Promise<void> {
   });
   const done = viewer.run();
   mark('first paint');
+  if (args.diff) void viewer.startInDiff();
   if (initial) viewer.notify(`back at line ${initial.line}, where you left off`);
 
   // Diagrams: images when the terminal answers the Kitty graphics query, text listings otherwise.

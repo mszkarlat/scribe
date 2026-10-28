@@ -729,6 +729,15 @@ describe('changes against HEAD (d)', () => {
     expect(any.changes).toBeNull();
   });
 
+  it('--diff starts in d: the changed files listed, the file shown marked against HEAD', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, explorer } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    await v.startInDiff();
+    expect(explorer.showingChanges).toBe(true);
+    await vi.waitFor(() => expect(any.changes).toEqual([{ oldStart: 3, oldCount: 1, newStart: 3, newCount: 1 }]));
+  });
+
   it('marks a file HEAD does not have as all new; D keeps the list but drops the markers', async () => {
     writeFileSync(join(root, 'new.md'), '# New\n\nbody\n');
     const { any, key, explorer } = viewerOn(join(root, 'new.md'), '# New\n\nbody\n');
