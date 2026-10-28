@@ -40,7 +40,7 @@ drain(1.0)
 for k in [b'j', b'j', b'd', b'G', b'g', b'?', b'q']: key(k)
 checks = {}
 checks['entered alt screen'] = b'\x1b[?1049h' in out
-checks['help overlay shown'] = b'toggle this help' in out
+checks['help overlay shown'] = b'scroll one line' in out
 checks['status bar shown'] = b'?:help' in out
 
 # live reload keeps the position: append a line, expect an "updated" marker but no jump to the end
@@ -215,6 +215,13 @@ def cells(s): return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 0 if 
 def row_of(text):
     for i, r in enumerate(last_frame()):
         if text in r: return i
+    return -1
+
+def folder_row(arrow, name):
+    """The explorer row of folder `name` open (▾) or closed (▸), a file-type icon or not before the name."""
+    pattern = re.compile(re.escape(arrow) + r' (?:\S )?' + re.escape(name) + r'\b')
+    for i, r in enumerate(last_frame()):
+        if pattern.search(r): return i
     return -1
 
 def nav_run(args, rows=24, cols=80, wait=1.2, env=None, stdin=None):
@@ -815,7 +822,7 @@ key(b'g', 0.2); key(b'?', 0.3)
 top_help = last_frame()[0]
 put(open(chg).read().replace(P(55), 'Paragraph 55 EDITED-UNDER-HELP.'))
 fr = last_frame()
-checks['jump: help overlay open during a change is not yanked'] = any('toggle this help' in x for x in fr) and fr[0] == top_help and row_of('EDITED-UNDER-HELP') < 0
+checks['jump: help overlay open during a change is not yanked'] = any('scroll one line' in x for x in fr) and fr[0] == top_help and row_of('EDITED-UNDER-HELP') < 0
 key(b'x', 0.2)                                       # closes the help
 key(b'}', 0.3)
 r = row_of('EDITED-UNDER-HELP')
@@ -868,29 +875,29 @@ with open(os.path.join(bdir, 'blob.bin'), 'wb') as f: f.write(b'a\0b')
 nav_run([bdir, '--no-restore'])
 fr = last_frame()
 checks['browse: opens at the README'] = row_of('BROWSE-README') >= 0 and 'README.md' in fr[-1]
-checks['browse: explorer lists the folder, folders first'] = row_of('▸ sub') >= 0 and row_of('▸ sub') < row_of('blob.bin') < row_of('notes.yaml')
+checks['browse: explorer lists the folder, folders first'] = folder_row('▸', 'sub') >= 0 and folder_row('▸', 'sub') < row_of('blob.bin') < row_of('notes.yaml')
 checks['browse: a border between explorer and file'] = '│' in fr[row_of('BROWSE-README')]
 key(b'k', 0.5)
 checks['browse: k shows the file under the cursor'] = row_of('BROWSE-YAML') >= 0 and 'notes.yaml' in last_frame()[-1]
 key(b'k', 0.5)
 checks['browse: a binary file shows a notice'] = row_of('binary file') >= 0
 key(b'g', 0.2); key(b' ', 0.3)
-checks['browse: space opens a folder'] = row_of('▾ sub') >= 0
+checks['browse: space opens a folder'] = folder_row('▾', 'sub') >= 0
 key(b' ', 0.3)
-checks['browse: space again closes it'] = row_of('▸ sub') >= 0 and row_of('▾ sub') < 0
+checks['browse: space again closes it'] = folder_row('▸', 'sub') >= 0 and folder_row('▾', 'sub') < 0
 key(b'\x1b[C', 0.2); key(b'j', 0.5)
 checks['browse: → opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in last_frame()[-1]
 key(b'c', 0.3)
 checks['browse: c copies the whole file over OSC 52'] = base64.b64encode(b'# BROWSE-INNER\n') in out and 'copied the whole file' in last_frame()[-1]
 key(b't', 0.3)
-checks['browse: t hides the explorer'] = row_of('▸ sub') < 0 and row_of('▾ sub') < 0 and row_of('BROWSE-INNER') >= 0
+checks['browse: t hides the explorer'] = folder_row('▸', 'sub') < 0 and folder_row('▾', 'sub') < 0 and row_of('BROWSE-INNER') >= 0
 key(b't', 0.3)  # shows it again, with the keys
 key(b'l', 0.3)
 for k in [b's', b'u', b'b']: key(k, 0.05)
 key(b'\r', 0.5)
 checks['browse: l picks a folder by name and browses it'] = 'browsing sub/' in last_frame()[-1] and row_of('blob.bin') < 0 and row_of('BROWSE-INNER') >= 0
 key(b'h', 0.5)
-checks['browse: h browses the folder above'] = 'browsing browse/' in last_frame()[-1] and row_of('▸ sub') >= 0
+checks['browse: h browses the folder above'] = 'browsing browse/' in last_frame()[-1] and folder_row('▸', 'sub') >= 0
 checks['browse run: exit status 0'] = nav_quit()
 
 # ---- stdin: markdown piped in, keys from the terminal; q must still end scribe ----
