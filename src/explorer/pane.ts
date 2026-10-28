@@ -433,7 +433,7 @@ export class Explorer {
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
     const name = basename(this.tree.root);
     const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
-    if (this.changesWanted) out.push(line(` ${this.changesNote()}`, theme.explorerNote));
+    if (this.changesWanted && height >= 2) out.push(line(` ${this.changesNote()}`, theme.explorerNote));
     for (let k = 0; k < v && k < height - this.headerRows; k++) {
       const i = this.scroll + k;
       const r = rows[i];

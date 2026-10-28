@@ -621,6 +621,7 @@ describe('changed files only (D)', () => {
     expect(row('x.sh')).toContain(sgr({ ...theme.explorerIgnored })); // deleted: dimmed
     expect(stripAnsi(row('x.sh')).endsWith(' D')).toBe(true);
     for (const r of frame) expect(textWidth(stripAnsi(r))).toBe(30);
+    expect(e.render(30, 1, false, null)).toHaveLength(1); // no room for the line under the header
     // The banner takes a row: a click on the first tree row lands on it, not on the second.
     e.click(2, 10);
     expect(e.current?.name).toBe('docs');
