@@ -1,0 +1,93 @@
+// The files under the browsed folder that differ from git's HEAD, for the changed-files modes
+// (`d` / `D`): staged and unstaged changes plus untracked files, as `git status` reports them.
+import { FILE_LIMIT, runGit } from './files.js';
+
+/** Against HEAD: modified, added (untracked, staged or copied), deleted, renamed. */
+export type ChangeKind = 'M' | 'A' | 'D' | 'R';
+
+export interface ChangedFile {
+  /** Relative to the browsed folder, `/`-separated. */
+  path: string;
+  kind: ChangeKind;
+  /** Its path in HEAD, relative to the repo root (for `git show HEAD:<path>`); absent when HEAD has none. */
+  headPath?: string;
+}
+
+export interface ChangeList {
+  /** Sorted by path. */
+  files: ChangedFile[];
+  /** The listing limit was reached: there are more changes than listed. */
+  partial: boolean;
+}
+
+/**
+ * What differs from HEAD under `root`; null when `root` is not in a git work tree. Submodules are
+ * left out, and git takes no optional lock, so listing never writes `.git/index`.
+ */
+export async function changedFiles(root: string, signal?: AbortSignal, limit = FILE_LIMIT): Promise<ChangeList | null> {
+  // Where `root` sits in the repo ("" at the top, "docs/" below it): status paths are repo-relative.
+  const prefix = await runGit(root, ['rev-parse', '--show-prefix'], 1, signal);
+  if (!prefix) return null;
+  const status = await runGit(root, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=all', '--', '.'], limit, signal);
+  if (!status) return null;
+  const files = parseStatus(status.entries, (prefix.entries[0] ?? '').replace(/\n$/, ''));
+  return { files, partial: status.partial };
+}
+
+/**
+ * `git status --porcelain -z` entries ("XY path", a rename or copy followed by its old path as its
+ * own entry) as changes against HEAD under `prefix`, the browsed folder's repo-relative path with a
+ * trailing slash ("" at the top). Changes that leave nothing different from HEAD are dropped.
+ */
+export function parseStatus(entries: readonly string[], prefix: string): ChangedFile[] {
+  const byPath = new Map<string, ChangedFile>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const x = entry[0];
+    const y = entry[1];
+    const repoPath = entry.slice(3);
+    let oldPath: string | undefined;
+    if (x === 'R' || x === 'C') {
+      oldPath = entries[i + 1];
+      i++;
+      // Cut off by the listing limit before its old path.
+      if (oldPath === undefined) break;
+    }
+    const change = classify(`${x}${y}`, repoPath, oldPath);
+    if (!change) continue;
+    if (!change.repoPath.startsWith(prefix)) continue;
+    const path = change.repoPath.slice(prefix.length);
+    // A nested repo is listed as its folder, with a trailing slash: not a file.
+    if (path === '' || path.endsWith('/')) continue;
+    const file: ChangedFile = { path, kind: change.kind };
+    if (change.headPath !== undefined) file.headPath = change.headPath;
+    const earlier = byPath.get(path);
+    // Deleted from the index but still on disk (`git rm --cached`): listed again as untracked.
+    if (earlier?.kind === 'D' && file.kind === 'A') {
+      byPath.set(path, { path, kind: 'M', headPath: repoPath });
+      continue;
+    }
+    byPath.set(path, file);
+  }
+  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** One status entry as a change against HEAD at a repo-relative path; null when nothing differs. */
+function classify(xy: string, repoPath: string, oldPath: string | undefined): { repoPath: string; kind: ChangeKind; headPath?: string } | null {
+  if (xy === '??') return { repoPath, kind: 'A' };
+  // Merge conflicts: both deleted, both added, or one side changed.
+  if (xy === 'DD') return { repoPath, kind: 'D', headPath: repoPath };
+  if (xy === 'AA' || xy === 'AU' || xy === 'UA') return { repoPath, kind: 'A' };
+  if (xy === 'UD' || xy === 'DU' || xy === 'UU') return { repoPath, kind: 'M', headPath: repoPath };
+  const [x, y] = xy;
+  if (x === 'R' && oldPath !== undefined) {
+    // Renamed in the index, then deleted on disk: what HEAD had is gone.
+    if (y === 'D') return { repoPath: oldPath, kind: 'D', headPath: oldPath };
+    return { repoPath, kind: 'R', headPath: oldPath };
+  }
+  // Added or copied in the index, then deleted on disk: HEAD had nothing, and nothing is there.
+  if ((x === 'A' || x === 'C') && y === 'D') return null;
+  if (x === 'A' || x === 'C') return { repoPath, kind: 'A' };
+  if (x === 'D' || y === 'D') return { repoPath, kind: 'D', headPath: repoPath };
+  return { repoPath, kind: 'M', headPath: repoPath };
+}

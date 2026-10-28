@@ -94,7 +94,7 @@ export async function ignoredPaths(root: string, signal?: AbortSignal): Promise<
  * One `git` run's NUL-separated output, at most `limit` entries, and its exit code (one of
  * `accept`); null when there is no work tree.
  */
-async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal, accept: readonly number[] = [0]): Promise<{ entries: string[]; partial: boolean; code: number } | null> {
+export async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal, accept: readonly number[] = [0]): Promise<{ entries: string[]; partial: boolean; code: number } | null> {
   const env = { ...process.env };
   for (const name of REPO_VARIABLES) delete env[name];
   // The repo is only being browsed: nothing in its config may run a program (core.fsmonitor can).
@@ -129,6 +129,8 @@ async function runGit(root: string, args: string[], limit: number, signal?: Abor
   // ENOENT is also what a missing `root` gives: the walk then reports it.
   if ('missing' in result) return null;
   if (partial) return { entries, partial: true, code: 0 };
+  // Output that is not NUL-separated (`rev-parse --show-prefix`) arrives as one unterminated entry.
+  if (rest !== '' && entries.length < limit) entries.push(rest);
   // 128: not a git work tree (or one git will not read).
   if (result.code === 128) return null;
   if (result.code === null || !accept.includes(result.code)) {

@@ -373,6 +373,33 @@ Two Opus reviewers covered the file lister and the viewer wiring and found 6 med
   - `n` / `N` with no name search step the document's search instead of saying "no search".
   - A long query in the find box keeps its end on screen.
 
+### Review an agent's changes (planned 2026-10-28)
+
+`git diff` shows hunks, not the file, and an agent that writes a file and then edits one line leaves a diff that is hard to review. Two explorer modes narrow the tree to the files that differ from git, and one of them marks every difference in the reader.
+
+**Done means:** in browse mode, `D` hides every file git reports unchanged and the reader works as today; `d` does the same and the margin marks every difference from `HEAD` in the open file; both stay current while an agent keeps writing.
+
+Decisions (agreed with the owner 2026-10-28):
+
+- **Keys.** `d`: changed files only, plus markers against `HEAD`. `D`: changed files only, plain reader. Pressing the active one again turns it off; pressing the other switches. Both work in the explorer and the document. `d` and `u` stop being half-page keys (`J` / `K` remain); `u` is freed. This breaks muscle memory, so the CHANGELOG says so.
+- **What "changed" means.** Against `HEAD`, uncommitted changes, staged or not, plus untracked files: `git status --porcelain -z --untracked-files=all`, which agents' new files need (plain `git diff` leaves them out). Paths come relative to the repo root even from a subfolder (checked), so they are filtered to the browsed folder. A rename is `R  new\0old`. If the agent commits, its changes leave the list; a branch-fork-point base (`--diff main`) is a follow-up, not v1.
+- **Explorer.** Changed files and their folders, all folders open. A first row reads `Only showing changed files (d/D)`, or `no changes against HEAD`. Each file gets a coloured status letter (`M`, `A` for untracked or added, `D`, `R`). Deleted files stay in the list, dimmed; opening one shows its `HEAD` contents read-only with the status `deleted in the work tree`. Ignored files never appear (git leaves them out). Outside a git work tree, `d` / `D` say so and do nothing.
+- **Markers in `d` mode.** The base is `git show HEAD:path` (empty for an untracked file, so every row is marked, which is true). `diffLines(base, current)` feeds `changeMarks`, so precision is as today: exact for code, whole block for markdown, deletions as `▔` / `▁` with no deleted text. When the agent saves, the margin is recomputed against `HEAD` and the green flash covers only what that save changed. `{` / `}` step through the `HEAD` changes. This splits the viewer's one hunk set (`Viewer.changes`) into two: the persistent hunks for markers and `{` / `}`, and the latest save's hunks for the flash. That split is the main refactor.
+- **Staying current: watch, don't poll.** Follow mode watches one file with chokidar (`src/watch.ts`). The list uses the same approach on the browsed folder: a recursive chokidar watch that skips `.git` and what git ignores (the set `loadIgnored` already reads), plus `.git/index` and `.git/HEAD` by name, because `git add`, a commit or a checkout change the list without touching a working file. Any event is debounced (~150 ms), then `git status` runs again, the tree is rebuilt with the cursor on the same path, and in `d` mode the `HEAD` base is read again if `HEAD` moved. macOS FSEvents makes this cheap. On Linux, inotify has a per-user watch limit that a very large tree can hit; on a watcher error the list falls back to refreshing on `r`, with a status note. Polling `git status` every 2 s is the alternative: simpler, but it costs a git run every 2 s while idle and lags by up to 2 s. Rejected for the primary path.
+- **`scribe --diff [DIR]`** starts in `d` mode.
+
+Order (thinnest path first, each step usable alone):
+
+1. **Done 2026-10-28.** `changedFiles` in `src/explorer/status.ts` runs `git status` through the spawn helper in `src/explorer/files.ts` (same env scrubbing, `core.fsmonitor=false`, abort, file limit) and `parseStatus` turns it into `{ path, kind, headPath? }`: `path` relative to the browsed folder, `kind` one of `M A D R`, `headPath` the repo-relative path to read from `HEAD` in step 3 (the old path for a rename, none for an added file). `--no-optional-locks` keeps git from rewriting `.git/index`, which the step 4 watcher would otherwise see as a change it caused itself. Changes that leave nothing different from HEAD (added then deleted) are dropped; `git rm --cached` on a file still on disk reads as modified; merge conflicts map to `M`, `A` or `D`. The browsed folder's place in the repo comes from `git rev-parse --show-prefix`, so the helper now keeps a last entry with no NUL after it.
+2. `tree.ts` / `pane.ts`: a filtered tree built from that path list, the banner row, status letters, dimmed deletions. `D` toggles it, snapshot on toggle, `r` refreshes. Rebind `d` / `u`. **Stop here and use it.**
+3. `d`: base from `git show HEAD:path`, persistent `HEAD` hunks, flash hunks split from them. Deleted files open their `HEAD` contents.
+4. Folder watcher (`watchStatus` beside `watchFile`), with the Linux fallback.
+5. `--diff` in `src/args.ts`; help (`?`) gets a "Changes" entry for `d` / `D`; README, CHANGELOG, §5 key bindings.
+
+Tests: the parser (step 1); the filter and rebinding in `test/explorer.test.ts` and `test/viewer-keys.test.ts`; markers against a base in `test/changes.test.ts`; a watch test that fires on a write to `.git/index`.
+
+Left for later (`BACKLOG.md` when built): showing deleted text inline, a configurable base ref, "reviewed" checkmarks that clear when a file changes again, and showing markdown as source in diff mode.
+
 ### After Phase 6
 
 What is planned next is in `TODO.md` (three items). Parked ideas and known limitations are in `BACKLOG.md`.
