@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMarkdown } from '../src/document.js';
+import { parseCode, parseMarkdown } from '../src/document.js';
 import { layout } from '../src/layout/index.js';
 import { budget, readFixture, render } from './helpers.js';
 
@@ -22,5 +22,15 @@ describe('performance budget', () => {
     const t0 = performance.now();
     layout(tree, { width: 100 });
     expect(performance.now() - t0).toBeLessThan(budget(500));
+  });
+
+  it('a 6,000-line file with a non-ASCII character on every line lays out under 150 ms', () => {
+    // One `━` or `↳` takes a line off the ASCII fast path: its letters must not each be measured afresh.
+    const source = Array.from({ length: 6000 }, (_, i) => `  ━━ line ${i}: some plain words after a rule ↳ more`).join('\n');
+    const tree = parseCode(source, '');
+    layout(tree, { width: 100 }); // warm up
+    const t0 = performance.now();
+    layout(tree, { width: 100 });
+    expect(performance.now() - t0).toBeLessThan(budget(150));
   });
 });

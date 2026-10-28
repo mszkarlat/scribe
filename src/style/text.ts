@@ -148,7 +148,9 @@ export function graphemes(s: string): Grapheme[] {
   }
   segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   const out: Grapheme[] = [];
-  for (const { segment } of segmenter.segment(s)) out.push({ g: segment, w: stringWidth(segment) });
+  // Measured through `textWidth`: one non-ASCII character sends the whole line here, and its ASCII
+  // letters, measured by `stringWidth` one by one, were most of a large file's layout time.
+  for (const { segment } of segmenter.segment(s)) out.push({ g: segment, w: textWidth(segment) });
   return out;
 }
 
