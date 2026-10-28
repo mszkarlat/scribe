@@ -89,7 +89,11 @@ export function parseStatus(entries: readonly string[], prefix: string): Changed
     }
     byPath.set(path, file);
   }
-  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return [...byPath.values()].sort((a, b) => {
+    if (a.path < b.path) return -1;
+    if (a.path > b.path) return 1;
+    return 0;
+  });
 }
 
 /** One status entry as a change against HEAD at a repo-relative path; null when nothing differs. */

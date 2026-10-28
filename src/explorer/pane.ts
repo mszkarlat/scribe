@@ -120,7 +120,6 @@ export class Explorer {
     this.changing?.abort();
     this.changing = null;
     this.changes = null;
-    this.changesPartial = false;
     this.fileTree = new FileTree(root, this.fs);
     this.cursor = 0;
     this.scroll = 0;
@@ -159,9 +158,8 @@ export class Explorer {
 
   /** The changed-files mode (`D`): on from the request, also while its listing runs. */
   private changesWanted = false;
-  /** Changed files by absolute path; null until listed, and with the mode off. */
-  private changes: Map<string, ChangedFile> | null = null;
-  private changesPartial = false;
+  /** Changed files by absolute path, and whether the listing limit cut them short; null until listed, and with the mode off. */
+  private changes: { byPath: Map<string, ChangedFile>; partial: boolean } | null = null;
   private changing: AbortController | null = null;
 
   get showingChanges(): boolean { return this.changesWanted; }
@@ -171,7 +169,7 @@ export class Explorer {
 
   /** How `path` (absolute) differs from HEAD; undefined when it does not, or the mode is off. */
   changeOf(path: string): ChangedFile | undefined {
-    return this.changes?.get(path);
+    return this.changes?.byPath.get(path);
   }
 
   /**
@@ -199,8 +197,10 @@ export class Explorer {
       return 'not-git';
     }
     const at = this.current?.path;
-    this.changes = new Map(list.files.map(f => [join(this.tree.root, f.path), f]));
-    this.changesPartial = list.partial;
+    this.changes = {
+      byPath: new Map(list.files.map(f => [join(this.tree.root, f.path), f])),
+      partial: list.partial,
+    };
     this.tree.showOnly(list.files.map(f => f.path));
     this.placeCursor(at);
     return 'shown';
@@ -212,7 +212,6 @@ export class Explorer {
     this.changing = null;
     this.changesWanted = false;
     this.changes = null;
-    this.changesPartial = false;
     if (!this.tree.filtered) return;
     const at = this.current?.path;
     this.tree.showOnly(null);
@@ -453,7 +452,7 @@ export class Explorer {
         : r.kind === 'error' ? theme.explorerError
         : r.name.startsWith('.') ? theme.explorerHidden : {};
       if (r.kind !== 'error' && this.isIgnored(r.path)) style = { ...style, ...theme.explorerIgnored };
-      const change = r.kind === 'file' ? this.changes?.get(r.path) : undefined;
+      const change = r.kind === 'file' ? this.changes?.byPath.get(r.path) : undefined;
       if (change?.kind === 'D') style = { ...style, ...theme.explorerIgnored };
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
       const onCursor = focused && i === this.cursor;
@@ -476,8 +475,9 @@ export class Explorer {
   private changesNote(): string {
     if (!this.changes) return 'Listing changed files…';
     const key = this.marked ? 'd' : 'D';
-    if (!this.changes.size) return `No changes against HEAD (${key})`;
-    if (this.changesPartial) return `Only the first ${this.changes.size.toLocaleString('en-US')} changed files (${key})`;
+    const count = this.changes.byPath.size;
+    if (!count) return `No changes against HEAD (${key})`;
+    if (this.changes.partial) return `Only the first ${count.toLocaleString('en-US')} changed files (${key})`;
     return this.marked ? 'Changes against HEAD (d)' : 'Changed files only (D)';
   }
 

@@ -456,8 +456,10 @@ export class Viewer {
     this.clearSelection();
     if (!hunks.length) { this.relayout(); return hunks; }
     this.clickSource = null; // a line number from the old content may now point at other text
+    this.changes = hunks;
+    // In `d` the markers show everything the file differs from HEAD by (none when nothing does).
     const againstHead = this.base === null ? null : diffLines(this.base, source).hunks;
-    this.changes = againstHead ? (againstHead.length ? againstHead : null) : hunks;
+    if (againstHead) this.changes = againstHead.length ? againstHead : null;
     this.flashHunks = hunks;
     this.changeCurrent = -1;
     this.relayout(line => mapOldLine(hunks, line)); // before hints and search are refreshed
