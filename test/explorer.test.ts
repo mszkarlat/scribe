@@ -749,6 +749,24 @@ describe('changes against HEAD (d)', () => {
     expect(shown()).toEqual(['const a = 0;', 'const b = 3;']);
   });
 
+  it('shows markdown as its source in d, the lost lines back in red; rendered again once d is left', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const languages = vi.fn();
+    const explorer = new Explorer(root);
+    const v = new Viewer(join(root, 'docs', 'guide.md'), parseMarkdown(edited), { mouse: false, explorer, select: vi.fn(), source: edited, languages });
+    v.relayout();
+    const any = v as unknown as Internals & { lines: { text: string }[] };
+    const shown = () => any.lines.map(l => stripAnsi(l.text).trim()).filter(Boolean);
+    any.handle({ kind: 'key', name: 'd' });
+    expect(languages).toHaveBeenCalledWith(['markdown']);
+    await vi.waitFor(() => expect(shown()).toEqual(['# Guide', 'one', 'one, edited', 'two', 'three']));
+    any.handle({ kind: 'key', name: 'd' });
+    // Rendered again: the heading gets its rule, the old line is gone.
+    expect(shown()[1]).toMatch(/^━+$/);
+    expect(shown()).not.toContain('one');
+  });
+
   it('--diff starts in d: the changed files listed, the file shown marked against HEAD', async () => {
     const edited = committed.replace('one', 'one, edited');
     writeFileSync(join(root, 'docs', 'guide.md'), edited);

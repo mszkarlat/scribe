@@ -3,6 +3,7 @@ import { basename, dirname, join, relative, resolve as resolvePath, sep } from '
 import { readRegular } from './readfile.js';
 import { realpath, stat } from 'node:fs/promises';
 import type { Root } from 'mdast';
+import { parseCode } from './document.js';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, onBackground, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment, type Style } from './style/text.js';
 import { truncateCells } from './style/cells.js';
@@ -70,6 +71,17 @@ export interface ViewerOptions {
   maxWidth?: number | null;
   /** Remapped keys (config `[keys]`): the key pressed → the built-in key it acts as, in normal mode and the explorer. */
   keys?: ReadonlyMap<string, string>;
+  /**
+   * Load highlight grammars a view needs beyond the document's own fence languages (`d` shows
+   * markdown as its source); the caller calls `refresh()` once anything new is loaded.
+   */
+  languages?: (ids: string[]) => void;
+}
+
+/** A file shown whole as code: one code block, without the frame a fence gets. */
+function isBareCode(tree: Root): boolean {
+  const only = tree.children.length === 1 ? tree.children[0] : undefined;
+  return only?.type === 'code' && (only.data as { bare?: boolean } | undefined)?.bare === true;
 }
 
 /** What a status note is about: a file's note goes when another file opens, a folder's stays. */
@@ -385,7 +397,8 @@ export class Viewer {
     const before = { count: this.lines.length, cols: this.layoutCols };
     this.diagrams?.beginLayout();
     this.layoutCols = this.layoutWidth;
-    this.lines = layout(this.tree, {
+    const tree = this.layoutTree();
+    this.lines = layout(tree, {
       width: this.layoutWidth,
       highlight: this.opts.highlight,
       diagram: this.diagrams ? (src, cols) => this.diagrams!.status(src, cols) : undefined,
@@ -394,7 +407,7 @@ export class Viewer {
     });
     this.diagrams?.endLayout();
     // Before the anchor is looked up: the removed rows are part of what is on screen.
-    const headView = this.removedView();
+    const headView = this.removedView(tree);
     if (headView) this.lines = headView.lines;
     this.layoutGen++;
     if (anchor) this.top = topFor(this.lines, anchor);
@@ -429,14 +442,23 @@ export class Viewer {
   private layoutCols = 0;
 
   /**
-   * `d` on a file shown whole as code: the rows just laid out with each line HEAD has and the file
-   * lost put back in red above where it was. Null otherwise (markdown is still marked by block).
+   * What is laid out: in `d`, a markdown file as its source, one row per line, so every changed
+   * line can be marked and every removed one shown; otherwise the document. A notice (a binary or
+   * large file) is shown as it is.
    */
-  private removedView(): RemovedView | null {
-    if (!this.headMarks || this.base === null || !this.changes) return null;
-    const only = this.tree.children.length === 1 ? this.tree.children[0] : undefined;
-    const bare = only?.type === 'code' && (only.data as { bare?: boolean } | undefined)?.bare === true;
-    if (!bare) return null;
+  private layoutTree(): Root {
+    if (!this.headMarks || !this.shownText || isBareCode(this.tree)) return this.tree;
+    if (this.sourceTree?.source !== this.source) this.sourceTree = { source: this.source, tree: parseCode(this.source, 'markdown') };
+    return this.sourceTree.tree;
+  }
+  private sourceTree: { source: string; tree: Root } | null = null;
+
+  /**
+   * `d` on a file shown whole as code (`tree`, just laid out): the rows with each line HEAD has and
+   * the file lost put back in red above where it was. Null otherwise.
+   */
+  private removedView(tree: Root): RemovedView | null {
+    if (!this.headMarks || this.base === null || !this.changes || !isBareCode(tree)) return null;
     return withRemoved(this.lines, this.changes, splitLines(this.base), { width: this.layoutWidth, wrap: this.wrap, margin: MARGIN });
   }
 
@@ -1026,6 +1048,8 @@ export class Viewer {
     if (this.headMarks) return this.showEveryFile();
     this.headMarks = true;
     explorer.marked = true;
+    // Markdown is shown as its source in `d`: highlighted as markdown once the grammar is in.
+    this.opts.languages?.(['markdown']);
     // Already listing the changes (`D`): mark the file shown; else listing them marks it.
     if (explorer.showingChanges) {
       this.paint();

@@ -26,7 +26,7 @@ The explorer is drawn a shade darker than the document: the terminal's own backg
 
 `D` shows only the files that differ from git's last commit (staged, unstaged and untracked) in the explorer, to review what an agent changed file by file, each file read whole. A line under the explorer's header says so, each file ends in a coloured letter (`M` modified, `A` added, `D` deleted, `R` renamed), and deleted files stay listed, dimmed. The file shown stays when it has changes, else the first changed file is shown. `r` in the explorer lists the changes again; `D` again, or `Esc`, lists every file. `d` does the same and also marks, in the margin, everything the file shown differs from `HEAD` by, so a file an agent wrote and then edited is reviewed whole in one pass; a later save still flashes only what it changed. A deleted file is shown as of the last commit.
 
-In `d`, a file shown as code reads as a whole-file diff against `HEAD`: each removed line is back in red, marked `-`, just above where it was, and new or modified lines are marked with a green `+`. Search and copy take the removed lines too. Markdown is still marked by block.
+In `d`, the file shown reads as a whole-file diff against `HEAD`: each removed line is back in red, marked `-`, just above where it was, and new or modified lines are marked with a green `+`. Search and copy take the removed lines too. Markdown is shown as its source while `d` is on, so it is marked line by line, and rendered again once `d` is left.
 
 `scribe --diff DIR` starts in `d`: the changed files listed, the file shown marked against `HEAD`. It needs a folder; given a file or stdin it is an error (exit status 2).
 

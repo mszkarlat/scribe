@@ -265,6 +265,16 @@ async function main(): Promise<void> {
     if (explorer?.changeOf(path)?.kind === 'D') viewer.notify('deleted in the work tree: shown as of the last commit', 4000);
   };
 
+  // Languages a view needs beyond the document's fences (markdown shown as source in d).
+  const loadLanguages = async (ids: string[]) => {
+    try {
+      await hlInit;
+      const resolved = ids.map(l => hl.resolve(l)).filter((x): x is string => !!x);
+      if (await hl.ensure(resolved)) viewer.refresh();
+    } catch (err) {
+      viewer.notify(`syntax highlighting failed: ${(err as Error).message}`, 4000);
+    }
+  };
   const viewer = new Viewer(cur.path, cur.tree, {
     mouse: args.mouse, input: keyInput, highlight: hl.highlight, initial, source: cur.source,
     ...(fromStdin ? {} : { reload }),
@@ -276,6 +286,7 @@ async function main(): Promise<void> {
     },
     explorer, select: path => void show(path),
     wrap: config.wrap, maxWidth: config.maxWidth, keys: config.keys,
+    languages: ids => void loadLanguages(ids),
   });
   const done = viewer.run();
   mark('first paint');
