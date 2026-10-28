@@ -51,6 +51,7 @@ export interface Theme {
   changeMark: Style;
   changeFlash: Style;
   deleteMark: Style;
+  removedLine: Style;
   explorerHeader: Style;
   explorerDir: Style;
   explorerHidden: Style;
@@ -124,6 +125,8 @@ export const theme: Theme = {
   // The brief highlight of the rows a change touched.
   changeFlash: { fg: C.black, bg: C.green },
   deleteMark: { fg: C.red },
+  // `d`: the text of lines HEAD has and the file no longer does.
+  removedLine: { fg: C.red },
   // Browse mode's explorer: folders in blue, the file in the viewer in bold cyan, the cursor (while
   // the explorer has the focus) inverted, as the outline's selection is.
   explorerHeader: { bold: true },

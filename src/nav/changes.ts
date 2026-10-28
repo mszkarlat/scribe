@@ -16,8 +16,10 @@ import { groupThousands } from './numbers.js';
  * - `above`: lines were deleted just above this row (or a change touched nothing that renders,
  *   such as blank lines or a link definition, just above it).
  * - `below`: the same, just below this row (only at the end of the document).
+ * - `added`, `removed`: in `d` on a file shown as code (`removed.ts`), a new or modified line, and
+ *   a line HEAD has that the file no longer does, its text shown.
  */
-export type MarkKind = 'change' | 'above' | 'below';
+export type MarkKind = 'change' | 'above' | 'below' | 'added' | 'removed';
 
 /** The rows of one hunk: first and last row index (document order). */
 export interface Target { first: number; last: number }
@@ -211,5 +213,16 @@ export function stepMessage(index: number, count: number, wrapped: boolean, dir:
 
 /** Glyph for a marker in the first margin cell. */
 export function markGlyph(kind: MarkKind): string {
-  return kind === 'change' ? '▎' : kind === 'above' ? '▔' : '▁';
+  switch (kind) {
+    case 'change': return '▎';
+    case 'above': return '▔';
+    case 'below': return '▁';
+    case 'added': return '+';
+    case 'removed': return '-';
+  }
+}
+
+/** Green for what the file has, red for what it lost. */
+export function markIsAddition(kind: MarkKind): boolean {
+  return kind === 'change' || kind === 'added';
 }

@@ -8,7 +8,7 @@ import { Explorer, matchCells } from '../src/explorer/pane.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
 import { Finder, folderList } from '../src/explorer/finder.js';
-import { parseMarkdown } from '../src/document.js';
+import { parseCode, parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
 import { onBackground, RESET, renderSegments, seg, sgr, textWidth } from '../src/style/text.js';
@@ -727,6 +727,26 @@ describe('changes against HEAD (d)', () => {
     key('d');
     expect(explorer.showingChanges).toBe(false);
     expect(any.changes).toBeNull();
+  });
+
+  it('shows the lines a code file lost in red above their replacement, until d is left', async () => {
+    const file = join(root, 'app.ts');
+    writeFileSync(file, 'const a = 1;\nconst b = 2;\n');
+    git('add', '.');
+    git('commit', '-qm', 'code');
+    const edited = 'const a = 1;\nconst b = 3;\n';
+    writeFileSync(file, edited);
+    const { v, any, key } = viewerOn(file, edited);
+    v.open(file, parseCode(edited, 'ts'), edited);
+    const shown = () => (any as unknown as { lines: { text: string }[] }).lines.map(l => stripAnsi(l.text).trim()).filter(Boolean);
+    key('d');
+    await vi.waitFor(() => expect(shown()).toEqual(['const a = 1;', 'const b = 2;', 'const b = 3;']));
+    // A save is diffed against HEAD again: both old lines are back.
+    const again = 'const a = 0;\nconst b = 3;\n';
+    v.update(parseCode(again, 'ts'), again);
+    expect(shown()).toEqual(['const a = 1;', 'const b = 2;', 'const a = 0;', 'const b = 3;']);
+    key('d');
+    expect(shown()).toEqual(['const a = 0;', 'const b = 3;']);
   });
 
   it('--diff starts in d: the changed files listed, the file shown marked against HEAD', async () => {

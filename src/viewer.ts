@@ -28,12 +28,13 @@ import { commandStatus, outputLines, runCommand, type RunningCommand } from './n
 import { commandCandidates, completeLine, fileCandidates, lastWord, type Candidate } from './nav/complete.js';
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
-import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
+import { diffLines, mapOldLine, splitLines, type Hunk } from './nav/diff.js';
+import { withRemoved, type RemovedView } from './nav/removed.js';
 import { headSource } from './explorer/status.js';
 import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
 import { Finder, folderList, type FinderKind } from './explorer/finder.js';
 import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
-import { changeMarks, changeStatus, markGlyph, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
+import { changeMarks, changeStatus, markGlyph, markIsAddition, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
   mouse: boolean;
@@ -392,13 +393,17 @@ export class Viewer {
       wrap: this.wrap,
     });
     this.diagrams?.endLayout();
+    // Before the anchor is looked up: the removed rows are part of what is on screen.
+    const headView = this.removedView();
+    if (headView) this.lines = headView.lines;
     this.layoutGen++;
     if (anchor) this.top = topFor(this.lines, anchor);
     this.top = Math.max(0, Math.min(this.top, this.maxTop));
     // Follow mode stays at the end through every re-layout: file change, diagram, highlight, resize, r, w.
     if (this.follow === 'on') this.top = this.maxTop;
     // Markers are kept in source lines and mapped onto the new rows.
-    this.marks = this.changes ? changeMarks(this.lines, this.changes) : null;
+    if (headView) this.marks = headView.marks;
+    else this.marks = this.changes ? changeMarks(this.lines, this.changes) : null;
     this.flashMarks = this.flashHunks ? changeMarks(this.lines, this.flashHunks) : null;
     this.computeOverflow();
     // A selection is held by line index: keep it only if the lines it points at did not move.
@@ -422,6 +427,18 @@ export class Viewer {
     this.syncHints();
   }
   private layoutCols = 0;
+
+  /**
+   * `d` on a file shown whole as code: the rows just laid out with each line HEAD has and the file
+   * lost put back in red above where it was. Null otherwise (markdown is still marked by block).
+   */
+  private removedView(): RemovedView | null {
+    if (!this.headMarks || this.base === null || !this.changes) return null;
+    const only = this.tree.children.length === 1 ? this.tree.children[0] : undefined;
+    const bare = only?.type === 'code' && (only.data as { bare?: boolean } | undefined)?.bare === true;
+    if (!bare) return null;
+    return withRemoved(this.lines, this.changes, splitLines(this.base), { width: this.layoutWidth, wrap: this.wrap, margin: MARGIN });
+  }
 
   /**
    * The file changed on disk: re-render, keep the position (or follow the end, or in jump mode go
@@ -2108,7 +2125,7 @@ export class Viewer {
     // Under the selection and search marks, so those stay readable during the flash.
     if (this.flashTimer && this.flashMarks?.rows.get(i) === 'change' && line.width > 0) marks.unshift({ start: 0, end: line.width, style: theme.changeFlash });
     return renderRow(line, {
-      gutter: mark ? { glyph: markGlyph(mark), style: mark === 'change' ? theme.changeMark : theme.deleteMark } : null,
+      gutter: mark ? { glyph: markGlyph(mark), style: markIsAddition(mark) ? theme.changeMark : theme.deleteMark } : null,
       marks,
       hints,
       hintStyle: theme.hint,
