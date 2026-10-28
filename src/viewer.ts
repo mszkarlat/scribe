@@ -515,7 +515,14 @@ export class Viewer {
    * (`interacting()`, checked before the new content ends a drag): the markers still update.
    */
   private jumpToChange(): void {
-    if (!this.jump || !this.marks?.targets.length || this.interacting()) return;
+    if (!this.jump || this.interacting()) return;
+    // In `d` the markers are every change against HEAD: go to what this save changed instead.
+    if (this.headMarks) {
+      const t = this.flashMarks?.targets[0];
+      if (t) this.revealRows(t);
+      return;
+    }
+    if (!this.marks?.targets.length) return;
     this.changeCurrent = 0;
     this.revealTarget(0);
   }
@@ -542,7 +549,11 @@ export class Viewer {
   /** Scroll so change `index` is on screen (a third of the way down), unless some of it already is. */
   private revealTarget(index: number): void {
     const t = this.marks?.targets[index];
-    if (!t) return;
+    if (t) this.revealRows(t);
+  }
+
+  /** Scroll so rows `first`..`last` are on screen (a third of the way down), unless some of them already are. */
+  private revealRows(t: { first: number; last: number }): void {
     if (t.last < this.top || t.first >= this.top + this.bodyHeight) this.setTop(t.first - Math.floor(this.bodyHeight / 3));
   }
 
@@ -923,14 +934,18 @@ export class Viewer {
       this.stopHeadMarks();
       return this.notify('changed files only, no markers against HEAD');
     }
-    if (explorer.showingChanges) {
-      explorer.hideChanges();
-      if (this.path) explorer.select(this.path, this.explorerHeight);
-      return this.notify('showing every file');
-    }
+    if (explorer.showingChanges) return this.showEveryFile();
     if (!this.explorerShown) this.toggleExplorer();
     this.paint();
     await this.listChanges();
+  }
+
+  /** Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown. */
+  private showEveryFile(): void {
+    this.stopHeadMarks();
+    this.explorer!.hideChanges();
+    if (this.path) this.explorer!.select(this.path, this.explorerHeight);
+    this.notify('showing every file');
   }
 
   /**
@@ -970,12 +985,7 @@ export class Viewer {
    */
   private async toggleHeadMarks(): Promise<void> {
     const explorer = this.explorer!;
-    if (this.headMarks) {
-      this.stopHeadMarks();
-      explorer.hideChanges();
-      if (this.path) explorer.select(this.path, this.explorerHeight);
-      return this.notify('showing every file');
-    }
+    if (this.headMarks) return this.showEveryFile();
     this.headMarks = true;
     explorer.marked = true;
     // Already listing the changes (`D`): mark the file shown; else listing them marks it.
@@ -1196,10 +1206,7 @@ export class Viewer {
       return this.notify(`browsing ${oneLine(basename(path))}/`, 2000, 'folder');
     }
     // A file with no changes, picked while only changed files are listed: list every file.
-    if (explorer.showingChanges && !explorer.select(path, this.explorerHeight)) {
-      explorer.hideChanges();
-      this.notify('showing every file');
-    }
+    if (explorer.showingChanges && !explorer.select(path, this.explorerHeight)) this.showEveryFile();
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).
     if (!explorer.select(path, this.explorerHeight)) {

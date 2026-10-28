@@ -731,4 +731,30 @@ describe('changes against HEAD (d)', () => {
     expect(explorer.showingChanges).toBe(true);
     expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)');
   });
+
+  it('picking an unchanged file with p leaves d wholly: every file listed, no markers against HEAD', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, key, explorer } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).not.toBeNull());
+    (v as unknown as { pickFound(f: object): void }).pickFound({ kind: 'file', selected: () => 'README.md' });
+    expect(explorer.showingChanges).toBe(false);
+    expect(explorer.marked).toBe(false);
+    expect((v as unknown as { headMarks: boolean }).headMarks).toBe(false);
+  });
+
+  it('in jump mode, a save scrolls to what it changed, not to the first difference from HEAD', async () => {
+    const long = [committed, ...Array.from({ length: 120 }, (_, i) => `Paragraph ${i}.\n`)].join('\n');
+    const edited = long.replace('one', 'one, edited');
+    const { v, any, key } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    key('tab');
+    key('z');
+    key('d');
+    await vi.waitFor(() => expect(any.changes).not.toBeNull());
+    const saved = edited.replace('Paragraph 110.', 'Paragraph 110, edited.');
+    v.update(parseMarkdown(saved), saved);
+    expect((any as unknown as { top: number }).top).toBeGreaterThan(50);
+  });
 });
