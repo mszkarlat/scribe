@@ -120,12 +120,18 @@ export class FileTree {
   }
 
   /**
-   * List only `paths` (relative to the root, `/`-separated) and the folders holding them, every
-   * folder open; null lists the disk again, the folders opened meanwhile staying open.
+   * List only `paths` (relative to the root, `/`-separated) and the folders holding them, each
+   * folder open when first listed (one closed meanwhile stays closed when listed again); null lists
+   * the disk again, the folders opened meanwhile staying open while they exist.
    */
   showOnly(paths: readonly string[] | null): void {
     this.cache = null;
-    if (!paths) { this.only = null; return; }
+    if (!paths) {
+      this.only = null;
+      this.forgetDeletedFolders();
+      return;
+    }
+    const before = this.only;
     const only = new Map<string, Entry[]>();
     const add = (dir: string, entry: Entry) => {
       const entries = only.get(dir);
@@ -138,11 +144,12 @@ export class FileTree {
       for (let i = 0; i < parts.length; i++) {
         const path = join(dir, parts[i]!);
         const isDir = i < parts.length - 1;
-        // A folder is added once, when the first file under it is.
-        if (!isDir || !only.has(path)) add(dir, { name: parts[i]!, path, dir: isDir });
-        if (isDir) {
-          if (!only.has(path)) only.set(path, []);
-          this.expanded.add(path);
+        if (!isDir) add(dir, { name: parts[i]!, path, dir: false });
+        else if (!only.has(path)) {
+          // A folder is added once, when the first file under it is.
+          add(dir, { name: parts[i]!, path, dir: true });
+          only.set(path, []);
+          if (!before?.has(path)) this.expanded.add(path);
         }
         dir = path;
       }
@@ -160,7 +167,11 @@ export class FileTree {
     this.cache = null;
     // Listing changed files: the caller lists them again (`showOnly`), deleted folders included.
     if (this.only) return;
-    // A folder deleted meanwhile is forgotten: if it comes back (a checkout), it comes back closed.
+    this.forgetDeletedFolders();
+  }
+
+  /** A folder deleted meanwhile is forgotten: if it comes back (a checkout), it comes back closed. */
+  private forgetDeletedFolders(): void {
     for (const dir of this.expanded) {
       let isDir = false;
       try { isDir = this.fs.isDirectory(dir); } catch { /* gone */ }

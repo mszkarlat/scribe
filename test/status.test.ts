@@ -34,8 +34,17 @@ describe('parseStatus', () => {
     expect(parseStatus(['D  kept.md', '?? kept.md'], '')).toEqual([{ path: 'kept.md', kind: 'M', headPath: 'kept.md' }]);
   });
 
-  it('reads merge conflicts', () => {
-    expect(parseStatus(['UU a', 'AA b', 'DD c'], '').map(f => `${f.kind} ${f.path}`)).toEqual(['M a', 'A b', 'D c']);
+  it('reads merge conflicts against HEAD (our side)', () => {
+    const entries = ['UU a', 'AA b', 'DD c', 'AU d', 'UD e', 'UA f', 'DU g'];
+    expect(parseStatus(entries, '').map(f => `${f.kind} ${f.path} ${f.headPath ?? '-'}`)).toEqual(['M a a', 'M b b', 'D c c', 'M d d', 'M e e', 'A f -', 'A g -']);
+  });
+
+  it('reads a rename or an add made with git add -N (in the work tree column)', () => {
+    expect(parseStatus([' R moved.md', 'was.md', ' A new.md', ' M after.md'], '')).toEqual([
+      { path: 'after.md', kind: 'M', headPath: 'after.md' },
+      { path: 'moved.md', kind: 'R', headPath: 'was.md' },
+      { path: 'new.md', kind: 'A' },
+    ]);
   });
 
   it('makes paths relative to the browsed folder, keeping HEAD paths repo-relative', () => {

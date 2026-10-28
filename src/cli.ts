@@ -254,7 +254,7 @@ async function main(): Promise<void> {
     if (mine !== loadGen || viewer.isClosed) return;
     const at = args.restore && next.text ? loadSavedPosition(path) : null;
     savePositionNow();
-    if (!viewer.open(path, next.tree, next.source, at)) return;
+    if (!viewer.open(path, next.tree, next.source, at, next.text)) return;
     cur = { path, ...next };
     openedAt = at;
     stopWatching();

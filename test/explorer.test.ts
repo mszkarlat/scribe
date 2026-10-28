@@ -607,6 +607,14 @@ describe('changed files only (D)', () => {
     expect(names(t)).toContain('  guide.md'); // folders opened meanwhile stay open
   });
 
+  it('a folder closed while only changed files are listed stays closed when they are listed again', () => {
+    const t = new FileTree(root);
+    t.showOnly(['docs/guide.md', 'README.md']);
+    t.collapse(join(root, 'docs'));
+    t.showOnly(['docs/guide.md', 'README.md', 'new.md']);
+    expect(names(t)).toEqual(['docs', 'new.md', 'README.md']);
+  });
+
   it('shows a line under the header, a coloured letter on each file, deleted files dimmed', async () => {
     changed();
     const e = new Explorer(root);
@@ -745,6 +753,29 @@ describe('changes against HEAD (d)', () => {
     await vi.waitFor(() => expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)'));
     key('escape');
     expect(explorer.showingChanges).toBe(false);
+  });
+
+  it('drops the markers once everything is committed and the list is read again', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, key } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).not.toBeNull());
+    git('commit', '-qam', 'y');
+    (v as unknown as { refreshExplorer(): void }).refreshExplorer();
+    await vi.waitFor(() => expect(any.changes).toBeNull());
+    expect(any.noMarks).toBe('same-as-head');
+  });
+
+  it('marks nothing on a notice (a binary or large file) shown for a changed file', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, key } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).not.toBeNull());
+    v.open(join(root, 'docs', 'guide.md'), parseMarkdown('too large to show'), '', null, false);
+    await vi.waitFor(() => expect(any.noMarks).toBe('same-as-head'));
+    expect(any.changes).toBeNull();
   });
 
   it('picking an unchanged file with p leaves d wholly: every file listed, no markers against HEAD', async () => {

@@ -293,6 +293,8 @@ export class Viewer {
   private base: string | null = null;
   /** Bumped by every read of `base`, so only the newest lands. */
   private baseGen = 0;
+  /** The file's own text is shown: false for a notice (a binary, a large file) or a deleted file shown from HEAD. */
+  private shownText = true;
   /** Index into `marks.targets` of the change `{` / `}` last went to (-1: none yet). */
   private changeCurrent = -1;
   /** Why there are no markers, for `{` / `}`. */
@@ -470,9 +472,10 @@ export class Viewer {
    * offsets, outline, link hints, a typed number) goes. A search stays and is run again, so a term
    * can be followed from file to file. Refused (false) while the editor has the terminal.
    */
-  open(path: string | null, tree: Root, source: string, initial: SavedPosition | null = null): boolean {
+  open(path: string | null, tree: Root, source: string, initial: SavedPosition | null = null, text = true): boolean {
     if (this.closed || this.suspended) return false;
     this.path = path;
+    this.shownText = text;
     this.tree = tree;
     this.source = source;
     this.clearSelection();
@@ -563,8 +566,13 @@ export class Viewer {
     this.notify((w: number) => changeStatus({
       lead, short, summary,
       // Worked out at each frame: once the change is scrolled into view, "below" goes away.
-      where: summary && this.marks ? whereOf(this.marks.targets, this.top, this.bodyHeight) : '',
+      where: summary && this.whereMarks ? whereOf(this.whereMarks.targets, this.top, this.bodyHeight) : '',
     }, w), ms);
+  }
+
+  /** What a change's status points at: in `d` the save's own rows (gone with the flash), else the markers. */
+  private get whereMarks(): ChangeMarks | null {
+    return this.headMarks ? this.flashMarks : this.marks;
   }
 
   private clearChanges(): void {
@@ -977,6 +985,9 @@ export class Viewer {
     if (first) {
       explorer.select(first, this.explorerHeight);
       this.opts.select?.(first);
+    } else if (this.headMarks) {
+      // Nothing differs from HEAD any more (a commit): the markers against the old HEAD go.
+      void this.loadBase();
     }
     this.paint();
   }
@@ -1015,8 +1026,8 @@ export class Viewer {
 
   /**
    * `d`: read the file shown as HEAD has it, then mark everything it differs from it by. A file
-   * HEAD does not have is all new; one git does not list as changed, or a deleted one (shown from
-   * HEAD already), has nothing to mark.
+   * HEAD does not have is all new; one git does not list as changed, a notice, or a deleted one
+   * (shown from HEAD already) has nothing to mark.
    */
   private async loadBase(): Promise<void> {
     const gen = ++this.baseGen;
@@ -1025,7 +1036,7 @@ export class Viewer {
     if (!this.headMarks || path === null) return;
     const change = this.explorer!.changeOf(path);
     let base = this.source;
-    if (change && change.kind !== 'D') {
+    if (change && this.shownText) {
       if (change.headPath === undefined) base = '';
       else {
         try {
@@ -1208,7 +1219,7 @@ export class Viewer {
       return this.notify(`browsing ${oneLine(basename(path))}/`, 2000, 'folder');
     }
     // A file with no changes, picked while only changed files are listed: list every file.
-    if (explorer.showingChanges && !explorer.select(path, this.explorerHeight)) this.showEveryFile();
+    if (explorer.showingChanges && !explorer.changeOf(path)) this.showEveryFile();
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).
     if (!explorer.select(path, this.explorerHeight)) {
@@ -1262,6 +1273,8 @@ export class Viewer {
   private async edit(): Promise<void> {
     if (this.suspended || this.closed || !this.running) return;
     if (this.path === null) return this.notify(this.fromStdin ? 'no file to edit: the text came from stdin' : 'no file to edit: pick one in the explorer');
+    // Shown as HEAD has it: the editor would make a new file, hidden behind HEAD's copy.
+    if (this.explorer?.changeOf(this.path)?.kind === 'D') return this.notify('deleted in the work tree: shown from HEAD, read-only');
     this.suspended = true; // synchronously: the rest of this input chunk is dropped
     const line = this.editLine();
     const path = this.path;

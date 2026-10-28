@@ -396,6 +396,15 @@ Order (thinnest path first, each step usable alone):
 4. Folder watcher (`watchStatus` beside `watchFile`), with the Linux fallback. A refresh the watcher starts must not move the reader: today `listChanges` shows the first changed file when the file shown is no longer in the list, which is right for `D` and `r` but would pull the reader off a file the agent just reverted or committed. Give it a background flavour that keeps the file shown (and its cursor row, without a letter).
 5. `--diff` in `src/args.ts`; help (`?`) gets a "Changes" entry for `d` / `D`; README, CHANGELOG, §5 key bindings.
 
+Review fixes (2026-10-28, after step 3; two Opus review agents, findings checked before fixing):
+
+- `Esc` leaves `d` / `D` (after a selection or search, before the markers); in `d` the markers against HEAD go with it.
+- Status codes: a rename or add in the work-tree column (`git add -N`: ` R new\0old`, ` A new`) is read as a rename / an addition, not as a modified file HEAD lacks (which also shifted every later entry). Merge conflicts are read against HEAD as our side: `AA` `AU` `UD` `UU` modified, `UA` `DU` added, `DD` deleted.
+- `d` after a commit: when the re-read list is empty, the base is read again, so the old HEAD's markers go.
+- A notice (binary, large) or a deleted file shown from HEAD gets no markers (`Viewer.open` is told whether it shows the file's own text); `e` on a deleted file shown from HEAD says it is read-only.
+- In `d` the status's "below" / "above" is about the save, as jump mode is; picking a file with `p` while listing asks the change list (not the tree, still unfiltered while git runs) whether it is changed.
+- Re-listing (`r`, back from `!`) no longer reopens folders closed meanwhile; leaving the list forgets deleted folders.
+
 Tests: the parser (step 1); the filter and rebinding in `test/explorer.test.ts` and `test/viewer-keys.test.ts`; markers against a base in `test/changes.test.ts`; a watch test that fires on a write to `.git/index`.
 
 Left for later (`BACKLOG.md` when built): showing deleted text inline, a configurable base ref, "reviewed" checkmarks that clear when a file changes again, and showing markdown as source in diff mode.

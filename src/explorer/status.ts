@@ -66,7 +66,8 @@ export function parseStatus(entries: readonly string[], prefix: string): Changed
     const y = entry[1];
     const repoPath = entry.slice(3);
     let oldPath: string | undefined;
-    if (x === 'R' || x === 'C') {
+    // Renamed or copied in the index (x), or in the work tree (y: a moved file added with `git add -N`).
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
       oldPath = entries[i + 1];
       i++;
       // Cut off by the listing limit before its old path.
@@ -93,20 +94,27 @@ export function parseStatus(entries: readonly string[], prefix: string): Changed
 
 /** One status entry as a change against HEAD at a repo-relative path; null when nothing differs. */
 function classify(xy: string, repoPath: string, oldPath: string | undefined): { repoPath: string; kind: ChangeKind; headPath?: string } | null {
-  if (xy === '??') return { repoPath, kind: 'A' };
-  // Merge conflicts: both deleted, both added, or one side changed.
-  if (xy === 'DD') return { repoPath, kind: 'D', headPath: repoPath };
-  if (xy === 'AA' || xy === 'AU' || xy === 'UA') return { repoPath, kind: 'A' };
-  if (xy === 'UD' || xy === 'DU' || xy === 'UU') return { repoPath, kind: 'M', headPath: repoPath };
+  const modified = { repoPath, kind: 'M' as const, headPath: repoPath };
+  const added = { repoPath, kind: 'A' as const };
+  const deleted = { repoPath, kind: 'D' as const, headPath: repoPath };
+  switch (xy) {
+    case '??': return added;
+    // Merge conflicts, HEAD being "us": HEAD has the file unless we never had it (UA) or deleted it (DU).
+    case 'DD': return deleted;
+    case 'AA': case 'AU': case 'UD': case 'UU': return modified;
+    case 'UA': case 'DU': return added;
+  }
   const [x, y] = xy;
-  if (x === 'R' && oldPath !== undefined) {
-    // Renamed in the index, then deleted on disk: what HEAD had is gone.
-    if (y === 'D') return { repoPath: oldPath, kind: 'D', headPath: oldPath };
+  if (oldPath !== undefined) {
+    const copied = x === 'C' || y === 'C';
+    // Renamed, then deleted on disk: what HEAD had is gone. Copied, then deleted: nothing differs.
+    if (y === 'D') return copied ? null : { repoPath: oldPath, kind: 'D', headPath: oldPath };
+    // A copy leaves the original in place: the copy is new.
+    if (copied) return added;
     return { repoPath, kind: 'R', headPath: oldPath };
   }
-  // Added or copied in the index, then deleted on disk: HEAD had nothing, and nothing is there.
-  if ((x === 'A' || x === 'C') && y === 'D') return null;
-  if (x === 'A' || x === 'C') return { repoPath, kind: 'A' };
-  if (x === 'D' || y === 'D') return { repoPath, kind: 'D', headPath: repoPath };
-  return { repoPath, kind: 'M', headPath: repoPath };
+  // Added in the index (x) or with `git add -N` (y); then deleted on disk: nothing differs.
+  if (x === 'A' || y === 'A') return y === 'D' ? null : added;
+  if (x === 'D' || y === 'D') return deleted;
+  return modified;
 }
