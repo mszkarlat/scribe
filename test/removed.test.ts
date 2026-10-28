@@ -43,6 +43,11 @@ describe('removed rows in d', () => {
     expect(rows(v)).toEqual([' a', '-', ' b']);
   });
 
+  it('opens e on a removed row at the line it sat above, or the last line after a deletion at the end', () => {
+    expect([...view('a\nb\nc\n', 'a\nB\nc\n').editAt]).toEqual([[2, 2]]);
+    expect([...view('a\nb\nc\n', 'a\n').editAt]).toEqual([[2, 1], [3, 1]]);
+  });
+
   it('wraps a long removed line like code, its continuation rows marked too', () => {
     const long = 'x'.repeat(60);
     const v = view(`a\n${long}\n`, 'a\n');

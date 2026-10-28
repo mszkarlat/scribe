@@ -246,6 +246,8 @@ export class Viewer {
   private output: { title: string; lines: string[] } | null = null;
   /** Exact source line of the most recent mouse press, for `e`. */
   private clickSource: number | null = null;
+  /** In `d`: each removed row → the current line it sat above (`removed.ts`); null otherwise. */
+  private removedAt: Map<number, number> | null = null;
   private readonly decoder = new KeyDecoder();
   private escTimer: NodeJS.Timeout | null = null;
   private tree: Root;
@@ -439,6 +441,7 @@ export class Viewer {
     // Before the anchor is looked up: the removed rows are part of what is on screen.
     const headView = this.removedView(tree);
     if (headView) this.lines = headView.lines;
+    this.removedAt = headView ? headView.editAt : null;
     this.layoutGen++;
     if (anchor) this.top = topFor(this.lines, anchor);
     this.top = Math.max(0, Math.min(this.top, this.maxTop));
@@ -1342,9 +1345,15 @@ export class Viewer {
     const end = Math.min(this.lines.length, this.top + this.bodyHeight);
     if (this.clickSource !== null) {
       const exact = exactLines(this.lines);
-      for (let i = this.top; i < end; i++) if (exact[i] === this.clickSource) return this.clickSource;
+      for (let i = this.top; i < end; i++) if (this.editLineOf(i, exact) === this.clickSource) return this.clickSource;
     }
-    return anchorAt(this.lines, this.top)?.line ?? 1;
+    // A screen of removed rows at the end has no current line below it: the line they followed.
+    return anchorAt(this.lines, this.top)?.line ?? this.removedAt?.get(this.top) ?? 1;
+  }
+
+  /** The line `e` opens at for row `i`: its source line, or for a removed row the line it sat above. */
+  private editLineOf(i: number, exact: readonly (number | null)[]): number | null {
+    return exact[i] ?? this.removedAt?.get(i) ?? null;
   }
 
   /**
@@ -1699,7 +1708,7 @@ export class Viewer {
       const repeat = now - c.time < MULTI_CLICK_MS && c.line === pos.line && Math.abs(c.col - pos.col) <= 1;
       const count = repeat ? (c.count % 3) + 1 : 1;
       this.lastClick = { time: now, line: pos.line, col: pos.col, count };
-      this.clickSource = exactLines(this.lines)[pos.line] ?? null;
+      this.clickSource = this.editLineOf(pos.line, exactLines(this.lines));
       const line = this.lines[pos.line]!;
       this.selection = { anchor: pos, head: pos };
       this.dragged = false;

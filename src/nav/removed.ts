@@ -23,6 +23,8 @@ export interface RemovedOptions {
 
 export interface RemovedView {
   lines: Line[];
+  /** Removed row → the current line it sat above (the last line for a deletion at the end): where `e` opens. */
+  editAt: Map<number, number>;
   /** `-` on removed rows, `+` on added or modified ones; one target per hunk, removed rows included. */
   marks: ChangeMarks;
 }
@@ -42,10 +44,12 @@ export function withRemoved(lines: readonly Line[], hunks: readonly Hunk[], oldL
     lastSourced = i;
   });
   const end = lastSourced >= 0 ? lastSourced + 1 : lines.length;
+  const lastLine = lastSourced >= 0 ? exact[lastSourced]! : 1;
   const codeRow = lines.find(l => l.kind === 'code' && l.code);
   const block = codeRow ? codeRow.block : 0;
 
   const out: Line[] = [];
+  const editAt = new Map<number, number>();
   const removedRanges: { first: number; last: number }[] = [];
   let next = 0;
   for (const h of hunks) {
@@ -53,13 +57,16 @@ export function withRemoved(lines: readonly Line[], hunks: readonly Hunk[], oldL
     for (; next < at; next++) out.push(lines[next]!);
     const first = out.length;
     for (const old of oldLines.slice(h.oldStart - 1, h.oldStart - 1 + h.oldCount)) {
-      for (const row of removedRows(old, block, opts)) out.push(row);
+      for (const row of removedRows(old, block, opts)) {
+        editAt.set(out.length, Math.min(h.newStart, lastLine));
+        out.push(row);
+      }
     }
     removedRanges.push({ first, last: out.length - 1 });
   }
   for (; next < lines.length; next++) out.push(lines[next]!);
 
-  return { lines: out, marks: diffMarks(out, hunks, removedRanges) };
+  return { lines: out, editAt, marks: diffMarks(out, hunks, removedRanges) };
 }
 
 /** One old line as red code rows: wrapped like the code around it, without syntax colours. */

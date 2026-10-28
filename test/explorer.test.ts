@@ -793,6 +793,12 @@ describe('changes against HEAD (d)', () => {
     const shown = () => (any as unknown as { lines: { text: string }[] }).lines.map(l => stripAnsi(l.text).trim()).filter(Boolean);
     key('d');
     await vi.waitFor(() => expect(shown()).toEqual(['const a = 1;', 'const b = 2;', 'const b = 3;']));
+    // A click on the removed `const b = 2;` (row 2), then e: the editor opens at line 2, where it was.
+    const pane = any as unknown as { top: number; paneLeft: number; editLine(): number };
+    const mods = { shift: false, alt: false, ctrl: false };
+    any.handle({ kind: 'mouse', action: 'press', button: 0, x: pane.paneLeft + 5, y: 2 - pane.top + 1, ...mods });
+    any.handle({ kind: 'mouse', action: 'release', button: 0, x: pane.paneLeft + 5, y: 2 - pane.top + 1, ...mods });
+    expect(pane.editLine()).toBe(2);
     // A save is diffed against HEAD again: both old lines are back.
     const again = 'const a = 0;\nconst b = 3;\n';
     v.update(parseCode(again, 'ts'), again);
