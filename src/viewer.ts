@@ -29,6 +29,7 @@ import { commandCandidates, completeLine, fileCandidates, lastWord, type Candida
 import { anchorAt, exactLines, topFor } from './nav/anchor.js';
 import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, type Hunk } from './nav/diff.js';
+import { headSource } from './explorer/status.js';
 import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
 import { Finder, folderList, type FinderKind } from './explorer/finder.js';
 import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
@@ -88,7 +89,7 @@ const EXPLORER_HELP: HelpGroup = {
   keys: [
     ['Tab  t  o p', 'focus; hide; find a file by name'],
     ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
-    ['D', 'only the files changed since the last commit'],
+    ['d D', 'changed files only; d also marks them vs HEAD'],
   ],
 };
 
@@ -277,9 +278,21 @@ export class Viewer {
   private jump = false;
   /** Every change briefly highlights the changed rows; this clears the highlight. */
   private flashTimer: NodeJS.Timeout | null = null;
-  /** Hunks of the last content change, in source lines: markers are recomputed from them on every layout. */
+  /**
+   * Hunks the markers show, in source lines: the last content change's, or in `d` everything that
+   * differs from HEAD. Markers are recomputed from them on every layout.
+   */
   private changes: Hunk[] | null = null;
   private marks: ChangeMarks | null = null;
+  /** Hunks of the last content change, which the flash highlights (in `d` not the same as `changes`). */
+  private flashHunks: Hunk[] | null = null;
+  private flashMarks: ChangeMarks | null = null;
+  /** `d`: markers measure the file shown against git's HEAD rather than against the last render. */
+  private headMarks = false;
+  /** The file shown as HEAD has it ('' when HEAD has none); null while not read, and outside `d`. */
+  private base: string | null = null;
+  /** Bumped by every read of `base`, so only the newest lands. */
+  private baseGen = 0;
   /** Index into `marks.targets` of the change `{` / `}` last went to (-1: none yet). */
   private changeCurrent = -1;
   /** Why there are no markers, for `{` / `}`. */
@@ -384,6 +397,7 @@ export class Viewer {
     if (this.follow === 'on') this.top = this.maxTop;
     // Markers are kept in source lines and mapped onto the new rows.
     this.marks = this.changes ? changeMarks(this.lines, this.changes) : null;
+    this.flashMarks = this.flashHunks ? changeMarks(this.lines, this.flashHunks) : null;
     this.computeOverflow();
     // A selection is held by line index: keep it only if the lines it points at did not move.
     if (this.lines.length !== before.count || this.layoutCols !== before.cols) this.clearSelection();
@@ -440,10 +454,13 @@ export class Viewer {
     this.clearSelection();
     if (!hunks.length) { this.relayout(); return hunks; }
     this.clickSource = null; // a line number from the old content may now point at other text
-    this.changes = hunks;
+    const againstHead = this.base === null ? null : diffLines(this.base, source).hunks;
+    this.changes = againstHead ? (againstHead.length ? againstHead : null) : hunks;
+    this.flashHunks = hunks;
     this.changeCurrent = -1;
     this.relayout(line => mapOldLine(hunks, line)); // before hints and search are refreshed
-    if (!this.marks?.targets.length) this.noMarks = 'nothing-shown';
+    if (againstHead && !againstHead.length) this.noMarks = 'same-as-head';
+    else if (!this.marks?.targets.length) this.noMarks = 'nothing-shown';
     return hunks;
   }
 
@@ -461,6 +478,8 @@ export class Viewer {
     this.clearSelection();
     this.clearChanges();
     this.noMarks = 'unchanged';
+    this.base = null;
+    this.baseGen++;
     this.hoff.clear();
     this.clickSource = null;
     this.lastClick = { time: 0, line: -1, col: -1, count: 0 };
@@ -478,6 +497,7 @@ export class Viewer {
     // The kept search counts from where the new file opened, not from its top.
     if (this.search) this.setMatches(this.search.query, true);
     this.paint();
+    if (this.headMarks) void this.loadBase();
     return true;
   }
 
@@ -505,11 +525,15 @@ export class Viewer {
     if (this.flashTimer) clearTimeout(this.flashTimer);
     this.flashTimer = setTimeout(() => {
       this.flashTimer = null;
+      this.flashHunks = null;
+      this.flashMarks = null;
       this.paint();
     }, FLASH_MS);
   }
 
   private stopFlash(): void {
+    this.flashHunks = null;
+    this.flashMarks = null;
     if (!this.flashTimer) return;
     clearTimeout(this.flashTimer);
     this.flashTimer = null;
@@ -726,6 +750,7 @@ export class Viewer {
       if (key.name === 'tab') return this.toggleFocus();
       if (key.name === 't') return this.toggleExplorer();
       if (key.name === 'D') { void this.toggleChanges(); return; }
+      if (key.name === 'd') { void this.toggleHeadMarks(); return; }
       // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.
       if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder('file');
       if (this.explorerFocused && this.explorerSearchKey(key.name)) return;
@@ -752,6 +777,7 @@ export class Viewer {
       case 'F': return this.toggleFollow();
       case 'z': return this.toggleJump();
       case 'D': return this.notify('D lists changed files when browsing a folder (scribe DIR)');
+      case 'd': return this.notify('d marks changes against git when browsing a folder (scribe DIR)');
       case 'c': return this.copyAll();
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
@@ -892,6 +918,11 @@ export class Viewer {
   /** `D`: show only the files that differ from HEAD in the explorer, or every file again. */
   private async toggleChanges(): Promise<void> {
     const explorer = this.explorer!;
+    // From `d`: keep the list, drop the markers against HEAD.
+    if (this.headMarks) {
+      this.stopHeadMarks();
+      return this.notify('changed files only, no markers against HEAD');
+    }
     if (explorer.showingChanges) {
       explorer.hideChanges();
       if (this.path) explorer.select(this.path, this.explorerHeight);
@@ -912,20 +943,97 @@ export class Viewer {
     try {
       result = await explorer.showChanges();
     } catch (err) {
-      this.paint();
+      this.stopHeadMarks();
       return this.notify(`cannot list the changed files: ${(err as Error).message}`, 4000);
     }
     if (result === 'superseded') return;
     if (result === 'not-git') {
-      this.paint();
+      this.stopHeadMarks();
       return this.notify('not in a git repository: no changes to show', 3000);
     }
-    if (this.path && explorer.select(this.path, this.explorerHeight)) return this.paint();
+    if (this.path && explorer.select(this.path, this.explorerHeight)) {
+      // The file shown stays: what it differs from HEAD by may have changed.
+      if (this.headMarks) void this.loadBase();
+      return this.paint();
+    }
     const first = explorer.firstFile();
     if (first) {
       explorer.select(first, this.explorerHeight);
       this.opts.select?.(first);
     }
+    this.paint();
+  }
+
+  /**
+   * `d`: list only the changed files, as `D` does, and mark everything the file shown differs from
+   * HEAD by; again: every file, markers as usual (the last change only).
+   */
+  private async toggleHeadMarks(): Promise<void> {
+    const explorer = this.explorer!;
+    if (this.headMarks) {
+      this.stopHeadMarks();
+      explorer.hideChanges();
+      if (this.path) explorer.select(this.path, this.explorerHeight);
+      return this.notify('showing every file');
+    }
+    this.headMarks = true;
+    explorer.marked = true;
+    // Already listing the changes (`D`): mark the file shown; else listing them marks it.
+    if (explorer.showingChanges) {
+      this.paint();
+      return this.loadBase();
+    }
+    if (!this.explorerShown) this.toggleExplorer();
+    this.paint();
+    await this.listChanges();
+  }
+
+  /** Leave `d`: markers go back to showing the last change only (none until the next one). */
+  private stopHeadMarks(): void {
+    if (!this.headMarks) return this.paint();
+    this.headMarks = false;
+    this.explorer!.marked = false;
+    this.base = null;
+    this.baseGen++;
+    if (this.changes) this.clearChanges();
+    this.noMarks = 'unchanged';
+    this.guarded(() => this.relayout());
+    this.paint();
+  }
+
+  /**
+   * `d`: read the file shown as HEAD has it, then mark everything it differs from it by. A file
+   * HEAD does not have is all new; one git does not list as changed, or a deleted one (shown from
+   * HEAD already), has nothing to mark.
+   */
+  private async loadBase(): Promise<void> {
+    const gen = ++this.baseGen;
+    this.base = null;
+    const path = this.path;
+    if (!this.headMarks || path === null) return;
+    const change = this.explorer!.changeOf(path);
+    let base = this.source;
+    if (change && change.kind !== 'D') {
+      if (change.headPath === undefined) base = '';
+      else {
+        try {
+          base = await headSource(this.explorer!.tree.root, change.headPath);
+        } catch (err) {
+          if (gen === this.baseGen) this.notify(`cannot read ${oneLine(basename(path))} from HEAD: ${(err as Error).message}`, 4000);
+          return;
+        }
+      }
+    }
+    if (gen !== this.baseGen || this.path !== path || this.closed) return;
+    // A binary file is shown as a notice: there is nothing to line up against.
+    if (base.slice(0, 8000).includes('\0')) base = this.source;
+    this.base = base;
+    const hunks = diffLines(base, this.source).hunks;
+    this.changes = hunks.length ? hunks : null;
+    this.marks = null;
+    this.changeCurrent = -1;
+    this.noMarks = hunks.length ? 'nothing-shown' : 'same-as-head';
+    this.guarded(() => this.relayout());
     this.paint();
   }
 
@@ -1968,7 +2076,7 @@ export class Viewer {
     const scrolls = !this.wrap && line.scrollFrom !== undefined;
     const mark = this.marks?.rows.get(i);
     // Under the selection and search marks, so those stay readable during the flash.
-    if (this.flashTimer && mark === 'change' && line.width > 0) marks.unshift({ start: 0, end: line.width, style: theme.changeFlash });
+    if (this.flashTimer && this.flashMarks?.rows.get(i) === 'change' && line.width > 0) marks.unshift({ start: 0, end: line.width, style: theme.changeFlash });
     return renderRow(line, {
       gutter: mark ? { glyph: markGlyph(mark), style: mark === 'change' ? theme.changeMark : theme.deleteMark } : null,
       marks,

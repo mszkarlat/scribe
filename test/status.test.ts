@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changedFiles, parseStatus } from '../src/explorer/status.js';
+import { changedFiles, headSource, parseStatus } from '../src/explorer/status.js';
 
 describe('parseStatus', () => {
   it('reads each kind of change against HEAD', () => {
@@ -117,5 +117,24 @@ describe('changedFiles', () => {
     writeFileSync(join(root, 'docs', 'a.md'), 'x\n');
     writeFileSync(join(root, 'docs', 'b.md'), 'x\n');
     expect((await changedFiles(root, undefined, 1))?.partial).toBe(true);
+  });
+});
+
+describe('headSource', () => {
+  it('reads a file as HEAD has it, by its repo-relative path, from any folder in the repo', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'scribe-head-'));
+    try {
+      mkdirSync(join(root, 'docs'));
+      writeFileSync(join(root, 'docs', 'a.md'), 'committed\n');
+      const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, stdio: 'ignore' });
+      git('init', '-q');
+      git('add', '.');
+      git('commit', '-qm', 'x');
+      writeFileSync(join(root, 'docs', 'a.md'), 'edited\n');
+      expect(await headSource(join(root, 'docs'), 'docs/a.md')).toBe('committed\n');
+      await expect(headSource(root, 'docs/missing.md')).rejects.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

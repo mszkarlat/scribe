@@ -1,6 +1,13 @@
 // The files under the browsed folder that differ from git's HEAD, for the changed-files modes
 // (`d` / `D`): staged and unstaged changes plus untracked files, as `git status` reports them.
-import { FILE_LIMIT, runGit } from './files.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { FILE_LIMIT, gitEnv, runGit } from './files.js';
+
+const execFileAsync = promisify(execFile);
+
+/** Largest file read from HEAD; past it the read fails and the caller says so. */
+const HEAD_MAX_BYTES = 16 * 1024 * 1024;
 
 /** Against HEAD: modified, added (untracked, staged or copied), deleted, renamed. */
 export type ChangeKind = 'M' | 'A' | 'D' | 'R';
@@ -32,6 +39,18 @@ export async function changedFiles(root: string, signal?: AbortSignal, limit = F
   if (!status) return null;
   const files = parseStatus(status.entries, (prefix.entries[0] ?? '').replace(/\n$/, ''));
   return { files, partial: status.partial };
+}
+
+/**
+ * A file as HEAD has it: `headPath` is relative to the repo root (`ChangedFile.headPath`). Read as
+ * a raw blob (`cat-file`: no textconv or filters run). Throws when git fails or the file is larger
+ * than 16 MB.
+ */
+export async function headSource(root: string, headPath: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', ['-c', 'core.fsmonitor=false', 'cat-file', 'blob', `HEAD:${headPath}`], {
+    cwd: root, env: gitEnv(), encoding: 'utf8', maxBuffer: HEAD_MAX_BYTES,
+  });
+  return stdout;
 }
 
 /**

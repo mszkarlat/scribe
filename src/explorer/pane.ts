@@ -166,6 +166,14 @@ export class Explorer {
 
   get showingChanges(): boolean { return this.changesWanted; }
 
+  /** The changed-files mode also marks each file against HEAD (`d`, not `D`): named in the line under the header. */
+  marked = false;
+
+  /** How `path` (absolute) differs from HEAD; undefined when it does not, or the mode is off. */
+  changeOf(path: string): ChangedFile | undefined {
+    return this.changes?.get(path);
+  }
+
   /**
    * Show only the files that differ from HEAD, listed afresh on every call. 'superseded' when a
    * later call, `hideChanges` or `setRoot` replaced this one; 'not-git' when the folder is not in a
@@ -467,9 +475,10 @@ export class Explorer {
   /** The changed-files line under the header. */
   private changesNote(): string {
     if (!this.changes) return 'Listing changed files…';
-    if (!this.changes.size) return 'No changes against HEAD (D)';
-    if (this.changesPartial) return `Only the first ${this.changes.size.toLocaleString('en-US')} changed files (D)`;
-    return 'Changed files only (D)';
+    const key = this.marked ? 'd' : 'D';
+    if (!this.changes.size) return `No changes against HEAD (${key})`;
+    if (this.changesPartial) return `Only the first ${this.changes.size.toLocaleString('en-US')} changed files (${key})`;
+    return this.marked ? 'Changes against HEAD (d)' : 'Changed files only (D)';
   }
 
   /**

@@ -675,3 +675,60 @@ describe('changed files only (D)', () => {
     expect(any.top).toBe(0);
   });
 });
+
+describe('changes against HEAD (d)', () => {
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, stdio: 'ignore' });
+  const committed = ['# Guide', '', 'one', '', 'two', '', 'three', ''].join('\n');
+  type Internals = { handle(k: object): void; changes: { newStart: number; newCount: number }[] | null; flashHunks: { newStart: number }[] | null; marks: { targets: unknown[] } | null; noMarks: string };
+
+  function viewerOn(file: string, source: string) {
+    const explorer = new Explorer(root);
+    const select = vi.fn();
+    const v = new Viewer(file, parseMarkdown(source), { mouse: false, explorer, select, source });
+    v.relayout();
+    const any = v as unknown as Internals;
+    const key = (name: string) => any.handle({ kind: 'key', name });
+    return { v, any, key, explorer, select };
+  }
+
+  beforeEach(() => {
+    writeFileSync(join(root, 'docs', 'guide.md'), committed);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'x');
+  });
+
+  it('marks every difference from HEAD; a later save flashes only itself', async () => {
+    const edited = committed.replace('one', 'one, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, key, explorer } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).toEqual([{ oldStart: 3, oldCount: 1, newStart: 3, newCount: 1 }]));
+    expect(explorer.showingChanges).toBe(true);
+    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changes against HEAD (d)');
+    // The agent saves again: the markers still show both edits, the flash only the new one.
+    const again = edited.replace('three', 'three, edited');
+    v.update(parseMarkdown(again), again);
+    expect(any.changes?.map(h => h.newStart)).toEqual([3, 7]);
+    expect(any.flashHunks?.map(h => h.newStart)).toEqual([7]);
+    // Saved back to what HEAD has: nothing to mark, and { } says why.
+    v.update(parseMarkdown(committed), committed);
+    expect(any.changes).toBeNull();
+    expect(any.noMarks).toBe('same-as-head');
+    // d again: every file, no markers against HEAD.
+    key('d');
+    expect(explorer.showingChanges).toBe(false);
+    expect(any.changes).toBeNull();
+  });
+
+  it('marks a file HEAD does not have as all new; D keeps the list but drops the markers', async () => {
+    writeFileSync(join(root, 'new.md'), '# New\n\nbody\n');
+    const { any, key, explorer } = viewerOn(join(root, 'new.md'), '# New\n\nbody\n');
+    key('d');
+    await vi.waitFor(() => expect(any.changes).toEqual([{ oldStart: 1, oldCount: 0, newStart: 1, newCount: 3 }]));
+    key('D');
+    expect(any.changes).toBeNull();
+    expect(explorer.showingChanges).toBe(true);
+    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed files only (D)');
+  });
+});

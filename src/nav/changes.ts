@@ -191,13 +191,14 @@ export function stepTarget(targets: readonly Target[], current: number, top: num
 }
 
 /** Why there is nothing for `{` / `}` to go to. */
-export type NoMarks = 'unchanged' | 'cleared' | 'nothing-shown';
+export type NoMarks = 'unchanged' | 'cleared' | 'nothing-shown' | 'same-as-head';
 
 export function noMarksMessage(why: NoMarks): string {
   switch (why) {
     case 'unchanged': return 'no changes since the file was opened';
     case 'cleared': return 'change marks cleared; the next change marks again';
     case 'nothing-shown': return 'the last change left nothing on screen to mark';
+    case 'same-as-head': return 'no changes against HEAD';
   }
 }
 

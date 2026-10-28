@@ -28,6 +28,13 @@ const GITLINK_MODE = '160000';
  */
 const REPO_VARIABLES = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR'];
 
+/** The environment git runs in: scribe's, without the variables that point git at another repo. */
+export function gitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of REPO_VARIABLES) delete env[name];
+  return env;
+}
+
 /** Aborting `signal` stops the listing (git is killed, the walk ends) and rejects. */
 export async function listFiles(root: string, signal: AbortSignal, limit = FILE_LIMIT): Promise<FileList> {
   const fromGit = await gitFiles(root, limit, signal);
@@ -95,8 +102,7 @@ export async function ignoredPaths(root: string, signal?: AbortSignal): Promise<
  * `accept`); null when there is no work tree.
  */
 export async function runGit(root: string, args: string[], limit: number, signal?: AbortSignal, accept: readonly number[] = [0]): Promise<{ entries: string[]; partial: boolean; code: number } | null> {
-  const env = { ...process.env };
-  for (const name of REPO_VARIABLES) delete env[name];
+  const env = gitEnv();
   // The repo is only being browsed: nothing in its config may run a program (core.fsmonitor can).
   const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) });
   const entries: string[] = [];

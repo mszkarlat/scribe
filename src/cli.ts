@@ -21,7 +21,8 @@ import { loadSavedPosition, savePosition } from './nav/state.js';
 import { MAX_WIDTH, parseArgs, USAGE, type Args } from './args.js';
 import { sanitise } from './style/text.js';
 import { Explorer } from './explorer/pane.js';
-import { loadFile, notice, type Loaded } from './explorer/load.js';
+import { fromSource, loadFile, notice, type Loaded } from './explorer/load.js';
+import { headSource } from './explorer/status.js';
 import { readRegular } from './readfile.js';
 import { configPath, createConfigFile, loadConfig, type Config } from './config.js';
 import { editorCommand } from './nav/editor.js';
@@ -232,11 +233,23 @@ async function main(): Promise<void> {
   // newest may show (a slow read landing last would show a file the cursor already left).
   let loadGen = 0;
   let watchTimer: NodeJS.Timeout | null = null;
+  // A file deleted in the work tree, listed by `d` / `D`: shown as HEAD has it, read-only (not
+  // watched, no position remembered).
+  const loadFromDiskOrHead = async (path: string, maxBytes?: number): Promise<Loaded> => {
+    const change = explorer?.changeOf(path);
+    if (!explorer || change?.kind !== 'D' || change.headPath === undefined) return loadFile(path, maxBytes);
+    try {
+      const source = await headSource(explorer.tree.root, change.headPath);
+      return { ...fromSource(path, source, Buffer.byteLength(source)), text: false };
+    } catch (err) {
+      return notice(`deleted, and cannot be read from HEAD: ${(err as Error).message}`);
+    }
+  };
   const show = async (path: string, opts: { maxBytes?: number; again?: boolean } = {}) => {
     // Bumped first: asking for the file already shown cancels a load of another one in flight.
     const mine = ++loadGen;
     if (path === cur.path && !opts.again) return;
-    const next = await loadFile(path, opts.maxBytes);
+    const next = await loadFromDiskOrHead(path, opts.maxBytes);
     try { await hlInit; await hl.ensure(langsOf(next.tree)); } catch { /* shown plain; the pass below reports it */ }
     if (mine !== loadGen || viewer.isClosed) return;
     const at = args.restore && next.text ? loadSavedPosition(path) : null;
@@ -248,6 +261,7 @@ async function main(): Promise<void> {
     // Moving through a folder opens many files a second: watch only the one the cursor stops on.
     if (cur.text) { watchTimer = setTimeout(startWatching, 250); watchTimer.unref(); }
     if (at) viewer.notify(`back at line ${at.line}, where you left off`);
+    if (explorer?.changeOf(path)?.kind === 'D') viewer.notify('deleted in the work tree: shown as of the last commit', 4000);
   };
 
   const viewer = new Viewer(cur.path, cur.tree, {
