@@ -27,6 +27,8 @@ describe('config file', () => {
     expect(() => parseConfig('mosue = false')).toThrow(/unknown setting "mosue"/);
     expect(() => parseConfig('mouse = "no"')).toThrow(/mouse must be true or false/);
     for (const w of ['0', '-5', '2.5', '"80"']) expect(() => parseConfig(`max-width = ${w}`), w).toThrow(/max-width/);
+    expect(parseConfig('explorer-width = 40').explorerWidth).toBe(40);
+    for (const w of ['0', '2.5', '"wide"']) expect(() => parseConfig(`explorer-width = ${w}`), w).toThrow(/explorer-width/);
     expect(() => parseConfig('keys = "q"')).toThrow(/keys must be a table/);
     expect(() => parseConfig('[keys]\nxy = "q"')).toThrow(/"xy" is not a key/);
     expect(() => parseConfig('[keys]\nx = 1')).toThrow(/keys.x must be a key name/);

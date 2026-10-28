@@ -285,7 +285,7 @@ async function main(): Promise<void> {
       return null;
     },
     explorer, select: path => void show(path),
-    wrap: config.wrap, maxWidth: config.maxWidth, keys: config.keys,
+    wrap: config.wrap, maxWidth: config.maxWidth, explorerWidth: config.explorerWidth, keys: config.keys,
     languages: ids => void loadLanguages(ids),
   });
   const done = viewer.run();

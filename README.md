@@ -53,10 +53,13 @@ To try it without installing: `npx scribe-md FILE.md`.
 
 When browsing a folder:
 
+A folder that holds only one folder is shown on one row with it (`src/explorer`), as far as the chain goes, as in VS Code. A name too long for the explorer is cut in the middle (`a-very-lo…me.tsx`), so a file keeps its extension, and rows deeper than two levels are indented one cell a level instead of two.
+
 | Key | Action |
 |---|---|
 | `Tab` | move the keys between the explorer and the file (a click in either does the same); the divider between them turns cyan while the file has the keys |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
+| `<` `>` | narrow or widen the explorer, 4 columns a press (at least 12, and the file keeps at least 30); it starts at a quarter of the window, or at `explorer-width` from the config |
 | `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
 | `j` `k` `J` `K` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | in the explorer: open a folder (`→` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
@@ -94,6 +97,7 @@ restore = true    # false: as --no-restore
 wrap = true       # false: start in no-wrap mode (w still toggles it)
 max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
 icons = true      # false: no file-type icons in the explorer (they need a Nerd Font)
+explorer-width = 30  # the explorer's width in columns at start (default: a quarter of the window); < and > change it
 
 [keys]            # a key = the built-in key it acts as
 x = "q"           # x quits

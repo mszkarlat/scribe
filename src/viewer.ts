@@ -71,6 +71,8 @@ export interface ViewerOptions {
   maxWidth?: number | null;
   /** Remapped keys (config `[keys]`): the key pressed → the built-in key it acts as, in normal mode and the explorer. */
   keys?: ReadonlyMap<string, string>;
+  /** The explorer's width in columns at start (`<` / `>` change it); default a quarter of the window. */
+  explorerWidth?: number | null;
   /**
    * Load highlight grammars a view needs beyond the document's own fence languages (`d` shows
    * markdown as its source); the caller calls `refresh()` once anything new is loaded.
@@ -103,6 +105,7 @@ const EXPLORER_HELP: HelpGroup = {
     ['Tab  t  o p', 'focus; hide; find a file by name'],
     ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
     ['d D', 'changed files: d diffs within file, D whole file'],
+    ['< >', 'narrow, widen the explorer'],
   ],
 };
 
@@ -170,9 +173,14 @@ const FLASH_MS = 1500;
 /** Cells per `h` / `l` press, and per horizontal wheel notch. */
 const HSTEP = 8;
 const WHEEL_HSTEP = 4;
-/** The explorer takes a quarter of the window, within these widths, and hides below `EXPLORER_MIN_COLS`. */
-const EXPLORER_WIDTH = { min: 18, max: 36 };
+/**
+ * The explorer takes a quarter of the window, within `auto`'s widths, until `<` / `>` (or the
+ * config) set its width, within `min` and what leaves the document `DOCUMENT_MIN_COLS`. It hides
+ * below `EXPLORER_MIN_COLS`.
+ */
+const EXPLORER_WIDTH = { auto: { min: 18, max: 36 }, min: 12, step: 4 };
 const EXPLORER_MIN_COLS = 50;
+const DOCUMENT_MIN_COLS = 30;
 /** The explorer's info strip (`m`) is shown only while it leaves the tree at least this many rows. */
 const MIN_TREE_ROWS = 8;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
@@ -322,6 +330,7 @@ export class Viewer {
     this.path = path;
     this.tree = tree;
     this.explorer = opts.explorer ?? null;
+    this.explorerWidth = opts.explorerWidth ?? null;
     this.wrap = opts.wrap ?? true;
     this.fromStdin = path === null && this.explorer === null;
     if (this.explorer) this.focus = 'explorer';
@@ -349,7 +358,28 @@ export class Viewer {
   private get explorerCols(): number {
     const cols = this.screen.cols;
     if (!this.explorer || !this.explorerShown || cols < EXPLORER_MIN_COLS) return 0;
-    return Math.max(EXPLORER_WIDTH.min, Math.min(EXPLORER_WIDTH.max, Math.floor(cols / 4)));
+    if (this.explorerWidth === null) return Math.max(EXPLORER_WIDTH.auto.min, Math.min(EXPLORER_WIDTH.auto.max, Math.floor(cols / 4)));
+    return this.clampExplorer(this.explorerWidth, cols);
+  }
+
+  /** `width` within the explorer's least width and what leaves the document its least (the border takes a cell). */
+  private clampExplorer(width: number, cols: number): number {
+    return Math.max(EXPLORER_WIDTH.min, Math.min(cols - 1 - DOCUMENT_MIN_COLS, width));
+  }
+
+  /** The width set by `<` / `>` or the config, in columns; null: a quarter of the window. */
+  private explorerWidth: number | null;
+
+  /** `<` / `>`: narrow or widen the explorer by a step, from the width it has now. */
+  private resizeExplorer(dir: 1 | -1): void {
+    const now = this.explorerCols;
+    if (!now) return this.notify(this.explorerShown ? 'the window is too narrow for the explorer' : 'press t to show the explorer');
+    const next = this.clampExplorer(now + dir * EXPLORER_WIDTH.step, this.screen.cols);
+    if (next === now) return this.notify(`explorer ${now} columns, ${dir > 0 ? 'as wide as it goes' : 'as narrow as it goes'}`);
+    this.explorerWidth = next;
+    this.clearSelection();
+    this.refresh(); // the document's pane changed width
+    this.notify(`explorer ${next} columns`);
   }
   /** Rows the info strip takes at the foot of the explorer (its rule and its rows): 0 when off or the window is too short. */
   private get stripRows(): number {
@@ -809,6 +839,8 @@ export class Viewer {
     if (this.explorer) {
       if (key.name === 'tab') return this.toggleFocus();
       if (key.name === 't') return this.toggleExplorer();
+      if (key.name === '<') return this.resizeExplorer(-1);
+      if (key.name === '>') return this.resizeExplorer(1);
       if (key.name === 'D') { void this.toggleChanges(); return; }
       if (key.name === 'd') { void this.toggleHeadMarks(); return; }
       // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.

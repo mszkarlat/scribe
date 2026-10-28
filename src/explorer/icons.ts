@@ -101,7 +101,8 @@ const EXTENSIONS = new Map<string, Icon>(Object.entries({
 /** The icon for a row: a folder's by name or open state, a file's by name, then extension, else a plain file. */
 export function iconFor(row: TreeRow): Icon {
   if (row.kind === 'error') return ERROR;
-  if (row.kind === 'dir') return FOLDERS.get(row.name) ?? (row.open ? FOLDER_OPEN : FOLDER);
+  // A chain of folders (`a/b`) is known by its last.
+  if (row.kind === 'dir') return FOLDERS.get(row.name.slice(row.name.lastIndexOf('/') + 1)) ?? (row.open ? FOLDER_OPEN : FOLDER);
   const name = row.name.toLowerCase();
   const byName = NAMES.get(name);
   if (byName) return byName;

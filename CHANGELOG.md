@@ -28,6 +28,8 @@ The explorer is drawn a shade darker than the document: the terminal's own backg
 
 In `d`, the file shown reads as a whole-file diff against `HEAD`: each removed line is back in red, marked `-`, just above where it was, and new or modified lines are marked with a green `+`. Search and copy take the removed lines too. Markdown is shown as its source while `d` is on, so it is marked line by line, and rendered again once `d` is left.
 
+Deep folders in the explorer: a folder holding only one folder is one row with it (`src/explorer`), as in VS Code; a name too long is cut in the middle so a file keeps its extension; rows deeper than two levels indent one cell a level. `<` and `>` narrow and widen the explorer, and `explorer-width` in the config sets its width at start.
+
 `scribe --diff DIR` starts in `d`: the changed files listed, the file shown marked against `HEAD`. It needs a folder; given a file or stdin it is an error (exit status 2).
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `z`, so `c` and `C` are not two unrelated keys.

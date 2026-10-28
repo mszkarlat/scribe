@@ -90,6 +90,49 @@ function markedLine(segs: Segment[], style: Style, width: number): string {
   return renderSegments([...segs, seg(' '.repeat(width - segmentsWidth(segs)), style)]);
 }
 
+/** Cells a row is indented by: 2 a level near the root, 1 a level deeper, so deep names keep room. */
+export function indentOf(depth: number): number {
+  return depth <= 2 ? 2 * depth : 4 + (depth - 2);
+}
+
+/** The last `cells` cells of `segs`, never splitting a character. */
+function lastCells(segs: readonly Segment[], cells: number): Segment[] {
+  const out: Segment[] = [];
+  let left = cells;
+  for (let k = segs.length - 1; k >= 0 && left > 0; k--) {
+    const gs = graphemes(segs[k]!.text);
+    let text = '';
+    for (let g = gs.length - 1; g >= 0; g--) {
+      if (gs[g]!.w > left) { left = 0; break; }
+      text = gs[g]!.g + text;
+      left -= gs[g]!.w;
+    }
+    if (text) out.unshift(seg(text, segs[k]!.style));
+  }
+  return out;
+}
+
+/**
+ * A name's segments in at most `width` cells. Too wide, it is cut in the middle with '…', so its
+ * end stays: at least `keepEnd` cells (a file's extension) and two fifths of the room, the start
+ * taking the rest. Too narrow for that, it is cut at the end.
+ */
+export function fitName(segs: readonly Segment[], width: number, keepEnd: number, style: Style): Segment[] {
+  if (segmentsWidth(segs) <= width) return [...segs];
+  const room = width - 1; // the '…'
+  if (room < 4) return [...truncateSegments(segs, Math.max(0, room)), seg('…', style)];
+  const tail = Math.min(room - 2, Math.max(keepEnd, Math.ceil((room * 2) / 5)));
+  const end = lastCells(segs, tail);
+  const start = truncateSegments(segs, room - segmentsWidth(end));
+  return [...start, seg('…', style), ...end];
+}
+
+/** Cells a file name's extension takes (`.ts`), dot included; 0 without one. */
+function extensionCells(name: string): number {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? textWidth(name.slice(dot)) : 0;
+}
+
 /** A README in the root folder is what a folder is opened at. */
 const README = /^readme(\.(md|markdown|mdown|mkd|mkdn|txt|rst))?$/i;
 
@@ -378,13 +421,20 @@ export class Explorer {
       case 'left': {
         this.keepVisible(height);
         if (row?.kind === 'dir' && row.open) { this.tree.collapse(row.path); return {}; }
-        // Elsewhere: go up to the folder this row is in.
-        const parent = row ? (row.kind === 'error' ? row.path : this.tree.parentOf(row.path)) : null;
-        if (!parent) return {};
-        return this.moveTo(this.rows.findIndex(r => r.path === parent && r.kind === 'dir'), height);
+        // Elsewhere: go up to the folder row this row is under (by depth: a chain row stands for several folders).
+        const parent = this.parentRow(this.cursor);
+        return parent < 0 ? {} : this.moveTo(parent, height);
       }
     }
     return null;
+  }
+
+  /** The nearest row above row `i` that is less deep: the folder it is in; -1 for the root's entries. */
+  private parentRow(i: number): number {
+    const rows = this.rows;
+    const depth = rows[i]?.depth ?? 0;
+    for (let k = i - 1; k >= 0; k--) if (rows[k]!.depth < depth) return k;
+    return -1;
   }
 
   /**
@@ -432,9 +482,9 @@ export class Explorer {
     // Folders closed or the window grown: never leave blank rows below while rows remain above.
     this.scroll = Math.max(0, Math.min(this.scroll, rows.length - v));
     if (this.cursor >= rows.length) this.cursor = Math.max(0, rows.length - 1);
-    const line = (text: string, style: Style, cells = width): string => {
-      const fitted = fitText(text, cells);
-      return renderSegments([seg(fitted + ' '.repeat(Math.max(0, cells - textWidth(fitted))), style)]);
+    const line = (text: string, style: Style): string => {
+      const fitted = fitText(text, width);
+      return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
     };
     const needle = foldName(this.query);
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
@@ -446,7 +496,7 @@ export class Explorer {
       const r = rows[i];
       if (!r) { out.push(' '.repeat(width)); continue; }
       const arrow = r.kind === 'dir' ? (r.open ? '▾ ' : '▸ ') : '  ';
-      const prefix = ` ${'  '.repeat(r.depth)}${arrow}`;
+      const prefix = ` ${' '.repeat(indentOf(r.depth))}${arrow}`;
       const shownName = oneLine(r.name);
       let style: Style = r.kind === 'dir' ? theme.explorerDir
         : r.kind === 'error' ? theme.explorerError
@@ -461,11 +511,12 @@ export class Explorer {
       const cells = change ? Math.max(0, width - 2) : width;
       const letter = change ? renderSegments([seg(` ${change.kind}`, onCursor ? style : theme.explorerStatus[change.kind])]) : '';
       const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);
-      if (!ranges.length && !this.icons) { out.push(line(prefix + shownName, style, cells) + letter); continue; }
       const matchStyle = r.path === this.currentMatch ? theme.searchCurrent : theme.searchMatch;
       const head = [seg(prefix, style)];
       if (this.icons) head.push(this.iconSegment(r, style, onCursor));
-      out.push(markedLine([...head, ...markName(shownName, ranges, style, matchStyle)], style, cells) + letter);
+      const room = cells - segmentsWidth(head);
+      const nameSegs = fitName(markName(shownName, ranges, style, matchStyle), room, r.kind === 'file' ? extensionCells(shownName) : 0, style);
+      out.push(markedLine([...head, ...nameSegs], style, cells) + letter);
     }
     while (out.length < height) out.push(' '.repeat(width));
     return out;

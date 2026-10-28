@@ -1,13 +1,15 @@
-// The explorer's file tree: every entry of a folder (hidden ones too), folders read only when
-// they are opened, flattened into the rows that are visible. With `showOnly`, the entries come from
+// The explorer's file tree: every entry of a folder (hidden ones too), flattened into the rows
+// that are visible. A folder is read when it is opened, or when it is on screen, to see whether it
+// holds only one folder: such a chain is one row (`src/explorer`), as in VS Code. With `showOnly`, the entries come from
 // a list of files instead of the disk (the changed-files mode), so a deleted file can be listed.
 import { readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 /** One visible row of the tree. */
 export interface TreeRow {
-  /** Absolute path (for an `error` row: the folder that could not be read). */
+  /** Absolute path (for an `error` row: the folder that could not be read; for a chain of folders: the last). */
   path: string;
+  /** The entry's name; for a chain of folders each holding only the next, their names joined with `/`. */
   name: string;
   /** 0 for entries of the root folder. */
   depth: number;
@@ -29,6 +31,9 @@ export const nodeFs: TreeFs = {
 };
 
 interface Entry { name: string; path: string; dir: boolean }
+
+/** Most folders one row stands for: a symlink to a folder above would otherwise chain for ever. */
+const MAX_CHAIN = 64;
 
 /** Folders first, then files; each by name, ignoring case, with numbers in numeric order (2 before 10). */
 export function compareEntries(a: Entry, b: Entry): number {
@@ -62,12 +67,26 @@ export class FileTree {
       }
       const e = listing[top.index++];
       if (!e) { stack.pop(); continue; }
-      const open = e.dir && this.expanded.has(e.path);
-      out.push({ path: e.path, name: e.name, depth: top.depth, kind: e.dir ? 'dir' : 'file', open });
-      if (open) stack.push({ dir: e.path, depth: top.depth + 1, index: 0 });
+      const { path, name } = e.dir ? this.chain(e) : e;
+      const open = e.dir && this.expanded.has(path);
+      out.push({ path, name, depth: top.depth, kind: e.dir ? 'dir' : 'file', open });
+      if (open) stack.push({ dir: path, depth: top.depth + 1, index: 0 });
     }
     this.cache = out;
     return out;
+  }
+
+  /** Folder `e`, followed down while each folder holds only one entry and that is a folder. */
+  private chain(e: Entry): { path: string; name: string } {
+    let path = e.path;
+    let name = e.name;
+    for (let hops = 0; hops < MAX_CHAIN; hops++) {
+      const listing = this.listing(path);
+      if ('error' in listing || listing.length !== 1 || !listing[0]!.dir) break;
+      path = listing[0]!.path;
+      name = `${name}/${listing[0]!.name}`;
+    }
+    return { path, name };
   }
 
   private listing(dir: string): Entry[] | { error: string } {

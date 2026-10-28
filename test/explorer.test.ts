@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
-import { Explorer, matchCells } from '../src/explorer/pane.js';
+import { Explorer, fitName, indentOf, matchCells } from '../src/explorer/pane.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
 import { Finder, folderList } from '../src/explorer/finder.js';
@@ -45,6 +45,25 @@ describe('file tree', () => {
     expect(names(t)).not.toContain('  deep');
   });
 
+  it('shows a chain of folders each holding only the next as one row, standing for the last', () => {
+    mkdirSync(join(root, 'src', 'a', 'b'), { recursive: true });
+    writeFileSync(join(root, 'src', 'a', 'b', 'f.ts'), '');
+    const t = new FileTree(root);
+    const chain = t.rows().find(r => r.name === 'src/a/b');
+    expect(chain).toMatchObject({ path: join(root, 'src', 'a', 'b'), kind: 'dir', depth: 0, open: false });
+    t.expand(chain!.path);
+    expect(names(t)).toContain('  f.ts');
+    // A folder holding a file besides its folder is not chained.
+    writeFileSync(join(root, 'src', 'a', 'g.ts'), '');
+    t.refresh();
+    expect(names(t)).toContain('src/a');
+  });
+
+  it('stops a chain that never ends (a symlink to the folder above) after 64 hops', () => {
+    const endless = new FileTree(root, { readdir: () => [{ name: 'x', isDirectory: () => true, isSymbolicLink: () => false }], isDirectory: () => true });
+    expect(endless.rows()[0]!.name.split('/').length).toBe(65);
+  });
+
   it('shows a symlinked folder as a folder, a broken link as a file', () => {
     symlinkSync(join(root, 'docs'), join(root, 'linked'));
     symlinkSync(join(root, 'missing'), join(root, 'broken'));
@@ -73,6 +92,26 @@ describe('file tree', () => {
 });
 
 describe('explorer pane', () => {
+  it('cuts a long name in the middle, keeping its extension', () => {
+    const plain = (segs: { text: string }[]) => segs.map(x => x.text).join('');
+    expect(plain(fitName([seg('short.ts')], 20, 3, {}))).toBe('short.ts');
+    expect(plain(fitName([seg('a-very-long-component-name.tsx')], 16, 4, {}))).toBe('a-very-lo…me.tsx');
+    expect(plain(fitName([seg('abcdefgh')], 4, 0, {}))).toBe('abc…');
+  });
+
+  it('indents 2 cells a level near the root, 1 deeper', () => {
+    expect([0, 1, 2, 3, 5].map(indentOf)).toEqual([0, 2, 4, 5, 7]);
+  });
+
+  it('goes up from a file to the chain row it is under', () => {
+    mkdirSync(join(root, 'src', 'a'), { recursive: true });
+    writeFileSync(join(root, 'src', 'a', 'f.ts'), '');
+    const e = new Explorer(root);
+    e.select(join(root, 'src', 'a', 'f.ts'));
+    e.key('left', 20);
+    expect(e.current?.name).toBe('src/a');
+  });
+
   it('opens a folder at its README, else at its first file', () => {
     expect(new Explorer(root).initialFile()).toBe(join(root, 'README.md'));
     rmSync(join(root, 'README.md'));
@@ -394,6 +433,19 @@ describe('viewer in browse mode', () => {
     const key = (name: string) => any.handle({ kind: 'key', name });
     return { v, any, key, select };
   }
+
+  it('< and > narrow and widen the explorer, the document taking the rest, within bounds', () => {
+    const { any, key } = browse();
+    const cols = () => (any as unknown as { explorerCols: number }).explorerCols;
+    const before = { explorer: cols(), doc: any.layoutCols };
+    key('>');
+    expect(cols()).toBe(before.explorer + 4);
+    expect(any.layoutCols).toBe(before.doc - 4);
+    for (let i = 0; i < 40; i++) key('<');
+    expect(cols()).toBe(12);
+    for (let i = 0; i < 40; i++) key('>');
+    expect(any.layoutCols).toBe(30);
+  });
 
   it('starts with the explorer focused, j/k preview, Tab and t move the focus', () => {
     const { any, key, select } = browse();

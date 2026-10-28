@@ -17,16 +17,18 @@ export interface Config {
   icons: boolean;
   /** The widest the document is laid out, in columns; null fills the pane. */
   maxWidth: number | null;
+  /** The explorer's width in columns at start (`<` / `>` change it); null: a quarter of the window. */
+  explorerWidth: number | null;
   /** Remapped keys: the key pressed → the built-in key it acts as. */
   keys: ReadonlyMap<string, string>;
 }
 
 export const DEFAULT_CONFIG: Config = {
-  mouse: true, images: true, watch: true, restore: true, wrap: true, icons: true, maxWidth: null, keys: new Map(),
+  mouse: true, images: true, watch: true, restore: true, wrap: true, icons: true, maxWidth: null, explorerWidth: null, keys: new Map(),
 };
 
 const SWITCHES = ['mouse', 'images', 'watch', 'restore', 'wrap', 'icons'] as const;
-export const SETTINGS = [...SWITCHES, 'max-width', 'keys'];
+export const SETTINGS = [...SWITCHES, 'max-width', 'explorer-width', 'keys'];
 
 /** Keys with a name, as the input reader names them; any other key is one printable character. */
 const NAMED_KEYS = new Set(['up', 'down', 'left', 'right', 'home', 'end', 'pgup', 'pgdn', 'delete', 'escape', 'enter', 'tab', 'backspace']);
@@ -49,6 +51,7 @@ export const CONFIG_TEMPLATE = `# scribe's config. Every setting is optional; re
 # wrap = true       # false: start in no-wrap mode (w still toggles it)
 # icons = true      # false: no file-type icons in the explorer (they need a Nerd Font; scribe --health shows one)
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
+# explorer-width = 30  # the explorer's width in columns at start (default: a quarter of the window); < and > change it
 
 # [keys]            # a key = the built-in key it acts as
 # x = "q"           # x quits
@@ -100,6 +103,11 @@ export function parseConfig(text: string): Config {
   if (maxWidth !== undefined) {
     if (typeof maxWidth !== 'number' || !Number.isInteger(maxWidth) || maxWidth < 1) throw new Error('max-width must be a positive whole number of columns');
     config.maxWidth = Math.min(maxWidth, MAX_WIDTH);
+  }
+  const explorerWidth = table['explorer-width'];
+  if (explorerWidth !== undefined) {
+    if (typeof explorerWidth !== 'number' || !Number.isInteger(explorerWidth) || explorerWidth < 1) throw new Error('explorer-width must be a positive whole number of columns');
+    config.explorerWidth = explorerWidth;
   }
   const keys = table['keys'];
   if (keys !== undefined) config.keys = parseKeys(keys);
