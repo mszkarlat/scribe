@@ -585,3 +585,92 @@ describe('high-risk review fixes (2026-10-20)', () => {
     expect(any.message?.text).toBe('not a regular file: nothing to edit');
   });
 });
+
+describe('changed files only (D)', () => {
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, stdio: 'ignore' });
+  /** A repo with everything committed, then: guide.md edited, x.sh deleted, new.md added. */
+  function changed() {
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'x');
+    writeFileSync(join(root, 'docs', 'guide.md'), '# Guide, edited\n');
+    rmSync(join(root, 'docs', 'deep', 'x.sh'));
+    writeFileSync(join(root, 'new.md'), 'new\n');
+  }
+
+  it('the tree lists only the given files and the folders holding them, all open, deleted ones too', () => {
+    const t = new FileTree(root);
+    t.showOnly(['docs/deep/gone.sh', 'docs/guide.md', 'README.md']);
+    expect(names(t)).toEqual(['docs', '  deep', '    gone.sh', '  guide.md', 'README.md']);
+    t.showOnly(null);
+    expect(names(t)).toContain('file10.md');
+    expect(names(t)).toContain('  guide.md'); // folders opened meanwhile stay open
+  });
+
+  it('shows a line under the header, a coloured letter on each file, deleted files dimmed', async () => {
+    changed();
+    const e = new Explorer(root);
+    expect(await e.showChanges()).toBe('shown');
+    expect(e.rows.map(r => r.name)).toEqual(['docs', 'deep', 'x.sh', 'guide.md', 'new.md']);
+    const frame = e.render(30, 10, false, null);
+    expect(stripAnsi(frame[1]!).trimEnd()).toBe(' Changed files only (D)');
+    const row = (name: string) => frame.find(r => stripAnsi(r).includes(name))!;
+    expect(stripAnsi(row('guide.md')).endsWith(' M')).toBe(true);
+    expect(row('guide.md')).toContain(renderSegments([seg(' M', theme.explorerStatus.M)]));
+    expect(stripAnsi(row('new.md')).endsWith(' A')).toBe(true);
+    expect(row('x.sh')).toContain(sgr({ ...theme.explorerIgnored })); // deleted: dimmed
+    expect(stripAnsi(row('x.sh')).endsWith(' D')).toBe(true);
+    for (const r of frame) expect(textWidth(stripAnsi(r))).toBe(30);
+    // The banner takes a row: a click on the first tree row lands on it, not on the second.
+    e.click(2, 10);
+    expect(e.current?.name).toBe('docs');
+    e.hideChanges();
+    expect(e.rows.map(r => r.name)).toContain('file10.md');
+    expect(e.current?.name).toBe('docs'); // the cursor stays on the same path
+    expect(stripAnsi(e.render(30, 10, false, null)[1]!)).not.toContain('changed');
+  });
+
+  it('says when nothing changed, and turns itself off outside a git work tree', async () => {
+    const e = new Explorer(root);
+    expect(await e.showChanges()).toBe('not-git');
+    expect(e.showingChanges).toBe(false);
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'x');
+    expect(await e.showChanges()).toBe('shown');
+    expect(e.rows).toEqual([]);
+    expect(stripAnsi(e.render(40, 5, false, null)[1]!)).toContain('No changes against HEAD');
+  });
+
+  it('D in the viewer shows the first changed file when the one shown has none; D again lists every file', async () => {
+    changed();
+    const explorer = new Explorer(root);
+    const select = vi.fn();
+    const v = new Viewer(join(root, 'README.md'), parseMarkdown('# A\n'), { mouse: false, explorer, select, source: '# A\n' });
+    v.relayout();
+    const key = (name: string) => (v as unknown as { handle(k: object): void }).handle({ kind: 'key', name });
+    key('D');
+    await vi.waitFor(() => expect(select).toHaveBeenCalledWith(join(root, 'docs', 'deep', 'x.sh')));
+    expect(explorer.rows.some(r => r.name === 'README.md')).toBe(false);
+    key('D');
+    expect(explorer.showingChanges).toBe(false);
+    expect(explorer.rows.some(r => r.name === 'README.md')).toBe(true);
+  });
+
+  it('d and u no longer scroll half a page; J and K do', () => {
+    const source = Array.from({ length: 200 }, (_, i) => `Line ${i}.`).join('\n\n');
+    const v = new Viewer(join(root, 'README.md'), parseMarkdown(source), { mouse: false, source });
+    v.relayout();
+    const any = v as unknown as { handle(k: object): void; top: number };
+    const key = (name: string) => any.handle({ kind: 'key', name });
+    key('d');
+    expect(any.top).toBe(0);
+    key('J');
+    const half = any.top;
+    expect(half).toBeGreaterThan(0);
+    key('u');
+    expect(any.top).toBe(half);
+    key('K');
+    expect(any.top).toBe(0);
+  });
+});

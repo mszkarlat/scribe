@@ -1,7 +1,8 @@
 // The explorer pane on the left of browse mode: a cursor over the file tree, its keys, and its rows.
-import { basename, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
 import { ignoredPaths, listFiles, type FileList } from './files.js';
+import { changedFiles, type ChangedFile } from './status.js';
 import { foldName } from './finder.js';
 import { iconFor } from './icons.js';
 import { fitText, graphemes, renderSegments, sanitise, seg, segmentsWidth, textWidth, truncateSegments, type Segment, type Style } from '../style/text.js';
@@ -115,6 +116,11 @@ export class Explorer {
    */
   setRoot(root: string): void {
     this.stopListing();
+    // The changed-files mode stays on: the caller lists the new folder's changes (`showChanges`).
+    this.changing?.abort();
+    this.changing = null;
+    this.changes = null;
+    this.changesPartial = false;
     this.fileTree = new FileTree(root, this.fs);
     this.cursor = 0;
     this.scroll = 0;
@@ -144,6 +150,72 @@ export class Explorer {
     if (i >= 0) this.cursor = i;
     if (height !== undefined) this.keepVisible(height);
     return i >= 0;
+  }
+
+  /** The first file row, or null when there is none. */
+  firstFile(): string | null {
+    return this.rows.find(r => r.kind === 'file')?.path ?? null;
+  }
+
+  /** The changed-files mode (`D`): on from the request, also while its listing runs. */
+  private changesWanted = false;
+  /** Changed files by absolute path; null until listed, and with the mode off. */
+  private changes: Map<string, ChangedFile> | null = null;
+  private changesPartial = false;
+  private changing: AbortController | null = null;
+
+  get showingChanges(): boolean { return this.changesWanted; }
+
+  /**
+   * Show only the files that differ from HEAD, listed afresh on every call. 'superseded' when a
+   * later call, `hideChanges` or `setRoot` replaced this one; 'not-git' when the folder is not in a
+   * git work tree, which turns the mode off, as a failed listing does (it rethrows).
+   */
+  async showChanges(): Promise<'shown' | 'superseded' | 'not-git'> {
+    this.changing?.abort();
+    const ctl = new AbortController();
+    this.changing = ctl;
+    this.changesWanted = true;
+    let list;
+    try {
+      list = await changedFiles(this.tree.root, ctl.signal);
+    } catch (err) {
+      if (ctl.signal.aborted) return 'superseded';
+      this.hideChanges();
+      throw err;
+    }
+    if (this.changing !== ctl) return 'superseded';
+    this.changing = null;
+    if (!list) {
+      this.hideChanges();
+      return 'not-git';
+    }
+    const at = this.current?.path;
+    this.changes = new Map(list.files.map(f => [join(this.tree.root, f.path), f]));
+    this.changesPartial = list.partial;
+    this.tree.showOnly(list.files.map(f => f.path));
+    this.placeCursor(at);
+    return 'shown';
+  }
+
+  /** Show every file again; the cursor stays on the same path. */
+  hideChanges(): void {
+    this.changing?.abort();
+    this.changing = null;
+    this.changesWanted = false;
+    this.changes = null;
+    this.changesPartial = false;
+    if (!this.tree.filtered) return;
+    const at = this.current?.path;
+    this.tree.showOnly(null);
+    this.placeCursor(at);
+  }
+
+  /** The cursor on `at`, or, when that row is gone, the nearest folder above it still there (else the top). */
+  private placeCursor(at: string | undefined): void {
+    let i = -1;
+    for (let p: string | null | undefined = at; p && i < 0; p = this.tree.parentOf(p)) i = this.rows.findIndex(r => r.path === p && r.kind !== 'error');
+    this.cursor = Math.max(0, i);
   }
 
   /** Every file under the root, for the find-a-file box: listed once, again after `refresh`. */
@@ -246,12 +318,15 @@ export class Explorer {
     this.ignoring = null;
   }
 
+  /** The folder's name, and in the changed-files mode a line saying so. */
+  private get headerRows(): number { return this.changesWanted ? 2 : 1; }
+
   /** Rows available for the tree under the header. */
-  private static visible(height: number): number { return Math.max(1, height - 1); }
+  private visible(height: number): number { return Math.max(1, height - this.headerRows); }
 
   /** Scroll so the cursor is on screen. */
   private keepVisible(height: number): void {
-    const v = Explorer.visible(height);
+    const v = this.visible(height);
     if (this.cursor < this.scroll) this.scroll = this.cursor;
     if (this.cursor >= this.scroll + v) this.scroll = this.cursor - v + 1;
   }
@@ -267,12 +342,12 @@ export class Explorer {
   /** A key while the explorer has the focus; null when it is not an explorer key (the viewer handles it). */
   key(name: string, height: number): ExplorerAction | null {
     const row = this.current;
-    const page = Explorer.visible(height);
+    const page = this.visible(height);
     switch (name) {
       case 'j': case 'down': return this.moveTo(this.cursor + 1, height);
       case 'k': case 'up': return this.moveTo(this.cursor - 1, height);
-      case 'd': case 'J': return this.moveTo(this.cursor + Math.floor(page / 2), height);
-      case 'u': case 'K': return this.moveTo(this.cursor - Math.floor(page / 2), height);
+      case 'J': return this.moveTo(this.cursor + Math.floor(page / 2), height);
+      case 'K': return this.moveTo(this.cursor - Math.floor(page / 2), height);
       case 'pgdn': return this.moveTo(this.cursor + page, height);
       case 'b': case 'pgup': return this.moveTo(this.cursor - page, height);
       case 'g': case 'home': return this.moveTo(0, height);
@@ -306,12 +381,12 @@ export class Explorer {
   }
 
   /**
-   * A click on body row `row` (0-based; row 0 is the header): the cursor goes there, a folder
-   * opens or closes, a file is shown.
+   * A click on body row `row` (0-based; the header takes row 0, and row 1 too in the changed-files
+   * mode): the cursor goes there, a folder opens or closes, a file is shown.
    */
   click(row: number, height: number): ExplorerAction {
-    const i = this.scroll + row - 1;
-    if (row < 1 || i >= this.rows.length) return {};
+    const i = this.scroll + row - this.headerRows;
+    if (row < this.headerRows || i >= this.rows.length) return {};
     const r = this.rows[i]!;
     this.cursor = i;
     if (r.kind === 'dir') { if (r.open) this.tree.collapse(r.path); else this.tree.expand(r.path); }
@@ -321,7 +396,7 @@ export class Explorer {
 
   /** The wheel scrolls the list, not the cursor. */
   wheel(delta: number, height: number): void {
-    const max = Math.max(0, this.rows.length - Explorer.visible(height));
+    const max = Math.max(0, this.rows.length - this.visible(height));
     this.scroll = Math.max(0, Math.min(max, this.scroll + delta));
   }
 
@@ -333,32 +408,33 @@ export class Explorer {
     const at = this.current?.path;
     this.tree.refresh();
     this.stopListing();
-    let i = -1;
-    for (let p: string | null | undefined = at; p && i < 0; p = this.tree.parentOf(p)) i = this.rows.findIndex(r => r.path === p && r.kind !== 'error');
-    this.cursor = Math.max(0, i);
+    this.placeCursor(at);
     this.keepVisible(height);
   }
 
   /**
    * `height` rows, each exactly `width` cells: the root folder's name, then the tree. The file in
    * the viewer (`shown`) is highlighted; the cursor is drawn only while the explorer has the focus.
-   * Name search matches are marked as the document's are: yellow, the current one green.
+   * Name search matches are marked as the document's are: yellow, the current one green. In the
+   * changed-files mode a line under the header says so, each file ends in its change letter
+   * (`M A D R`), and a deleted file is dimmed.
    */
   render(width: number, height: number, focused: boolean, shown: string | null): string[] {
     const rows = this.rows;
-    const v = Explorer.visible(height);
+    const v = this.visible(height);
     // Folders closed or the window grown: never leave blank rows below while rows remain above.
     this.scroll = Math.max(0, Math.min(this.scroll, rows.length - v));
     if (this.cursor >= rows.length) this.cursor = Math.max(0, rows.length - 1);
-    const line = (text: string, style: Style): string => {
-      const fitted = fitText(text, width);
-      return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
+    const line = (text: string, style: Style, cells = width): string => {
+      const fitted = fitText(text, cells);
+      return renderSegments([seg(fitted + ' '.repeat(Math.max(0, cells - textWidth(fitted))), style)]);
     };
     const needle = foldName(this.query);
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
     const name = basename(this.tree.root);
     const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
-    for (let k = 0; k < v && k < height - 1; k++) {
+    if (this.changesWanted) out.push(line(` ${this.changesNote()}`, theme.explorerNote));
+    for (let k = 0; k < v && k < height - this.headerRows; k++) {
       const i = this.scroll + k;
       const r = rows[i];
       if (!r) { out.push(' '.repeat(width)); continue; }
@@ -369,17 +445,31 @@ export class Explorer {
         : r.kind === 'error' ? theme.explorerError
         : r.name.startsWith('.') ? theme.explorerHidden : {};
       if (r.kind !== 'error' && this.isIgnored(r.path)) style = { ...style, ...theme.explorerIgnored };
+      const change = r.kind === 'file' ? this.changes?.get(r.path) : undefined;
+      if (change?.kind === 'D') style = { ...style, ...theme.explorerIgnored };
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
-      if (focused && i === this.cursor) style = theme.explorerCursor;
+      const onCursor = focused && i === this.cursor;
+      if (onCursor) style = theme.explorerCursor;
+      // The change letter takes the last two cells (a space, the letter); the name the rest.
+      const cells = change ? Math.max(0, width - 2) : width;
+      const letter = change ? renderSegments([seg(` ${change.kind}`, onCursor ? style : theme.explorerStatus[change.kind])]) : '';
       const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);
-      if (!ranges.length && !this.icons) { out.push(line(prefix + shownName, style)); continue; }
+      if (!ranges.length && !this.icons) { out.push(line(prefix + shownName, style, cells) + letter); continue; }
       const matchStyle = r.path === this.currentMatch ? theme.searchCurrent : theme.searchMatch;
       const head = [seg(prefix, style)];
-      if (this.icons) head.push(this.iconSegment(r, style, focused && i === this.cursor));
-      out.push(markedLine([...head, ...markName(shownName, ranges, style, matchStyle)], style, width));
+      if (this.icons) head.push(this.iconSegment(r, style, onCursor));
+      out.push(markedLine([...head, ...markName(shownName, ranges, style, matchStyle)], style, cells) + letter);
     }
     while (out.length < height) out.push(' '.repeat(width));
     return out;
+  }
+
+  /** The changed-files line under the header. */
+  private changesNote(): string {
+    if (!this.changes) return 'Listing changed files…';
+    if (!this.changes.size) return 'No changes against HEAD (D)';
+    if (this.changesPartial) return `Only the first ${this.changes.size.toLocaleString('en-US')} changed files (D)`;
+    return 'Changed files only (D)';
   }
 
   /**

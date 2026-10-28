@@ -391,7 +391,7 @@ Decisions (agreed with the owner 2026-10-28):
 Order (thinnest path first, each step usable alone):
 
 1. **Done 2026-10-28.** `changedFiles` in `src/explorer/status.ts` runs `git status` through the spawn helper in `src/explorer/files.ts` (same env scrubbing, `core.fsmonitor=false`, abort, file limit) and `parseStatus` turns it into `{ path, kind, headPath? }`: `path` relative to the browsed folder, `kind` one of `M A D R`, `headPath` the repo-relative path to read from `HEAD` in step 3 (the old path for a rename, none for an added file). `--no-optional-locks` keeps git from rewriting `.git/index`, which the step 4 watcher would otherwise see as a change it caused itself. Changes that leave nothing different from HEAD (added then deleted) are dropped; `git rm --cached` on a file still on disk reads as modified; merge conflicts map to `M`, `A` or `D`. The browsed folder's place in the repo comes from `git rev-parse --show-prefix`, so the helper now keeps a last entry with no NUL after it.
-2. `tree.ts` / `pane.ts`: a filtered tree built from that path list, the banner row, status letters, dimmed deletions. `D` toggles it, snapshot on toggle, `r` refreshes. Rebind `d` / `u`. **Stop here and use it.**
+2. **Done 2026-10-28.** `FileTree.showOnly(paths)` lists the given files and their folders, all open, from the list rather than the disk (so deleted files appear), and every tree key works on it unchanged. `Explorer.showChanges` / `hideChanges` list and drop the changes (a later call supersedes one in flight, as `loadIgnored` does); a second header row reads `Changed files only (D)` (shortened from the planned wording, which a 30-column explorer cut off), `No changes against HEAD (D)` or `Listing changed files…`; each file ends in its coloured letter; deleted files are dimmed. In the viewer, `D` toggles it (showing a hidden explorer); the cursor goes to the file shown, else the first changed file, which is shown. `r` in the explorer and browsing another folder list the changes again. Picking an unchanged file with `p` lists every file again. Outside a git work tree `D` says so. `d` / `u` no longer scroll (`J` / `K` do), `d` is unbound until step 3, and the config template's remap example became `space = "J"`. Opening a deleted file shows "this file no longer exists" until step 3. **Stop here and use it.**
 3. `d`: base from `git show HEAD:path`, persistent `HEAD` hunks, flash hunks split from them. Deleted files open their `HEAD` contents.
 4. Folder watcher (`watchStatus` beside `watchFile`), with the Linux fallback.
 5. `--diff` in `src/args.ts`; help (`?`) gets a "Changes" entry for `d` / `D`; README, CHANGELOG, §5 key bindings.
@@ -467,7 +467,8 @@ Install for daily use: `npm link` from the folder gives a `scribe` command on yo
 | Key | Action |
 |---|---|
 | `j` `k` `↓` `↑` | line |
-| `d` `u` | half page |
+| `J` `K` | half page (`d` `u` until 2026-10-28) |
+| `D` | explorer: only the files changed since `HEAD` (2026-10-28) |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
 | `F` | toggle follow mode (Phase 2); turns `J` off |

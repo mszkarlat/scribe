@@ -1,5 +1,6 @@
 // The explorer's file tree: every entry of a folder (hidden ones too), folders read only when
-// they are opened, flattened into the rows that are visible.
+// they are opened, flattened into the rows that are visible. With `showOnly`, the entries come from
+// a list of files instead of the disk (the changed-files mode), so a deleted file can be listed.
 import { readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
@@ -40,6 +41,8 @@ export class FileTree {
   private readonly listings = new Map<string, Entry[] | { error: string }>();
   private readonly expanded = new Set<string>();
   private cache: TreeRow[] | null = null;
+  /** Folder path → its entries, built from `showOnly`'s files; null while listing the disk. */
+  private only: Map<string, Entry[]> | null = null;
 
   constructor(readonly root: string, private readonly fs: TreeFs = nodeFs) {}
 
@@ -68,6 +71,7 @@ export class FileTree {
   }
 
   private listing(dir: string): Entry[] | { error: string } {
+    if (this.only) return this.only.get(dir) ?? [];
     let l = this.listings.get(dir);
     if (l) return l;
     try {
@@ -115,10 +119,47 @@ export class FileTree {
     return r !== '' && !r.startsWith('..' + sep) && r !== '..';
   }
 
+  /**
+   * List only `paths` (relative to the root, `/`-separated) and the folders holding them, every
+   * folder open; null lists the disk again, the folders opened meanwhile staying open.
+   */
+  showOnly(paths: readonly string[] | null): void {
+    this.cache = null;
+    if (!paths) { this.only = null; return; }
+    const only = new Map<string, Entry[]>();
+    const add = (dir: string, entry: Entry) => {
+      const entries = only.get(dir);
+      if (entries) entries.push(entry);
+      else only.set(dir, [entry]);
+    };
+    for (const rel of paths) {
+      const parts = rel.split('/');
+      let dir = this.root;
+      for (let i = 0; i < parts.length; i++) {
+        const path = join(dir, parts[i]!);
+        const isDir = i < parts.length - 1;
+        // A folder is added once, when the first file under it is.
+        if (!isDir || !only.has(path)) add(dir, { name: parts[i]!, path, dir: isDir });
+        if (isDir) {
+          if (!only.has(path)) only.set(path, []);
+          this.expanded.add(path);
+        }
+        dir = path;
+      }
+    }
+    for (const entries of only.values()) entries.sort(compareEntries);
+    this.only = only;
+  }
+
+  /** Listing `showOnly`'s files rather than the disk. */
+  get filtered(): boolean { return this.only !== null; }
+
   /** Read the folders again (files added or removed since); open folders stay open while they exist. */
   refresh(): void {
     this.listings.clear();
     this.cache = null;
+    // Listing changed files: the caller lists them again (`showOnly`), deleted folders included.
+    if (this.only) return;
     // A folder deleted meanwhile is forgotten: if it comes back (a checkout), it comes back closed.
     for (const dir of this.expanded) {
       let isDir = false;

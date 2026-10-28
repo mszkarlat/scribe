@@ -52,7 +52,7 @@ export const CONFIG_TEMPLATE = `# scribe's config. Every setting is optional; re
 
 # [keys]            # a key = the built-in key it acts as
 # x = "q"           # x quits
-# space = "d"       # space scrolls half a page
+# space = "J"       # space scrolls half a page
 `;
 
 /** Write `CONFIG_TEMPLATE` to `path` (and its folder) unless a file is there. Whether it wrote one. */

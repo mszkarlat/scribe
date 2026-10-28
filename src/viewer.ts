@@ -88,6 +88,7 @@ const EXPLORER_HELP: HelpGroup = {
   keys: [
     ['Tab  t  o p', 'focus; hide; find a file by name'],
     ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
+    ['D', 'only the files changed since the last commit'],
   ],
 };
 
@@ -98,7 +99,7 @@ const HELP: HelpGroup[] = [
     title: 'Move',
     keys: [
       ['j k ↓ ↑', 'scroll one line'],
-      ['d u J K', 'half page, down / up'],
+      ['J K', 'half page, down / up'],
       ['space b PgDn PgUp', 'page, down / up'],
       ['g G Home End', 'top / bottom'],
       ['o [ ]', 'outline (in the file); previous / next heading'],
@@ -724,6 +725,7 @@ export class Viewer {
     if (this.explorer) {
       if (key.name === 'tab') return this.toggleFocus();
       if (key.name === 't') return this.toggleExplorer();
+      if (key.name === 'D') { void this.toggleChanges(); return; }
       // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.
       if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder('file');
       if (this.explorerFocused && this.explorerSearchKey(key.name)) return;
@@ -740,8 +742,8 @@ export class Viewer {
         return this.notify(ESC_HINT);
       case 'j': case 'down': return this.scrollTo(this.top + 1);
       case 'k': case 'up': return this.scrollTo(this.top - 1);
-      case 'd': case 'J': return this.scrollTo(this.top + Math.floor(h / 2));
-      case 'u': case 'K': return this.scrollTo(this.top - Math.floor(h / 2));
+      case 'J': return this.scrollTo(this.top + Math.floor(h / 2));
+      case 'K': return this.scrollTo(this.top - Math.floor(h / 2));
       case ' ': case 'pgdn': return this.scrollTo(this.top + h);
       case 'b': case 'pgup': return this.scrollTo(this.top - h);
       case 'g': case 'home': return this.scrollTo(0);
@@ -749,6 +751,7 @@ export class Viewer {
       case '?': this.setMode('help'); return this.paint();
       case 'F': return this.toggleFollow();
       case 'z': return this.toggleJump();
+      case 'D': return this.notify('D lists changed files when browsing a folder (scribe DIR)');
       case 'c': return this.copyAll();
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
@@ -883,6 +886,47 @@ export class Viewer {
       if (first !== this.path) this.opts.select?.(first);
     }
     void this.loadIgnored();
+    if (explorer.showingChanges) void this.listChanges();
+  }
+
+  /** `D`: show only the files that differ from HEAD in the explorer, or every file again. */
+  private async toggleChanges(): Promise<void> {
+    const explorer = this.explorer!;
+    if (explorer.showingChanges) {
+      explorer.hideChanges();
+      if (this.path) explorer.select(this.path, this.explorerHeight);
+      return this.notify('showing every file');
+    }
+    if (!this.explorerShown) this.toggleExplorer();
+    this.paint();
+    await this.listChanges();
+  }
+
+  /**
+   * List the changed files again (`D`, `r`, another folder browsed). The cursor goes to the file
+   * shown, or, when that one has no changes, to the first changed file, which is shown.
+   */
+  private async listChanges(): Promise<void> {
+    const explorer = this.explorer!;
+    let result: 'shown' | 'superseded' | 'not-git';
+    try {
+      result = await explorer.showChanges();
+    } catch (err) {
+      this.paint();
+      return this.notify(`cannot list the changed files: ${(err as Error).message}`, 4000);
+    }
+    if (result === 'superseded') return;
+    if (result === 'not-git') {
+      this.paint();
+      return this.notify('not in a git repository: no changes to show', 3000);
+    }
+    if (this.path && explorer.select(this.path, this.explorerHeight)) return this.paint();
+    const first = explorer.firstFile();
+    if (first) {
+      explorer.select(first, this.explorerHeight);
+      this.opts.select?.(first);
+    }
+    this.paint();
   }
 
   /** `h` in the explorer: browse the folder above the browsed one, as `cd ..` at `!` does. */
@@ -974,6 +1018,7 @@ export class Viewer {
     this.metaCache.clear();
     this.explorer.refresh(this.explorerHeight);
     void this.loadIgnored();
+    if (this.explorer.showingChanges) void this.listChanges();
   }
 
   /** Grey what git ignores in the explorer, once git has said what that is. */
@@ -1041,6 +1086,11 @@ export class Viewer {
     if (finder.kind === 'folder') {
       this.reroot(path);
       return this.notify(`browsing ${oneLine(basename(path))}/`, 2000, 'folder');
+    }
+    // A file with no changes, picked while only changed files are listed: list every file.
+    if (explorer.showingChanges && !explorer.select(path, this.explorerHeight)) {
+      explorer.hideChanges();
+      this.notify('showing every file');
     }
     // A file made after its folder was read is not in the tree yet: read the folders again, or
     // the cursor would stay on another file (and `e` would come back to that one).

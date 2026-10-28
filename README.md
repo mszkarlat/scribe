@@ -28,7 +28,7 @@ To try it without installing: `npx scribe-md FILE.md`.
 | Key | Action |
 |---|---|
 | `j` `k` `↓` `↑` | line |
-| `d` `u` `J` `K` | half page |
+| `J` `K` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
 | `/` `n` `N` | search (ignores case); next, previous match |
@@ -58,12 +58,13 @@ When browsing a folder:
 | `Tab` | move the keys between the explorer and the file (a click in either does the same); the divider between them turns cyan while the file has the keys |
 | `t` | hide or show the explorer (it also hides itself when the window is under 50 columns) |
 | `o` `p` | find a file by name anywhere in the folder (`o` while the explorer has the keys; with the file's keys `o` is the outline): type to narrow, `↑` `↓` to pick, `Enter` to open it (and reveal it in the explorer). In a git repo the files are git's, so what `.gitignore` ignores (`node_modules`, build output) is left out; elsewhere `.git` and `node_modules` are skipped. At most 50,000 files are listed; `r` in the explorer lists them again |
-| `j` `k` `d` `u` `J` `K` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
+| `j` `k` `J` `K` `g` `G` … | in the explorer: move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | in the explorer: open a folder (`→` on an open folder steps into it, `Enter` or `space` closes it); on a file, move the keys to it |
 | `←` | in the explorer: close a folder, or go up to the folder holding the cursor |
 | `l` | in the explorer: `cd` into a folder: a box lists every folder below the browsed one (those holding a file `o` would list), narrowed as you type; `Enter` browses the one picked, opened at its README. `cd -` at `!` comes back |
 | `h` | in the explorer: `cd ..`: browse the folder above the browsed one, opened at its README |
 | `r` | in the explorer: read the folders again (new and deleted files), and reload the file |
+| `D` | show only the files that differ from git's last commit (`HEAD`): staged, unstaged and untracked, so an agent's new files are listed too. Each file ends in a coloured letter (`M` modified, `A` added, `D` deleted, `R` renamed); deleted files stay listed, dimmed. The file shown stays if it has changes, else the first changed file is shown. `r` lists the changes again, picking a file with `p` that has none lists every file, and `D` again turns it off. Outside a git repo it says so |
 | `/` `n` `N` | in the explorer: search file and folder names (in open folders), ignoring case; next / previous match. Matches are marked as the file's are (yellow, the current one green). `Esc` ends it; a second `Esc` clears the file's search |
 
 Every other key acts on the file shown, whichever side has the keys. A search stays when another file is shown, so a term can be followed from file to file. Positions are remembered per file as usual.
@@ -95,7 +96,7 @@ icons = true      # false: no file-type icons in the explorer (they need a Nerd 
 
 [keys]            # a key = the built-in key it acts as
 x = "q"           # x quits
-space = "d"       # space scrolls half a page
+space = "J"       # space scrolls half a page
 ```
 
 A flag can only turn a preference off, so `--no-mouse` wins over `mouse = true`. `max-width` applies to piped output too, unless `--width` is given. The explorer draws a coloured [Nerd Font](https://www.nerdfonts.com) icon before each name, picked by file name or extension. Ghostty, WezTerm and kitty include the icons; in other terminals (iTerm2, Terminal.app) choose a Nerd Font, or set `icons = false`, if they show as boxes. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`. A remap applies to the document's and the explorer's keys, not while typing a search or in the outline, `q` keeps working, and `x` loses whatever it did before. Ctrl and Alt combinations are never remapped (Ctrl-C always quits). Digits cannot be remapped, since they type search-result numbers. A setting scribe does not know, or a value of the wrong kind, stops it with the file and the reason (exit status 2), so a typo never goes unnoticed.

@@ -10,7 +10,7 @@ A config file, `~/.config/scribe/config.toml` (honouring `$XDG_CONFIG_HOME`): `m
 
 `!` runs a shell command without leaving scribe, in the folder under the explorer's cursor, with `$f` set to the path under it (`rm -r "$f"` deletes the highlighted row). Its output shows in the status bar or a panel; `Esc` stops it. Afterwards the folders are read again and the file is reloaded if it changed. A `cd` is followed: a command that ends in another folder makes the explorer browse it (`cd -` goes back). `Tab` completes a program name or a file name. `Enter` on an empty prompt opens the full `$SHELL`.
 
-`J` / `K` scroll half a page, as `d` / `u` do (in the explorer, they move the cursor half a page). Every change (a save on disk, `r`, coming back from `e`) highlights the rows it touched in green for a moment; the margin markers stay.
+`J` / `K` scroll half a page (in the explorer, they move the cursor half a page). `d` and `u` no longer do: `d` and `D` are the changed-files keys, and `u` is free. Every change (a save on disk, `r`, coming back from `e`) highlights the rows it touched in green for a moment; the margin markers stay.
 
 In the explorer, `l` opens a box listing every folder below the browsed one, narrowed as you type; `Enter` browses the folder picked (a `cd`), and `h` browses the folder above (`cd ..`). Opening and closing folders in the tree moves to `→` and `←` (and `Enter` / `space`, as before).
 
@@ -23,6 +23,8 @@ The explorer is drawn a shade darker than the document: the terminal's own backg
 `scribe --config` opens the config file in `$VISUAL` / `$EDITOR`, writing it first with every setting commented out at its default when there is none.
 
 `scribe --health` checks what scribe uses (node, the config, `git`, the editor, the clipboard tool, `$SHELL`, the diagram renderer, and the terminal's images and background colour), with a sample icon to show whether the font has them. It exits with status 1 only when scribe cannot run (node too old, or a broken config).
+
+`D` shows only the files that differ from git's last commit (staged, unstaged and untracked) in the explorer, to review what an agent changed file by file, each file read whole. A line under the explorer's header says so, each file ends in a coloured letter (`M` modified, `A` added, `D` deleted, `R` renamed), and deleted files stay listed, dimmed. The file shown stays when it has changes, else the first changed file is shown. `r` in the explorer lists the changes again; `D` again lists every file.
 
 `c` copies the whole file (as on disk) to the clipboard. Jump-to-change mode moves from `C` to `z`, so `c` and `C` are not two unrelated keys.
 

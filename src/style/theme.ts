@@ -56,6 +56,8 @@ export interface Theme {
   explorerHidden: Style;
   explorerIgnored: Style;
   explorerError: Style;
+  explorerNote: Style;
+  explorerStatus: Record<'M' | 'A' | 'D' | 'R', Style>;
   explorerShown: Style;
   explorerCursor: Style;
   explorerBorder: Style;
@@ -130,6 +132,10 @@ export const theme: Theme = {
   // What .gitignore ignores: greyed, keeping a folder's colour.
   explorerIgnored: { dim: true },
   explorerError: { dim: true, italic: true },
+  // The changed-files banner under the header ("Only showing changed files").
+  explorerNote: { italic: true },
+  // A changed file's letter: normal colours, as the change markers use, for light backgrounds too.
+  explorerStatus: { M: { fg: C.yellow }, A: { fg: C.green }, D: { fg: C.red }, R: { fg: C.blue } },
   explorerShown: { fg: C.brightCyan, bold: true },
   explorerCursor: { inverse: true, bold: true },
   explorerBorder: { fg: C.brightBlack },
