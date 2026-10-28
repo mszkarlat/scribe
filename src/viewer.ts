@@ -32,7 +32,7 @@ import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, splitLines, type Hunk } from './nav/diff.js';
 import { withRemoved, type RemovedView } from './nav/removed.js';
 import { headSource } from './explorer/status.js';
-import { oneLine, type Explorer, type ExplorerFound } from './explorer/pane.js';
+import { oneLine, type Explorer } from './explorer/pane.js';
 import { Finder, folderList, type FinderKind } from './explorer/finder.js';
 import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
 import { changeMarks, changeStatus, markGlyph, markIsAddition, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
@@ -103,6 +103,7 @@ const EXPLORER_HELP: HelpGroup = {
   title: 'Explorer',
   keys: [
     ['Tab  t  o p', 'focus; hide; find a file by name'],
+    ['/ (explorer)  s', 'list only the files containing a text'],
     ['j k ← → Enter  h l', 'move; close / open a folder; cd .. / cd'],
     ['d D', 'changed files: d diffs within file, D whole file'],
     ['< >', 'narrow, widen the explorer'],
@@ -127,7 +128,7 @@ const HELP: HelpGroup[] = [
   {
     title: 'Search',
     keys: [
-      ['/ n N', 'search; next / previous match (explorer: names)'],
+      ['/ n N', 'search; next / previous match'],
       ['1-999', 'during a search: type a match\'s number to jump'],
     ],
   },
@@ -183,6 +184,9 @@ const EXPLORER_MIN_COLS = 50;
 const DOCUMENT_MIN_COLS = 30;
 /** The explorer's info strip (`m`) is shown only while it leaves the tree at least this many rows. */
 const MIN_TREE_ROWS = 8;
+/** A content search runs once typing pauses this long (ms), and from this many characters. */
+const GREP_DEBOUNCE_MS = 150;
+const GREP_MIN_CHARS = 2;
 /** Clicks closer together than this (ms) on the same spot count as a double or triple click. */
 const MULTI_CLICK_MS = 400;
 
@@ -277,8 +281,10 @@ export class Viewer {
   // Search.
   private prompt = '';
   private search: { query: string; matches: Match[]; byLine: Map<number, number[]>; current: number } | null = null;
-  /** What the open search prompt searches: the document, or (browse mode) the explorer's names. */
-  private searchTarget: 'document' | 'explorer' = 'document';
+  /** What the open search prompt searches: the document, or (browse mode) the files' contents. */
+  private searchTarget: 'document' | 'grep' = 'document';
+  /** A content search waiting for typing to pause. */
+  private grepTimer: NodeJS.Timeout | null = null;
   /** Digits of a search-result number typed so far (normal mode, search active). */
   private numberTyped = '';
 
@@ -573,6 +579,8 @@ export class Viewer {
     }
     // The kept search counts from where the new file opened, not from its top.
     if (this.search) this.setMatches(this.search.query, true);
+    // In a content search a file opens at its first match instead.
+    if (this.search && this.search.query === this.explorer?.grepQuery) this.revealFirstMatch();
     this.paint();
     if (this.headMarks) void this.loadBase();
     return true;
@@ -712,6 +720,7 @@ export class Viewer {
         this.closed = true;
         if (this.messageTimer) clearTimeout(this.messageTimer);
         if (this.escTimer) clearTimeout(this.escTimer);
+        this.cancelGrepTimer();
         this.stopFlash();
         this.stopEdgeScroll();
         this.commandRun?.stop();
@@ -845,10 +854,10 @@ export class Viewer {
       if (key.name === '<') return this.resizeExplorer(-1);
       if (key.name === '>') return this.resizeExplorer(1);
       if (key.name === 'D') { void this.toggleChanges(); return; }
+      if (key.name === 's' || (key.name === '/' && this.explorerFocused)) return this.openGrep();
       if (key.name === 'd') { void this.toggleHeadMarks(); return; }
       // `o` opens a file while the explorer has the keys; with the document's keys it is the outline.
       if (key.name === 'p' || (key.name === 'o' && this.explorerFocused)) return this.openFinder('file');
-      if (this.explorerFocused && this.explorerSearchKey(key.name)) return;
       // The explorer's own keys; any other key (q, ?, e, w ...) acts on the document as usual.
       if (this.explorerFocused && this.explorerKey(key.name)) return;
     }
@@ -856,6 +865,8 @@ export class Viewer {
     switch (key.name) {
       case 'q': return this.quit();
       case 'escape':
+        // The content search goes first: its list was narrowed last, and the document's search with it.
+        if (this.explorer?.grepQuery != null) return this.endGrep();
         if (this.selection || this.search) { this.clearSelection(); this.clearSearch(); return this.paint(); }
         // Leaving `d` / `D` comes before the markers: in `d` they are the mode's own, and go with it.
         if (this.explorer?.showingChanges) return this.showEveryFile();
@@ -875,6 +886,7 @@ export class Viewer {
       case 'z': return this.toggleJump();
       case 'D': return this.notify('D lists changed files when browsing a folder (scribe DIR)');
       case 'd': return this.notify('d marks changes against git when browsing a folder (scribe DIR)');
+      case 's': return this.notify('s searches file contents when browsing a folder (scribe DIR)');
       case 'c': return this.copyAll();
       case '}': return this.stepChange(1);
       case '{': return this.stepChange(-1);
@@ -937,47 +949,87 @@ export class Viewer {
     this.paint();
   }
 
-  /** `/`, `n`, `N` and Esc while the explorer has the keys search its names: true when taken. */
-  private explorerSearchKey(name: string): boolean {
-    const explorer = this.explorer!;
-    switch (name) {
-      case '/':
-        this.searchTarget = 'explorer';
-        this.setMode('search');
-        this.prompt = '';
-        this.paint();
-        return true;
-      case 'n': case 'N':
-        // With no name search, n / N step the document's search as they do elsewhere.
-        if (!explorer.query) return false;
-        this.showFound(explorer.query, explorer.step(name === 'n' ? 1 : -1, this.explorerHeight));
-        return true;
-      case 'escape':
-        // Esc ends a name search first, as it ends the document's: one press per thing drawn.
-        if (!explorer.query) return false;
-        explorer.clearSearch();
-        this.paint();
-        return true;
-    }
-    return false;
+  // ---- browse mode: content search ----
+
+  /** `/` in the explorer, or `s`: the content search prompt, the explorer shown. */
+  private openGrep(): void {
+    if (!this.explorerShown) this.toggleExplorer();
+    this.searchTarget = 'grep';
+    this.setMode('search');
+    this.prompt = '';
+    this.paint();
   }
 
-  /** Enter on a search prompt opened in the explorer. */
-  private findInExplorer(query: string): void {
-    const explorer = this.explorer!;
-    if (!query) { explorer.clearSearch(); return this.paint(); }
-    this.showFound(query, explorer.find(query, this.explorerHeight));
+  /**
+   * The content search prompt changed: search once typing pauses, if enough is typed. Too little
+   * typed lists every file again, so the list never shows a text the prompt no longer holds.
+   */
+  private scheduleGrep(): void {
+    this.cancelGrepTimer();
+    const text = this.prompt;
+    if ([...text].length < GREP_MIN_CHARS) {
+      const explorer = this.explorer!;
+      if (explorer.grepQuery === null) return;
+      explorer.clearGrep();
+      if (this.path) explorer.select(this.path, this.explorerHeight);
+      return;
+    }
+    this.grepTimer = setTimeout(() => {
+      this.grepTimer = null;
+      void this.runGrep(text);
+    }, GREP_DEBOUNCE_MS);
   }
 
-  /** Move to an explorer match (showing the file) and say which one it is. */
-  private showFound(query: string, found: ExplorerFound): void {
-    if (!found.total) {
-      this.explorer!.clearSearch();
-      return this.notify(`no names match "${query}" in the open folders`);
+  private cancelGrepTimer(): void {
+    if (this.grepTimer) clearTimeout(this.grepTimer);
+    this.grepTimer = null;
+  }
+
+  /**
+   * List only the files containing `text`, and search the document for it too, so the file shown
+   * opens at its first match and `n` / `N` step through it. The file shown stays if it matches,
+   * else the first match is shown.
+   */
+  private async runGrep(text: string): Promise<void> {
+    const explorer = this.explorer!;
+    this.paint(); // the note under the header says a search runs
+    let result: 'shown' | 'superseded' | 'not-git';
+    try {
+      result = await explorer.grep(text);
+    } catch (err) {
+      return this.notify(`cannot search the files: ${(err as Error).message}`, 4000);
     }
-    this.explorerAction(found.action);
-    const status = matchStatus(query, found.total, found.index);
-    this.notify(found.wrapped && found.total > 1 ? `${status}, wrapped` : status);
+    if (result === 'superseded' || this.closed) return;
+    if (result === 'not-git') return this.notify('not in a git repository: content search needs git', 3000);
+    this.setMatches(text, true);
+    if (this.path && explorer.select(this.path, this.explorerHeight)) {
+      this.revealFirstMatch();
+      return this.paint();
+    }
+    // The file shown opens at its first match when it has loaded (`open`).
+    const first = explorer.firstFile();
+    if (first) {
+      explorer.select(first, this.explorerHeight);
+      this.opts.select?.(first);
+    }
+    this.paint();
+  }
+
+  /** Esc: end the content search, the document's with it kept (a second Esc ends that). */
+  private endGrep(): void {
+    const explorer = this.explorer!;
+    this.cancelGrepTimer();
+    explorer.clearGrep();
+    if (this.path) explorer.select(this.path, this.explorerHeight);
+    this.notify(explorer.showingChanges ? 'showing every changed file' : 'showing every file');
+  }
+
+  /** The document search's first match, scrolled into view (a content search's file opening). */
+  private revealFirstMatch(): void {
+    const s = this.search;
+    if (!s || !s.matches.length) return;
+    s.current = 0;
+    this.revealLine(s.matches[0]!.line);
   }
 
   // ---- browse mode: find a file by name ----
@@ -1010,6 +1062,7 @@ export class Viewer {
     }
     void this.loadIgnored();
     if (explorer.showingChanges) void this.listChanges();
+    if (explorer.grepQuery !== null) void this.runGrep(explorer.grepQuery);
   }
 
   /** `D`: show only the files that differ from HEAD in the explorer, or every file again. */
@@ -1031,7 +1084,8 @@ export class Viewer {
     this.stopHeadMarks();
     this.explorer!.hideChanges();
     if (this.path) this.explorer!.select(this.path, this.explorerHeight);
-    this.notify('showing every file');
+    const grep = this.explorer!.grepQuery;
+    this.notify(grep === null ? 'showing every file' : `showing every file containing "${oneLine(grep)}"`);
   }
 
   /**
@@ -1234,6 +1288,7 @@ export class Viewer {
     this.explorer.refresh(this.explorerHeight);
     void this.loadIgnored();
     if (this.explorer.showingChanges) void this.listChanges();
+    if (this.explorer.grepQuery !== null) void this.runGrep(this.explorer.grepQuery);
   }
 
   /** Grey what git ignores in the explorer, once git has said what that is. */
@@ -1830,16 +1885,18 @@ export class Viewer {
     }
     if (this.mode !== 'search') return;
     this.prompt += line;
+    if (this.searchTarget === 'grep') this.scheduleGrep();
     this.paint();
   }
 
   private searchKey(key: Key & { kind: 'key' }): void {
-    if (key.name === 'escape') { this.mode = 'normal'; return this.paint(); }
+    const grep = this.searchTarget === 'grep';
+    // Esc closes the prompt: in a content search the files found so far stay listed (Esc again ends it).
+    if (key.name === 'escape') { this.cancelGrepTimer(); this.mode = 'normal'; return this.paint(); }
     if (key.name === 'enter') {
       this.mode = 'normal';
       const q = this.prompt;
-      // Opened in the explorer, but the window may have narrowed since and hidden it.
-      if (this.searchTarget === 'explorer' && this.explorerFocused) return this.findInExplorer(q);
+      if (grep) return this.submitGrep(q);
       if (!q) { this.clearSearch(); return this.paint(); }
       this.setMatches(q, true);
       if (!this.search!.matches.length) {
@@ -1848,14 +1905,33 @@ export class Viewer {
       }
       return this.reveal();
     }
-    if (key.name === 'backspace') { this.prompt = [...this.prompt].slice(0, -1).join(''); return this.paint(); }
+    if (key.name === 'backspace') {
+      this.prompt = [...this.prompt].slice(0, -1).join('');
+      if (grep) this.scheduleGrep();
+      return this.paint();
+    }
     if (key.ctrl) {
-      if (key.name === 'u') { this.prompt = ''; this.paint(); }
+      if (key.name === 'u') {
+        this.prompt = '';
+        if (grep) this.scheduleGrep();
+        this.paint();
+      }
       return;
     }
     if (key.alt || key.name.length !== 1) return;
     this.prompt += key.name;
+    if (grep) this.scheduleGrep();
     this.paint();
+  }
+
+  /** Enter on the content search prompt: search now, however short the text; nothing typed ends the search. */
+  private submitGrep(text: string): void {
+    this.cancelGrepTimer();
+    if (!text) {
+      if (this.explorer!.grepQuery !== null) return this.endGrep();
+      return this.paint();
+    }
+    void this.runGrep(text);
   }
 
   /** (Re)compute matches; `fresh` picks the first match from the top of the screen. */
@@ -2319,7 +2395,8 @@ export class Viewer {
     const cols = this.screen.cols;
     if (this.mode === 'search') {
       // Keep the end of a long query (where the typing happens) on screen; the plain cell is the cursor.
-      const text = '/' + fitTail(this.prompt, cols - 2);
+      const label = this.searchTarget === 'grep' ? 'grep: ' : '/';
+      const text = label + fitTail(this.prompt, cols - label.length - 1);
       const segs = [seg(text, theme.statusKey), seg(' ', PLAIN), seg(' '.repeat(Math.max(0, cols - textWidth(text) - 1)), theme.statusBar)];
       return truncateCells(renderSegments(segs), cols);
     }

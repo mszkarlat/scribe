@@ -3,7 +3,7 @@ import { basename, join, relative, sep } from 'node:path';
 import { FileTree, nodeFs, type TreeFs, type TreeRow } from './tree.js';
 import { ignoredPaths, listFiles, type FileList } from './files.js';
 import { changedFiles, type ChangedFile } from './status.js';
-import { foldName } from './finder.js';
+import { grepFiles } from './grep.js';
 import { iconFor } from './icons.js';
 import { fitText, graphemes, renderSegments, sanitise, seg, segmentsWidth, textWidth, truncateSegments, type Segment, type Style } from '../style/text.js';
 import { theme } from '../style/theme.js';
@@ -16,68 +16,12 @@ export interface ExplorerAction {
   focusViewer?: boolean;
 }
 
-/** Where a search in the explorer landed: match `index` of `total` (0 when nothing matches). */
-export interface ExplorerFound {
-  action: ExplorerAction;
-  index: number;
-  total: number;
-  /** The step went past the last (or first) match and came round. */
-  wrapped: boolean;
-}
-
 /**
  * A name as one row: control characters removed (ESC included), and line breaks and tabs, which
  * `sanitise` keeps for documents, shown as `?` (a newline would push every row below it down).
  */
 export function oneLine(name: string): string {
   return sanitise(name).replace(/[\t\n\r]/g, '?');
-}
-
-/**
- * The cell ranges of `name` (as drawn) that contain `needle` (already folded), compared as the
- * search compares names: each grapheme folded, so a range never splits a character.
- */
-export function matchCells(name: string, needle: string): [number, number][] {
-  if (!needle) return [];
-  const gs = graphemes(name);
-  let folded = '';
-  const graphemeAt: number[] = []; // folded index -> grapheme index
-  const cellOf: number[] = []; // grapheme index -> its first cell
-  let cell = 0;
-  gs.forEach((g, gi) => {
-    const f = foldName(g.g);
-    for (let c = 0; c < f.length; c++) graphemeAt.push(gi);
-    folded += f;
-    cellOf.push(cell);
-    cell += g.w;
-  });
-  cellOf.push(cell);
-  const out: [number, number][] = [];
-  for (let at = folded.indexOf(needle); at >= 0; at = folded.indexOf(needle, at + needle.length)) {
-    const first = graphemeAt[at]!;
-    const last = graphemeAt[at + needle.length - 1]!;
-    out.push([cellOf[first]!, cellOf[last + 1]!]);
-  }
-  return out;
-}
-
-/** `name` cut into segments: the cells in `ranges` take `matchStyle`, the rest `style`. */
-function markName(name: string, ranges: readonly [number, number][], style: Style, matchStyle: Style): Segment[] {
-  const out: Segment[] = [];
-  let cell = 0;
-  let k = 0;
-  let text = '';
-  let inMatch = false;
-  for (const g of graphemes(name)) {
-    while (k < ranges.length && cell >= ranges[k]![1]) k++;
-    const now = k < ranges.length && cell >= ranges[k]![0];
-    if (now !== inMatch && text) { out.push(seg(text, inMatch ? matchStyle : style)); text = ''; }
-    inMatch = now;
-    text += g.g;
-    cell += g.w;
-  }
-  if (text) out.push(seg(text, inMatch ? matchStyle : style));
-  return out;
 }
 
 /** Segments drawn exactly `width` cells wide: cut with '…' or padded, in the row's `style`. */
@@ -167,7 +111,8 @@ export class Explorer {
     this.cursor = 0;
     this.scroll = 0;
     this.ignored = new Set();
-    this.clearSearch();
+    // A content search stays on too (`stopListing` stopped a run): the caller searches the new folder (`grep`).
+    this.grepHits = null;
   }
 
   get rows(): TreeRow[] { return this.tree.rows(); }
@@ -244,8 +189,7 @@ export class Explorer {
       byPath: new Map(list.files.map(f => [join(this.tree.root, f.path), f])),
       partial: list.partial,
     };
-    this.tree.showOnly(list.files.map(f => f.path));
-    this.placeCursor(at);
+    this.applyFilter(at);
     return 'shown';
   }
 
@@ -255,9 +199,80 @@ export class Explorer {
     this.changing = null;
     this.changesWanted = false;
     this.changes = null;
-    if (!this.tree.filtered) return;
+    this.applyFilter(this.current?.path);
+  }
+
+  /** The content search (`/`): the text searched for; null with none. */
+  private grepText: string | null = null;
+  /** The last search's matching files: relative paths, and lines matched by absolute path. Kept while the next search runs. */
+  private grepHits: { paths: string[]; counts: Map<string, number>; partial: boolean } | null = null;
+  private grepping: AbortController | null = null;
+
+  /** The text the explorer is filtered by; null with no content search. */
+  get grepQuery(): string | null { return this.grepText; }
+
+  /** Lines of `path` (absolute) that contain the searched text; undefined when it has none, or there is no search. */
+  countOf(path: string): number | undefined {
+    return this.grepHits?.counts.get(path);
+  }
+
+  /**
+   * List only the files that contain `text`, within the changed files in `d` / `D`. 'superseded'
+   * when a later call, `clearGrep` or `setRoot` replaced this one; 'not-git' when the folder is
+   * not in a git work tree, which ends the search, as a failed one does (it rethrows).
+   */
+  async grep(text: string): Promise<'shown' | 'superseded' | 'not-git'> {
+    this.grepping?.abort();
+    const ctl = new AbortController();
+    this.grepping = ctl;
+    this.grepText = text;
+    let result;
+    try {
+      result = await grepFiles(this.tree.root, text, ctl.signal);
+    } catch (err) {
+      if (ctl.signal.aborted) return 'superseded';
+      this.clearGrep();
+      throw err;
+    }
+    if (this.grepping !== ctl) return 'superseded';
+    this.grepping = null;
+    if (!result) {
+      this.clearGrep();
+      return 'not-git';
+    }
     const at = this.current?.path;
-    this.tree.showOnly(null);
+    this.grepHits = {
+      paths: result.hits.map(h => h.path),
+      counts: new Map(result.hits.map(h => [join(this.tree.root, h.path), h.count])),
+      partial: result.partial,
+    };
+    this.applyFilter(at);
+    return 'shown';
+  }
+
+  /** End the content search: the files the pane listed before it are listed again. */
+  clearGrep(): void {
+    this.grepping?.abort();
+    this.grepping = null;
+    this.grepText = null;
+    this.grepHits = null;
+    this.applyFilter(this.current?.path);
+  }
+
+  /** The files listed: the changed files and the search's matches, each narrowing the other; null lists the disk. */
+  private filterPaths(): string[] | null {
+    const changed = this.changes ? [...this.changes.byPath.values()].map(f => f.path) : null;
+    if (!this.grepHits) return changed;
+    if (!changed) return this.grepHits.paths;
+    const listed = new Set(changed);
+    return this.grepHits.paths.filter(p => listed.has(p));
+  }
+
+  /** List what the filters leave, the cursor staying on `at` (or the nearest folder above it still listed). */
+  private applyFilter(at: string | undefined): void {
+    const paths = this.filterPaths();
+    if (!paths && !this.tree.filtered) return;
+    this.tree.showOnly(paths);
     this.placeCursor(at);
   }
 
@@ -280,45 +295,6 @@ export class Explorer {
     // A failed listing is not kept: the next `p` tries again.
     listing.catch(() => { if (this.fileList === listing) this.fileList = null; });
     return listing;
-  }
-
-  /** The explorer's search term (`/` while it has the focus); '' when there is none. */
-  query = '';
-  /** The row the last `/`, `n` or `N` landed on: its matches are drawn as the current match. */
-  private currentMatch: string | null = null;
-
-  /** End the name search: nothing is matched or drawn. */
-  clearSearch(): void {
-    this.query = '';
-    this.currentMatch = null;
-  }
-
-  /** `/` in the explorer: search names for `query` and move to the first match after the cursor. */
-  find(query: string, height: number): ExplorerFound {
-    this.query = query;
-    return this.step(1, height);
-  }
-
-  /**
-   * `n` / `N`: move to the next / previous row whose name contains the query, ignoring case,
-   * wrapping round. Only rows on the tree are searched: closed folders are not read.
-   */
-  step(dir: 1 | -1, height: number): ExplorerFound {
-    const needle = foldName(this.query);
-    const matches: number[] = [];
-    this.rows.forEach((r, i) => {
-      if (r.kind !== 'error' && foldName(r.name).includes(needle)) matches.push(i);
-    });
-    if (!needle || !matches.length) {
-      this.currentMatch = null;
-      return { action: {}, index: -1, total: 0, wrapped: false };
-    }
-    let k = dir > 0 ? matches.findIndex(i => i > this.cursor) : matches.findLastIndex(i => i < this.cursor);
-    const wrapped = k < 0;
-    if (wrapped) k = dir > 0 ? 0 : matches.length - 1;
-    this.currentMatch = this.rows[matches[k]!]!.path;
-    const action = this.moveTo(matches[k]!, height);
-    return { action, index: k, total: matches.length, wrapped };
   }
 
   /** What git ignores under the root (relative paths), drawn dim; empty until `loadIgnored`. */
@@ -366,10 +342,13 @@ export class Explorer {
     this.fileList = null;
     this.ignoring?.abort();
     this.ignoring = null;
+    // The search's text stays: the caller searches again (`grep`) when it reads the folders again.
+    this.grepping?.abort();
+    this.grepping = null;
   }
 
-  /** The folder's name, and in the changed-files mode a line saying so. */
-  private get headerRows(): number { return this.changesWanted ? 2 : 1; }
+  /** The folder's name, and in the changed-files mode or a content search a line saying so. */
+  private get headerRows(): number { return this.changesWanted || this.grepText !== null ? 2 : 1; }
 
   /** Rows available for the tree under the header. */
   private visible(height: number): number { return Math.max(1, height - this.headerRows); }
@@ -472,9 +451,8 @@ export class Explorer {
   /**
    * `height` rows, each exactly `width` cells: the root folder's name, then the tree. The file in
    * the viewer (`shown`) is highlighted; the cursor is drawn only while the explorer has the focus.
-   * Name search matches are marked as the document's are: yellow, the current one green. In the
-   * changed-files mode a line under the header says so, each file ends in its change letter
-   * (`M A D R`), and a deleted file is dimmed.
+   * In the changed-files mode or a content search a line under the header says so; a file ends in
+   * its count of matching lines and its change letter (`M A D R`), and a deleted file is dimmed.
    */
   render(width: number, height: number, focused: boolean, shown: string | null): string[] {
     const rows = this.rows;
@@ -486,11 +464,10 @@ export class Explorer {
       const fitted = fitText(text, width);
       return renderSegments([seg(fitted + ' '.repeat(Math.max(0, width - textWidth(fitted))), style)]);
     };
-    const needle = foldName(this.query);
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
     const name = basename(this.tree.root);
     const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
-    if (this.changesWanted && height >= 2) out.push(line(` ${this.changesNote()}`, theme.explorerNote));
+    if (this.headerRows === 2 && height >= 2) out.push(line(` ${this.filterNote()}`, theme.explorerNote));
     for (let k = 0; k < v && k < height - this.headerRows; k++) {
       const i = this.scroll + k;
       const r = rows[i];
@@ -507,19 +484,34 @@ export class Explorer {
       if (r.kind === 'file' && r.path === shown) style = theme.explorerShown;
       const onCursor = focused && i === this.cursor;
       if (onCursor) style = theme.explorerCursor;
-      // The change letter takes the last two cells (a space, the letter); the name the rest.
-      const cells = change ? Math.max(0, width - 2) : width;
-      const letter = change ? renderSegments([seg(` ${change.kind}`, onCursor ? style : theme.explorerStatus[change.kind])]) : '';
-      const ranges = r.kind === 'error' ? [] : matchCells(shownName, needle);
-      const matchStyle = r.path === this.currentMatch ? theme.searchCurrent : theme.searchMatch;
+      // The count and the change letter take the last cells (each after a space); the name the rest.
+      const count = r.kind === 'file' ? this.grepHits?.counts.get(r.path) : undefined;
+      const tail: Segment[] = [];
+      if (count !== undefined) tail.push(seg(` ${count}`, onCursor ? style : theme.explorerNote));
+      if (change) tail.push(seg(` ${change.kind}`, onCursor ? style : theme.explorerStatus[change.kind]));
+      const cells = Math.max(0, width - segmentsWidth(tail));
       const head = [seg(prefix, style)];
       if (this.icons) head.push(this.iconSegment(r, style, onCursor));
       const room = cells - segmentsWidth(head);
-      const nameSegs = fitName(markName(shownName, ranges, style, matchStyle), room, r.kind === 'file' ? extensionCells(shownName) : 0, style);
-      out.push(markedLine([...head, ...nameSegs], style, cells) + letter);
+      const nameSegs = fitName([seg(shownName, style)], room, r.kind === 'file' ? extensionCells(shownName) : 0, style);
+      out.push(markedLine([...head, ...nameSegs], style, cells) + (tail.length ? renderSegments(tail) : ''));
     }
     while (out.length < height) out.push(' '.repeat(width));
     return out;
+  }
+
+  /** The line under the header: the content search's, else the changed-files mode's. */
+  private filterNote(): string {
+    if (this.grepText === null) return this.changesNote();
+    const text = `"${oneLine(this.grepText)}"`;
+    const kind = this.changesWanted ? 'changed ' : '';
+    if (!this.grepHits) return `Searching ${kind}files for ${text}…`;
+    const count = this.filterPaths()?.length ?? 0;
+    const busy = this.grepping ? '…' : '';
+    if (!count) return `No ${kind}files contain ${text}${busy}`;
+    const limit = this.grepHits.partial ? 'the first ' : '';
+    const noun = count === 1 ? 'file' : 'files';
+    return `${text} in ${limit}${count.toLocaleString('en-US')} ${kind}${noun}${busy}`;
   }
 
   /** The changed-files line under the header. */

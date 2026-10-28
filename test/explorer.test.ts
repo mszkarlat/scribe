@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
-import { Explorer, fitName, indentOf, matchCells } from '../src/explorer/pane.js';
+import { Explorer, fitName, indentOf } from '../src/explorer/pane.js';
+import { parseGrepCounts } from '../src/explorer/grep.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
 import { Finder, folderList } from '../src/explorer/finder.js';
@@ -149,38 +150,6 @@ describe('explorer pane', () => {
     expect(e.key(' ', 20)).toEqual({ focusViewer: true });
   });
 
-  it('searches names on the tree, ignoring case, and n / N wrap round', () => {
-    const e = new Explorer(root);
-    // Rows: .git, docs, .env, file2.md, file10.md, README.md
-    expect(e.find('FILE', 20)).toEqual({ action: { preview: join(root, 'file2.md') }, index: 0, total: 2, wrapped: false });
-    expect(e.step(1, 20).action).toEqual({ preview: join(root, 'file10.md') });
-    expect(e.step(1, 20)).toMatchObject({ index: 0, wrapped: true });
-    expect(e.step(-1, 20)).toMatchObject({ index: 1, wrapped: true });
-    // Closed folders are not searched; opened, their entries are.
-    expect(e.find('guide', 20).total).toBe(0);
-    e.tree.expand(join(root, 'docs'));
-    expect(e.find('guide', 20).action).toEqual({ preview: join(root, 'docs', 'guide.md') });
-  });
-
-  it('marks name matches as the document marks its own: yellow, the current one green', () => {
-    const e = new Explorer(root);
-    e.find('FILE', 20);
-    const rows = e.render(30, 10, true, null);
-    const current = rows.find(r => stripAnsi(r).includes('file2.md'))!;
-    const other = rows.find(r => stripAnsi(r).includes('file10.md'))!;
-    expect(current).toContain(`${sgr(theme.searchCurrent)}file${RESET}`);
-    expect(other).toContain(`${sgr(theme.searchMatch)}file${RESET}`);
-    for (const r of rows) expect(stripAnsi(r)).toHaveLength(30);
-    e.clearSearch();
-    expect(e.render(30, 10, true, null).join('')).not.toContain(sgr(theme.searchMatch));
-  });
-
-  it('finds match cells by grapheme, folded as the search folds', () => {
-    expect(matchCells('Read README', 'read')).toEqual([[0, 4], [5, 9]]);
-    expect(matchCells('日本file', 'file')).toEqual([[4, 8]]);
-    expect(matchCells('x', '')).toEqual([]);
-  });
-
   it('keeps the cursor on screen and draws exactly the width asked for', () => {
     for (let i = 0; i < 30; i++) writeFileSync(join(root, `f${String(i).padStart(2, '0')}-${'long'.repeat(5)}.md`), '');
     const e = new Explorer(root);
@@ -214,12 +183,11 @@ describe('explorer pane', () => {
     expect(new Explorer(root).render(30, 10, false, null).join('')).not.toContain('\ue609');
   });
 
-  it('paints every cell of a row on the darker sidebar background, search matches keeping theirs', () => {
+  it('paints every cell of a row on the darker sidebar background', () => {
     expect(sidebarBackground('#1a1b26')).toBe('\x1b[48;2;21;22;30m'); // 80% of tokyonight's background
     expect(sidebarBackground('#000000')).toBeNull(); // nothing darker than black
     expect(sidebarBackground(null)).toBeNull(); // the terminal did not say
     const e = new Explorer(root, { icons: true });
-    e.find('read', 10);
     const bg = sidebarBackground('#1a1b26')!;
     for (const row of e.render(30, 10, true, null)) {
       const tinted = onBackground(row, bg);
@@ -229,7 +197,6 @@ describe('explorer pane', () => {
       for (const part of parts.slice(1, -1)) expect(part.startsWith(bg)).toBe(true);
       expect(parts.at(-1)).toBe('');
     }
-    expect(onBackground(e.render(30, 10, true, null).join(''), bg)).toContain(sgr(theme.searchCurrent));
   });
 
   it('keys act on the cursor in view after the wheel scrolled it away', () => {
@@ -262,15 +229,13 @@ describe('explorer pane', () => {
 });
 
 describe('re-rooting (a cd at the ! prompt)', () => {
-  it('browses the new folder from the top, every folder closed, no search', () => {
+  it('browses the new folder from the top, every folder closed', () => {
     const e = new Explorer(root);
     e.tree.expand(join(root, 'docs'));
-    e.find('guide', 20);
     e.setRoot(join(root, 'docs'));
     expect(e.tree.root).toBe(join(root, 'docs'));
     expect(e.rows.map(r => r.name)).toEqual(['deep', 'guide.md']);
     expect(e.current?.name).toBe('deep');
-    expect(e.query).toBe('');
   });
 });
 
@@ -499,31 +464,6 @@ describe('viewer in browse mode', () => {
     // The kept search counts from where the file opened, not from its top.
     const s = any.search as unknown as { matches: { line: number }[]; current: number };
     expect(s.matches[s.current]!.line).toBeGreaterThanOrEqual(any.top);
-  });
-
-  it('/ in the explorer searches its names and shows the match; the document search is kept apart', () => {
-    const { any, key, select } = browse();
-    key('tab');
-    key('/'); for (const c of 'paragraph') key(c); key('enter');
-    key('tab'); // back to the explorer
-    key('/'); for (const c of 'readme') key(c); key('enter');
-    expect(select).toHaveBeenLastCalledWith(join(root, 'README.md'));
-    expect(any.search?.matches.length).toBe(80);
-    key('/'); for (const c of 'file') key(c); key('enter');
-    expect(select).toHaveBeenLastCalledWith(join(root, 'file2.md'));
-    key('n');
-    expect(select).toHaveBeenLastCalledWith(join(root, 'file10.md'));
-    // With the explorer's search ended, n steps the document's search again.
-    const explorer = (any as unknown as { explorer: Explorer }).explorer;
-    key('escape');
-    expect(explorer.query).toBe('');
-    expect(any.search?.matches.length).toBe(80); // Esc ended only the name search
-    const doc = any.search as unknown as { current: number };
-    const before = doc.current;
-    const calls = select.mock.calls.length;
-    key('n');
-    expect(doc.current).toBe(before + 1);
-    expect(select.mock.calls.length).toBe(calls);
   });
 
   it('p finds a file anywhere: Enter shows it, reveals it in the tree and gives the keys to the viewer', async () => {
@@ -907,5 +847,92 @@ describe('changes against HEAD (d)', () => {
     const saved = edited.replace('Paragraph 110.', 'Paragraph 110, edited.');
     v.update(parseMarkdown(saved), saved);
     expect((any as unknown as { top: number }).top).toBeGreaterThan(50);
+  });
+});
+
+describe('content search (/ in the explorer, s)', () => {
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root, stdio: 'ignore' });
+  /** A repo: guide.md and README.md hold "needle" (README twice), and an ignored file does too. */
+  function repo() {
+    writeFileSync(join(root, 'docs', 'guide.md'), '# Guide\n\nA Needle here.\n');
+    writeFileSync(join(root, 'README.md'), '# Read me\n\nneedle one\n\nneedle two\n');
+    writeFileSync(join(root, '.gitignore'), 'skip.log\n');
+    writeFileSync(join(root, 'skip.log'), 'needle\n');
+    rmSync(join(root, '.git'), { recursive: true });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'x');
+  }
+
+  it('reads git grep counts, a path holding a newline included', () => {
+    expect(parseGrepCounts(['a.md', '2\nsub/b\nc.ts', '13\n'])).toEqual([{ path: 'a.md', count: 2 }, { path: 'sub/b\nc.ts', count: 13 }]);
+    expect(parseGrepCounts([])).toEqual([]);
+  });
+
+  it('lists only the files containing the text, ignoring case and ignored files, each with its count', async () => {
+    repo();
+    const e = new Explorer(root);
+    expect(await e.grep('NEEDLE')).toBe('shown');
+    expect(e.rows.map(r => r.name)).toEqual(['docs', 'guide.md', 'README.md']);
+    const frame = e.render(30, 10, false, null).map(stripAnsi);
+    expect(frame[1]!.trimEnd()).toBe(' "NEEDLE" in 2 files');
+    expect(frame.find(r => r.includes('README.md'))!.trimEnd().endsWith(' 2')).toBe(true);
+    expect(frame.find(r => r.includes('guide.md'))!.trimEnd().endsWith(' 1')).toBe(true);
+    e.clearGrep();
+    expect(e.grepQuery).toBeNull();
+    expect(e.rows.map(r => r.name)).toContain('file10.md');
+  });
+
+  it('within d / D searches only the changed files, and leaving D keeps the search', async () => {
+    repo();
+    writeFileSync(join(root, 'docs', 'guide.md'), '# Guide\n\nA needle, edited.\n');
+    const e = new Explorer(root);
+    await e.grep('needle');
+    await e.showChanges();
+    expect(e.rows.map(r => r.name)).toEqual(['docs', 'guide.md']);
+    expect(stripAnsi(e.render(40, 10, false, null)[1]!)).toContain('"needle" in 1 changed file');
+    e.hideChanges();
+    expect(e.rows.map(r => r.name)).toEqual(['docs', 'guide.md', 'README.md']);
+  });
+
+  it('says so outside a git work tree', async () => {
+    rmSync(join(root, '.git'), { recursive: true });
+    const e = new Explorer(root);
+    expect(await e.grep('needle')).toBe('not-git');
+    expect(e.grepQuery).toBeNull();
+  });
+
+  it('/ in the explorer searches as you type: the file shown opens at its first match, n steps it, Esc ends the search first', async () => {
+    repo();
+    const explorer = new Explorer(root);
+    const select = vi.fn();
+    const source = '# A\n\nnothing\n';
+    const v = new Viewer(join(root, 'file2.md'), parseMarkdown(source), { mouse: false, explorer, select, source });
+    v.relayout();
+    const any = v as unknown as { handle(k: object): void; search: { query: string } | null; mode: string };
+    const key = (name: string) => any.handle({ kind: 'key', name });
+    key('/');
+    for (const c of 'needle') key(c);
+    // The file shown has no match: the first file that has one is shown.
+    await vi.waitFor(() => expect(select).toHaveBeenCalledWith(join(root, 'docs', 'guide.md')));
+    expect(any.mode).toBe('search'); // still typing
+    expect(any.search?.query).toBe('needle');
+    // The file opens at its first match, wherever it was left.
+    const guide = '# Guide\n\n' + Array.from({ length: 60 }, (_, i) => `Line ${i}.`).join('\n\n') + '\n\nA needle here.\n';
+    v.open(join(root, 'docs', 'guide.md'), parseMarkdown(guide), guide, { line: 0, row: 0, rows: 1 });
+    const found = any.search as unknown as { matches: { line: number }[]; current: number };
+    expect(found.current).toBe(0);
+    expect((any as unknown as { top: number }).top).toBeGreaterThan(0);
+    // Backspaced below two characters, every file is listed again.
+    for (let i = 0; i < 5; i++) key('backspace');
+    expect(explorer.grepQuery).toBeNull();
+    for (const c of 'eedle') key(c);
+    await vi.waitFor(() => expect(explorer.grepQuery).toBe('needle'));
+    key('enter');
+    key('escape'); // ends the content search
+    expect(explorer.grepQuery).toBeNull();
+    expect(any.search?.query).toBe('needle'); // the document's search stays
+    key('escape');
+    expect(any.search).toBeNull();
   });
 });
