@@ -37,17 +37,25 @@ pub struct Screen {
 
 impl Screen {
     pub fn enter(mouse: bool) -> io::Result<Screen> {
+        let mut screen = Screen {
+            mouse,
+            active: false,
+        };
+        screen.resume()?;
+        Ok(screen)
+    }
+
+    /// Take the terminal (again, after a child had it): raw mode, the alternate screen, the modes.
+    pub fn resume(&mut self) -> io::Result<()> {
         crossterm::terminal::enable_raw_mode()?;
-        let mouse_on = if mouse { MOUSE_ON } else { "" };
+        let mouse_on = if self.mouse { MOUSE_ON } else { "" };
         let mut out = io::stdout().lock();
         out.write_all(format!("{ALT_ON}{CURSOR_HIDE}{PASTE_ON}{mouse_on}{CLEAR}").as_bytes())?;
         out.flush()?;
-        MOUSE.store(mouse, Ordering::SeqCst);
+        MOUSE.store(self.mouse, Ordering::SeqCst);
         ACTIVE.store(true, Ordering::SeqCst);
-        Ok(Screen {
-            mouse,
-            active: true,
-        })
+        self.active = true;
+        Ok(())
     }
 
     /// Put the terminal back; `extra` is written first (deleting images, say).

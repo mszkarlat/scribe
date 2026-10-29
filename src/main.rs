@@ -72,7 +72,7 @@ fn run(argv: &[String]) -> Result<(), Failure> {
         return Err(Failure::new(USAGE, 2));
     }
     let highlighter = Arc::new(Highlighter::new());
-    let doc = read_document(&args, from_stdin, &highlighter)?;
+    let (doc, source) = read_document(&args, from_stdin, &highlighter)?;
     if !io::stdout().is_terminal() {
         return print_piped(&doc, &args, &highlighter);
     }
@@ -91,8 +91,9 @@ fn run(argv: &[String]) -> Result<(), Failure> {
     let options = ViewerOptions {
         mouse: args.mouse,
         restore: args.restore,
+        watch: args.watch,
     };
-    let leftovers = run_viewer(doc, &name, path, highlighter, &options)
+    let leftovers = run_viewer(doc, source, &name, path, highlighter, &options)
         .map_err(|e| Failure::new(format!("scribe: {e}"), 1))?;
     for warning in leftovers.warnings {
         eprintln!("{}", sanitise(&warning));
@@ -110,14 +111,19 @@ fn stdin_has_input() -> bool {
     kind.is_fifo() || kind.is_file()
 }
 
-fn read_document(args: &Args, from_stdin: bool, highlighter: &Highlighter) -> Result<Doc, Failure> {
+/// The document and the text it was parsed from.
+fn read_document(
+    args: &Args,
+    from_stdin: bool,
+    highlighter: &Highlighter,
+) -> Result<(Doc, String), Failure> {
     if from_stdin {
         let mut source = String::new();
         io::stdin()
             .read_to_string(&mut source)
             .map_err(|e| Failure::new(format!("scribe: cannot read stdin: {e}"), 1))?;
         // No name to go by: stdin is markdown.
-        return Ok(parse_markdown(&source));
+        return Ok((parse_markdown(&source), source));
     }
     let target = args.file.as_deref().unwrap_or(".");
     let path = Path::new(target);
@@ -131,10 +137,9 @@ fn read_document(args: &Args, from_stdin: bool, highlighter: &Highlighter) -> Re
     }
     let bytes = std::fs::read(path)
         .map_err(|e| Failure::new(format!("scribe: cannot read {target}: {e}"), 1))?;
-    let source = String::from_utf8_lossy(&bytes);
-    Ok(parse_file(path, &source, |ext| {
-        highlighter.knows_extension(ext)
-    }))
+    let source = String::from_utf8_lossy(&bytes).into_owned();
+    let doc = parse_file(path, &source, |ext| highlighter.knows_extension(ext));
+    Ok((doc, source))
 }
 
 /// The width piped output wraps to: `--width` as given, else `$COLUMNS` (capped), else 80.

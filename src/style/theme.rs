@@ -153,3 +153,20 @@ pub mod code {
     };
     pub const VARIABLE: Style = Style::PLAIN;
 }
+
+// Change markers, in the first margin cell: normal (not bright) green and red, which keep their
+// contrast on light backgrounds as well as dark ones.
+pub const CHANGE_MARK: Style = fg(2);
+pub const DELETE_MARK: Style = fg(1);
+/// The brief highlight of the rows a change touched.
+pub const CHANGE_FLASH: Style = Style {
+    fg: Some(0),
+    bg: Some(2),
+    ..Style::PLAIN
+};
+/// The change `{` / `}` last went to, when the terminal does not report its background: grey,
+/// the text keeping its colours.
+pub const CHANGE_CURRENT: Style = Style {
+    bg: Some(BRIGHT_BLACK),
+    ..Style::PLAIN
+};

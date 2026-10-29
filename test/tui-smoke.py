@@ -163,6 +163,14 @@ def read_once(wait):
     out += data
     term.feed(data)
     return True
+_exits = {}
+def waitpid(p, flags=0):
+    """os.waitpid that remembers what it collected: asking again about a process already collected
+    (alive() collects a scribe that quit early) gives the same status instead of failing."""
+    if p in _exits: return (p, _exits[p])
+    got, st = os.waitpid(p, flags)
+    if got: _exits[p] = st
+    return (got, st)
 def drain(t):
     end = time.time() + t
     while time.time() < end:
@@ -228,13 +236,13 @@ def nav_quit():
     key(b'q', 0.5)
     end = time.time() + 5
     while time.time() < end:
-        done, st = os.waitpid(pid, os.WNOHANG)
+        done, st = waitpid(pid, os.WNOHANG)
         if done: return (st >> 8) == 0
         time.sleep(0.05)
-    os.kill(pid, 9); os.waitpid(pid, 0)
+    os.kill(pid, 9); waitpid(pid, 0)
     return False
 def alive():
-    try: return os.waitpid(pid, os.WNOHANG) == (0, 0)
+    try: return waitpid(pid, os.WNOHANG) == (0, 0)
     except ChildProcessError: return False
 ESC_HINT = 'press q to quit'                       # ts/src/viewer.ts ESC_HINT: Esc never quits
 def mouse(b, x, y, release=False):
@@ -252,7 +260,7 @@ def wait_exit(limit):
     end = time.time() + limit
     while time.time() < end:
         drain(0.05)
-        try: p, st = os.waitpid(pid, os.WNOHANG)
+        try: p, st = waitpid(pid, os.WNOHANG)
         except ChildProcessError: return None
         if p: drain(0.1); return st >> 8
     return None
@@ -266,7 +274,7 @@ def stop():
         try: key(b'\x1b', 0.1); key(b'q', 0.1)
         except OSError: pass
         if wait_exit(2) is None:
-            try: os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0)
+            try: os.kill(pid, signal.SIGKILL); waitpid(pid, 0)
             except OSError: pass
     return code == 0
 def wait_probe():
@@ -321,7 +329,7 @@ if section('viewer'):
     checks['q closes the help, viewer stays'] = not any('scroll one line' in r for r in screen_rows()) and alive()
     checks['status bar shown'] = seen('?:help')
     key(b'q', 0.5)
-    _, status = os.waitpid(pid, 0)
+    _, status = waitpid(pid, 0)
     checks['exit status 0'] = (status >> 8) == 0
     checks['left alt screen'] = b'\x1b[?1049l' in out
 
@@ -379,7 +387,7 @@ if section('diagrams'):
     checks['every diagram rendered (3 images)'] = out.count(b'\x1b_Ga=T,U=1') >= 3 or len(glob.glob(os.path.join(cache, 'scribe', '*.png'))) >= 3
     checks['cache written to disk'] = len(glob.glob(os.path.join(cache, 'scribe', '*.png'))) >= 1
     key(b'q', 0.5)
-    _, status = os.waitpid(pid, 0)
+    _, status = waitpid(pid, 0)
     checks['images deleted on quit (a=d,d=A)'] = b'\x1b_Ga=d,d=A' in out
     checks['diagram run exit status 0'] = (status >> 8) == 0
 
@@ -395,7 +403,7 @@ if section('small-diagram'):
         if b'\x1b_Ga=T,U=1' in out or seen('image failed'): break
     checks['small diagram renders (worker copy, not transfer)'] = b'\x1b_Ga=T,U=1' in out and not seen('image failed')
     key(b'q', 0.5)
-    os.waitpid(pid, 0)
+    waitpid(pid, 0)
     checks['nothing painted after leaving the screen'] = out.count(b'\x1b[?2026h') == out.split(b'\x1b[?1049l')[0].count(b'\x1b[?2026h')
 
 # ---- slow-probe: replies arrive 700 ms after the query, long after the probe timed out ----
@@ -413,14 +421,14 @@ if section('slow-probe'):
     checks['late probe replies still enable images'] = b'\x1b_Ga=T,U=1' in out
     checks['late replies did not quit the viewer or leak as keys'] = b'\x1b[?1049l' not in out
     key(b'q', 0.5)
-    os.waitpid(pid, 0)
+    waitpid(pid, 0)
 
 # ---- no-images: text listings instead ----
 if section('no-images'):
     spawn(['ts/test/fixtures/architecture.md', '--no-images', '--no-restore'], 40, 100)
     drain(1.5)
     key(b'q', 0.5)
-    os.waitpid(pid, 0)
+    waitpid(pid, 0)
     checks['--no-images shows text listing'] = seen('Context diagram · text') and seen('Relationships')
 
 # ---- navigation: selection, search, outline, heading jumps, link hints, no-wrap ----
@@ -658,7 +666,7 @@ exit 0
     left = seg.find(b'\x1b[?1049l')
     back = seg.find(b'\x1b[?1049h', max(left, 0))
     checks['slow edit: nothing painted during resize, file change and Ctrl-C'] = 0 <= left < back and b'\x1b[?2026h' not in seg[left:back]
-    checks['slow edit: Ctrl-C in the editor did not quit scribe'] = os.waitpid(pid, os.WNOHANG) == (0, 0)
+    checks['slow edit: Ctrl-C in the editor did not quit scribe'] = waitpid(pid, os.WNOHANG) == (0, 0)
     fr = screen_rows()
     checks['slow edit: status names the interrupted editor, no "updated"'] = 'editor "fake-editor"' in fr[-1] and ('SIGINT' in fr[-1] or 'status 130' in fr[-1]) and 'updated' not in fr[-1]
     checks['slow edit: laid out for the new size (rule wider than 80, rows fit 100)'] = any(r.count('━') > 80 for r in fr) and all(cells(r) <= 100 for r in fr)
