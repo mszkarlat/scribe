@@ -1,0 +1,23 @@
+[package]
+name = "scribe-md"
+version = "0.1.0"
+edition = "2024"
+description = "A terminal markdown reader: glow-style rendering, framed code blocks, mermaid diagrams, live reload"
+license = "MIT"
+
+[[bin]]
+name = "scribe"
+path = "src/main.rs"
+
+[dependencies]
+comrak = { version = "0.59", default-features = false }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

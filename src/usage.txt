@@ -1,0 +1,44 @@
+usage: scribe [options] FILE
+       scribe [options] [FOLDER]
+       cat FILE | scribe [options] [-]
+
+  FOLDER (or no argument: the working folder) is browsed: an explorer on the left lists every
+  file and folder, and the file under its cursor is shown on the right as it moves
+
+  FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code,
+  highlighted in the language its extension names (.py, .ts, .json, .yml, .sh ...); Dockerfile,
+  Makefile and startup files such as .bashrc by name; shell for a shell #! line; plain text otherwise
+
+  - (or no argument with something piped in) reads markdown from stdin; it is not watched
+
+  --diff         start a folder in d: the files changed against git's HEAD, each with its changes marked
+  --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
+  --no-mouse     leave the mouse to the terminal (its own selection; no wheel scrolling)
+  --no-watch     do not reload when the file changes on disk
+  --no-restore   do not reopen at, or remember, the last position in this file
+  --no-images    show mermaid diagrams as text listings instead of images
+  --no-cache     do not read or write the diagram cache ($XDG_CACHE_HOME/scribe, default ~/.cache/scribe)
+  --color        keep ANSI colour when piping
+  --no-color     strip colour when piping (the default)
+  --timing       print startup timings to stderr on exit
+  --health       check what scribe uses (git, editor, clipboard, the terminal's images and colours, icons)
+  --config       open the config file in $VISUAL / $EDITOR (written first, all defaults, when there is none)
+  --             end of options (for a file name that starts with -)
+  -v, --version  print the version
+  -h, --help     show this help
+
+keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
+      o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
+      F follow mode, z jump-to-change mode, c copy the whole file, { / } previous/next change, e edit in $VISUAL /
+      $EDITOR (default vi) at the line being read, r reload, ? help, q quit; drag with the mouse
+      to select and copy. Lines changed on disk are marked in the left margin until Esc
+explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
+      in it j/k move (showing each file), →/Enter/space open a folder (Enter or space again closes it), ← closes it or goes up,
+      l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
+      the folders again, / n N search names in open folders; o or p finds a file anywhere in the folder
+
+config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml; scribe --config
+      opens it): mouse, images, watch, restore, wrap, icons (true or false), max-width = N columns,
+      and [keys] remaps (x = "q")
+position: remembered per file in $XDG_STATE_HOME/scribe/ (default ~/.local/state/scribe/)
+clipboard: OSC 52, plus pbcopy / wl-copy / xclip; SCRIBE_CLIPBOARD=osc52 uses OSC 52 only

@@ -177,6 +177,12 @@ Total ≈ 14,700 lines. M0–M2 are the proof that the port is worth finishing (
 
 M0 2,800 · M1 1,800 · M2 900 · M3 1,300 · M4 1,900 · M5 2,400 · M6 1,100 · M7 1,400 · M8 700 · M9 0 · M10 400 ≈ 14,700 lines of Rust, tests included; the viewer and explorer are a third of it. The TS reference is 9,930 + 5,572 lines.
 
+## 10. Progress
+
+| M | Done | Result |
+|---|---|---|
+| M0 | 2026-10-29 | `scribe --width W FILE` byte-identical to the TS plain snapshots for 13 of 18 fixture × width cases; the other 5 are the text-presentation emoji width (Rust is right, TS is a cell off: `tests/snapshots/DIVERGENCES.md`). All 676 CommonMark + GFM examples pass the invariants; a differential against TS differs in 4, each explained there. remark's list spread (a blank line between items, or inside one item) is computed from comrak's source positions. Snapshot parity reads the vitest `.snap` directly instead of seeding insta (no conversion script while `ts/` exists). S2: piped `architecture.md` 3.1 ms (TS 237 ms); startup 1.6 ms (TS 110 ms); 8 MB markdown piped 0.53 s, 464 MB RSS (TS 12 s, 1.65 GB) |
+
 ## 9. Sources checked, 2026-10-29
 
 crates.io: comrak 0.59.0 (2026-10-26, MSRV 1.89) · pulldown-cmark 0.13.5 · syntect 5.3.0 · two-face 0.5.2+bat-0.26.1 · arborium 2.18.2 (113 `lang-*` features, no mermaid) · ratatui 0.30.2 (2026-06-19) · ratatui-image 11.1.0 stable and 12.0.0-rc.3 (both ratatui ^0.30.1; kitty.rs uses `a=T,U=1` placeholders and raw RGBA) · crossterm 0.29.0 · mermaid-rs-renderer 0.3.1 (2026-07-06, MIT, 23 diagram types, `Theme` fields public, fontdb system fonts, resvg/usvg ^0.47 optional) · resvg 0.49.0 · notify 8.2.1 stable, 9.0.0-rc.7 · notify-debouncer-full 0.7.0 · gix 0.90.0 · git2 0.21.0 · toml 1.1.8 · unicode-width 0.2.3 · similar 3.2.1 · insta 1.49.0 · cargo-dist 0.32.0 (2026-05-22) · `scribe` taken (0.10.0, library), `scribe-md` free. mdfried 0.22.8 (2026-10-13), GPL-3.0-or-later, deps: ratatui 0.30.2, ratatui-image 12.0.0-rc.2, crossterm 0.29 `use-dev-tty`, arborium 2.18.2 `all-languages`, mermaid-rs-renderer 0.2.2, notify 8.1 + notify-debouncer-mini 0.6, resvg 0.47; release binaries 180–200 MB.

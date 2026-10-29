@@ -1,0 +1,104 @@
+// The theme, built from the terminal's own 16-colour palette so it matches any terminal theme.
+use super::text::Style;
+
+// Palette indices: 0 black 1 red 2 green 3 yellow 4 blue 5 magenta 6 cyan 7 white, +8 = bright.
+pub const BRIGHT_BLACK: u8 = 8;
+pub const BRIGHT_RED: u8 = 9;
+pub const BRIGHT_GREEN: u8 = 10;
+pub const BRIGHT_YELLOW: u8 = 11;
+pub const BRIGHT_BLUE: u8 = 12;
+pub const BRIGHT_MAGENTA: u8 = 13;
+pub const BRIGHT_CYAN: u8 = 14;
+pub const YELLOW: u8 = 3;
+
+const fn fg(color: u8) -> Style {
+    Style {
+        fg: Some(color),
+        ..Style::PLAIN
+    }
+}
+
+const fn fg_bold(color: u8) -> Style {
+    Style {
+        fg: Some(color),
+        bold: true,
+        ..Style::PLAIN
+    }
+}
+
+const DIM: Style = Style {
+    dim: true,
+    ..Style::PLAIN
+};
+const BOLD: Style = Style {
+    bold: true,
+    ..Style::PLAIN
+};
+
+/// Headings, index 0 = h1 … 5 = h6.
+pub const HEADING: [Style; 6] = [
+    fg_bold(BRIGHT_MAGENTA),
+    fg_bold(BRIGHT_BLUE),
+    fg_bold(BRIGHT_CYAN),
+    fg_bold(BRIGHT_GREEN),
+    fg_bold(BRIGHT_YELLOW),
+    BOLD,
+];
+pub const HEADING_MARKER: Style = DIM;
+pub const H1_RULE: Style = Style {
+    fg: Some(BRIGHT_MAGENTA),
+    dim: true,
+    ..Style::PLAIN
+};
+pub const EMPHASIS: Style = Style {
+    italic: true,
+    ..Style::PLAIN
+};
+pub const STRONG: Style = BOLD;
+pub const STRIKE: Style = Style {
+    strike: true,
+    ..Style::PLAIN
+};
+pub const INLINE_CODE: Style = fg(YELLOW);
+pub const LINK: Style = Style {
+    fg: Some(BRIGHT_BLUE),
+    underline: true,
+    ..Style::PLAIN
+};
+pub const URL: Style = DIM;
+pub const IMAGE: Style = fg(BRIGHT_MAGENTA);
+pub const HTML: Style = DIM;
+pub const QUOTE_BAR: Style = fg(BRIGHT_BLACK);
+pub const BULLET: Style = fg(BRIGHT_BLACK);
+pub const TASK_DONE: Style = fg(BRIGHT_GREEN);
+pub const TASK_OPEN: Style = fg(BRIGHT_BLACK);
+pub const RULE: Style = fg(BRIGHT_BLACK);
+pub const CODE_FRAME: Style = fg(BRIGHT_BLACK);
+pub const CODE_LABEL: Style = Style {
+    fg: Some(BRIGHT_BLACK),
+    italic: true,
+    ..Style::PLAIN
+};
+pub const CODE_CONTINUATION: Style = fg(BRIGHT_BLACK);
+pub const TABLE_BORDER: Style = fg(BRIGHT_BLACK);
+pub const TABLE_HEADER: Style = BOLD;
+pub const FRONT_MATTER: Style = DIM;
+pub const FRONT_MATTER_LABEL: Style = Style {
+    dim: true,
+    italic: true,
+    ..Style::PLAIN
+};
+pub const FOOTNOTE_REF: Style = fg(BRIGHT_CYAN);
+pub const FOOTNOTE_LABEL: Style = fg_bold(BRIGHT_CYAN);
+
+/// A GitHub alert's label style (`> [!NOTE]`), by its upper-case kind.
+pub fn alert(kind: &str) -> Option<Style> {
+    match kind {
+        "NOTE" => Some(fg_bold(BRIGHT_BLUE)),
+        "TIP" => Some(fg_bold(BRIGHT_GREEN)),
+        "IMPORTANT" => Some(fg_bold(BRIGHT_MAGENTA)),
+        "WARNING" => Some(fg_bold(BRIGHT_YELLOW)),
+        "CAUTION" => Some(fg_bold(BRIGHT_RED)),
+        _ => None,
+    }
+}
