@@ -5,6 +5,8 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
+use super::HighlightFn;
+
 const CONTINUATION: &str = "↳ ";
 
 /// The cell range of the code itself within a row: frame, gutter, continuation marker and right
@@ -32,17 +34,34 @@ pub fn render_code(
     value: &str,
     lang: Option<&str>,
     width: usize,
+    highlight: Option<&HighlightFn<'_>>,
     wrap: bool,
     bare: bool,
 ) -> Vec<CodeRow> {
-    let lines: Vec<Vec<Segment>> = if value.is_empty() {
-        Vec::new()
-    } else {
-        sanitise(value)
-            .split('\n')
-            .map(|l| vec![seg(expand_tabs(l, 4), &Style::PLAIN)])
-            .collect()
+    if value.is_empty() {
+        return if bare {
+            Vec::new()
+        } else {
+            frame_lines(&[], lang.map(str::trim).unwrap_or(""), width, wrap)
+        };
+    }
+    let source: Vec<String> = sanitise(value)
+        .split('\n')
+        .map(|l| expand_tabs(l, 4))
+        .collect();
+    let highlighted = match (lang, highlight) {
+        (Some(lang), Some(highlight)) => highlight(&source.join("\n"), lang),
+        _ => None,
     };
+    // Rows the highlighter has done are styled; the rest are plain until it gets there.
+    let lines: Vec<Vec<Segment>> = source
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match highlighted.as_ref().and_then(|h| h.get(i)) {
+            Some(styled) => styled.clone(),
+            None => vec![seg(l.as_str(), &Style::PLAIN)],
+        })
+        .collect();
     if bare {
         return bare_lines(&lines, width, wrap);
     }

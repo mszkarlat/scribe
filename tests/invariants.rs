@@ -2,7 +2,7 @@
 // produced is dropped, no line is wider than the layout, and every styled line closes its style.
 mod common;
 
-use common::{fixture_files, fixtures_dir, read_fixture, render, strip_ansi};
+use common::{fixture_files, fixtures_dir, read_fixture, render};
 use scribe_md::document::{Block, Inline, parse_markdown};
 use scribe_md::layout::{Line, LineKind};
 use scribe_md::style::text::text_width;
@@ -75,7 +75,7 @@ fn output_pool(lines: &[Line]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut tables: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
     for l in lines {
-        let visible = strip_ansi(&l.text);
+        let visible = l.render(false);
         let Some(block) = l.block.filter(|_| l.kind == LineKind::Table) else {
             parts.push(visible);
             continue;
@@ -108,7 +108,7 @@ fn last_sgr(text: &str) -> Option<&str> {
 }
 
 fn check(source: &str, width: usize) -> Vec<String> {
-    let lines = render(source, width, true);
+    let lines = render(source, width);
     let mut problems = Vec::new();
     let pool = output_pool(&lines);
     let mut values = Vec::new();
@@ -122,7 +122,7 @@ fn check(source: &str, width: usize) -> Vec<String> {
         }
     }
     for l in &lines {
-        let visible = strip_ansi(&l.text);
+        let visible = l.render(false);
         if text_width(&visible) > width {
             problems.push(format!("too wide at {width}: {visible}"));
         }
@@ -133,8 +133,9 @@ fn check(source: &str, width: usize) -> Vec<String> {
                 text_width(&visible)
             ));
         }
-        if l.text.contains("\x1b[") && last_sgr(&l.text) != Some("\x1b[0m") {
-            problems.push(format!("style not closed: {:?}", l.text));
+        let text = l.render(true);
+        if text.contains("\x1b[") && last_sgr(&text) != Some("\x1b[0m") {
+            problems.push(format!("style not closed: {text:?}"));
         }
     }
     problems

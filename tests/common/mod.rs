@@ -31,25 +31,6 @@ pub fn read_fixture(name: &str) -> String {
     std::fs::read_to_string(fixtures_dir().join(name)).expect("fixture")
 }
 
-pub fn render(source: &str, width: usize, color: bool) -> Vec<Line> {
-    layout(&parse_markdown(source), &LayoutOptions::new(width, color))
-}
-
-/// Remove CSI sequences (`ESC [ … letter`), for comparing rendered text.
-pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\x1b' || chars.peek() != Some(&'[') {
-            out.push(c);
-            continue;
-        }
-        chars.next();
-        for d in chars.by_ref() {
-            if d.is_ascii_alphabetic() {
-                break;
-            }
-        }
-    }
-    out
+pub fn render(source: &str, width: usize) -> Vec<Line> {
+    layout(&parse_markdown(source), &LayoutOptions::new(width))
 }

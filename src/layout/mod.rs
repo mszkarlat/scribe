@@ -48,8 +48,9 @@ pub struct LinkRange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
-    /// Final ANSI string, margin included. Never wider than the layout width.
-    pub text: String,
+    /// The styled text, the left margin included as a first plain segment; empty for a blank
+    /// line. Never wider than the layout width (except no-wrap rows, see `scroll_from`).
+    pub segs: Vec<Segment>,
     /// Display width in cells.
     pub width: usize,
     /// Source lines this line came from, if known.
@@ -67,23 +68,34 @@ pub struct Line {
     pub scroll_from: Option<usize>,
 }
 
-pub struct LayoutOptions {
+impl Line {
+    /// The line as one string: ANSI-styled with `color`, plain text without.
+    pub fn render(&self, color: bool) -> String {
+        render_segments(&self.segs, color)
+    }
+}
+
+/// Highlighted lines for a block (code, fence language), as far as they are done: rows past the
+/// end are shown plain. None: not highlighted (yet, or ever).
+pub type Highlighted = std::sync::Arc<Vec<Vec<Segment>>>;
+pub type HighlightFn<'a> = dyn Fn(&str, &str) -> Option<Highlighted> + 'a;
+
+pub struct LayoutOptions<'h> {
     pub width: usize,
-    /// Emit ANSI colour.
-    pub color: bool,
     /// Left and right margin in cells.
     pub margin: usize,
     /// Soft-wrap code blocks and fit tables to the width. Off: both keep their natural width.
     pub wrap: bool,
+    pub highlight: Option<&'h HighlightFn<'h>>,
 }
 
-impl LayoutOptions {
-    pub fn new(width: usize, color: bool) -> LayoutOptions {
+impl LayoutOptions<'_> {
+    pub fn new(width: usize) -> LayoutOptions<'static> {
         LayoutOptions {
             width,
-            color,
             margin: 2,
             wrap: true,
+            highlight: None,
         }
     }
 }
@@ -123,6 +135,7 @@ fn blank() -> SLine {
 struct Ctx<'d> {
     inline: InlineContext,
     wrap: bool,
+    highlight: Option<&'d HighlightFn<'d>>,
     next_block: u32,
     list_depth: usize,
     footnote_defs: HashMap<&'d str, &'d [Block]>,
@@ -138,7 +151,7 @@ impl Ctx<'_> {
     }
 }
 
-pub fn layout(doc: &Doc, opts: &LayoutOptions) -> Vec<Line> {
+pub fn layout<'d>(doc: &'d Doc, opts: &LayoutOptions<'d>) -> Vec<Line> {
     let margin = opts.margin;
     let width = opts.width.saturating_sub(2 * margin).max(10);
     let mut ctx = Ctx {
@@ -147,6 +160,7 @@ pub fn layout(doc: &Doc, opts: &LayoutOptions) -> Vec<Line> {
             depth: 0,
         },
         wrap: opts.wrap,
+        highlight: opts.highlight,
         next_block: 0,
         list_depth: 0,
         footnote_defs: HashMap::new(),
@@ -170,7 +184,7 @@ pub fn layout(doc: &Doc, opts: &LayoutOptions) -> Vec<Line> {
     let pad = " ".repeat(margin);
     // One blank line of top margin, like glow.
     let mut out = vec![Line {
-        text: String::new(),
+        segs: Vec::new(),
         width: 0,
         source: None,
         block: None,
@@ -192,11 +206,6 @@ pub fn layout(doc: &Doc, opts: &LayoutOptions) -> Vec<Line> {
             l.segs
         };
         let has_content = !segs.is_empty();
-        let text = if has_content {
-            format!("{pad}{}", render_segments(&segs, opts.color))
-        } else {
-            String::new()
-        };
         let line_width = if has_content {
             margin + segments_width(&segs)
         } else {
@@ -208,14 +217,20 @@ pub fn layout(doc: &Doc, opts: &LayoutOptions) -> Vec<Line> {
             end: line_width.min(prefix + c.end),
             cont: c.cont,
         });
+        let links = link_ranges(&segs, margin);
+        let mut line_segs = Vec::with_capacity(segs.len() + 1);
+        if has_content {
+            line_segs.push(seg(pad.clone(), &Style::PLAIN));
+            line_segs.extend(segs);
+        }
         out.push(Line {
-            text,
+            segs: line_segs,
             width: line_width,
             source: l.source,
             block: l.block,
             kind: l.kind,
             heading: l.heading,
-            links: link_ranges(&segs, margin),
+            links,
             code,
             scroll_from: scrolls.then_some(prefix),
         });
@@ -415,10 +430,24 @@ fn block(node: &Block, width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
             lines,
         } => {
             if lang.as_deref().is_some_and(is_mermaid) {
-                let rows = render_code(&sanitise(value), Some("mermaid"), width, true, false);
+                let rows = render_code(
+                    &sanitise(value),
+                    Some("mermaid"),
+                    width,
+                    ctx.highlight,
+                    true,
+                    false,
+                );
                 return framed_leaf(rows, LineKind::Diagram, *lines, ctx);
             }
-            let rows = render_code(value, lang.as_deref(), width, ctx.wrap, *bare);
+            let rows = render_code(
+                value,
+                lang.as_deref(),
+                width,
+                ctx.highlight,
+                ctx.wrap,
+                *bare,
+            );
             framed_leaf(rows, LineKind::Code, *lines, ctx)
         }
         Block::Table { align, rows, lines } => {

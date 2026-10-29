@@ -102,3 +102,54 @@ pub fn alert(kind: &str) -> Option<Style> {
         _ => None,
     }
 }
+
+// The viewer's chrome.
+pub const STATUS_BAR: Style = Style {
+    inverse: true,
+    ..Style::PLAIN
+};
+pub const STATUS_KEY: Style = Style {
+    inverse: true,
+    bold: true,
+    ..Style::PLAIN
+};
+pub const HELP_BOX: Style = fg(BRIGHT_BLACK);
+pub const HELP_HEADING: Style = BOLD;
+
+/// Colours for highlighted token classes (see highlight/).
+pub mod code {
+    use super::{BRIGHT_BLUE, BRIGHT_MAGENTA, BRIGHT_RED, Style, YELLOW, fg};
+
+    const MAGENTA: u8 = 5;
+    const GREEN: u8 = 2;
+    const CYAN: u8 = 6;
+    const RED: u8 = 1;
+
+    pub const COMMENT: Style = Style {
+        dim: true,
+        ..Style::PLAIN
+    };
+    pub const KEYWORD: Style = fg(MAGENTA);
+    pub const STRING: Style = fg(GREEN);
+    pub const NUMBER: Style = fg(YELLOW);
+    pub const CONSTANT: Style = fg(YELLOW);
+    pub const FUNCTION: Style = fg(BRIGHT_BLUE);
+    pub const TYPE: Style = fg(CYAN);
+    pub const TAG: Style = fg(RED);
+    pub const ATTRIBUTE: Style = fg(YELLOW);
+    pub const INVALID: Style = fg(BRIGHT_RED);
+    pub const MARKUP_HEADING: Style = Style {
+        fg: Some(BRIGHT_MAGENTA),
+        bold: true,
+        ..Style::PLAIN
+    };
+    pub const MARKUP_BOLD: Style = Style {
+        bold: true,
+        ..Style::PLAIN
+    };
+    pub const MARKUP_ITALIC: Style = Style {
+        italic: true,
+        ..Style::PLAIN
+    };
+    pub const VARIABLE: Style = Style::PLAIN;
+}

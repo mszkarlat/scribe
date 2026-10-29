@@ -66,10 +66,10 @@ fn plain_renders_match_the_typescript_snapshots() {
             let stored = snapshots
                 .get(&key)
                 .unwrap_or_else(|| panic!("no TS snapshot {key}"));
-            let lines = render(&read_fixture(&name), width, false);
+            let lines = render(&read_fixture(&name), width);
             let actual: String = lines
                 .iter()
-                .map(|l| l.text.as_str())
+                .map(|l| l.render(false))
                 .collect::<Vec<_>>()
                 .join("\n");
             let accepted = accepted_dir().join(format!("{name}@{width}.txt"));
@@ -88,4 +88,57 @@ fn plain_renders_match_the_typescript_snapshots() {
         failures.is_empty(),
         "renders differ from the snapshots: {failures:#?}"
     );
+}
+
+/// Remove SGR sequences.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("\x1b[") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        let end = after.find('m').map(|m| m + 1).unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
+    use scribe_md::document::parse_markdown;
+    use scribe_md::highlight::Highlighter;
+    use scribe_md::layout::{Highlighted, LayoutOptions, layout};
+    use std::sync::Arc;
+
+    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/snapshots.test.ts.snap");
+    let expected =
+        snapshot_string(&snapshots["snapshots > architecture.md @80 with colour 1"]).to_string();
+    let highlighter = Highlighter::new();
+    let highlight = |code: &str, lang: &str| -> Option<Highlighted> {
+        highlighter.highlight(code, lang)?.ok().map(Arc::new)
+    };
+    let options = LayoutOptions {
+        highlight: Some(&highlight),
+        ..LayoutOptions::new(80)
+    };
+    let lines = layout(&parse_markdown(&read_fixture("architecture.md")), &options);
+    let actual: Vec<String> = lines.iter().map(|l| l.render(true)).collect();
+    let expected: Vec<&str> = expected.split('\n').collect();
+    assert_eq!(actual.len(), expected.len());
+    // two-face has no mermaid grammar, so mermaid fences are plain (DIVERGENCES.md): compared as text.
+    let mut in_mermaid = false;
+    for (a, e) in actual.iter().zip(&expected) {
+        if plain(e).contains("╭─ mermaid") {
+            in_mermaid = true;
+        }
+        if in_mermaid {
+            assert_eq!(plain(a), plain(e));
+        } else {
+            assert_eq!(a, e);
+        }
+        if in_mermaid && plain(e).contains('╰') {
+            in_mermaid = false;
+        }
+    }
 }

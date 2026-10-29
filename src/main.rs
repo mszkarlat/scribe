@@ -4,11 +4,14 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use scribe_md::args::{Args, MAX_WIDTH, Parsed, USAGE, parse_args};
 use scribe_md::document::{Doc, parse_file, parse_markdown};
-use scribe_md::layout::{LayoutOptions, layout};
+use scribe_md::highlight::Highlighter;
+use scribe_md::layout::{Highlighted, LayoutOptions, layout};
 use scribe_md::style::text::sanitise;
+use scribe_md::ui::run::{ViewerOptions, run_viewer};
 
 /// A failure to report and exit with: file names and system messages are sanitised, so no byte
 /// of them reaches the terminal raw.
@@ -68,9 +71,33 @@ fn run(argv: &[String]) -> Result<(), Failure> {
     if args.file.is_none() && !from_stdin {
         return Err(Failure::new(USAGE, 2));
     }
-    let doc = read_document(&args, from_stdin)?;
-    // The viewer lands in M1; until then a terminal gets the piped rendering too.
-    print_piped(&doc, &args)
+    let highlighter = Arc::new(Highlighter::new());
+    let doc = read_document(&args, from_stdin, &highlighter)?;
+    if !io::stdout().is_terminal() {
+        return print_piped(&doc, &args, &highlighter);
+    }
+    let path = if from_stdin {
+        None
+    } else {
+        args.file.as_deref().map(Path::new)
+    };
+    let name = match path {
+        Some(p) => p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string()),
+        None => "stdin".to_string(),
+    };
+    let options = ViewerOptions {
+        mouse: args.mouse,
+        restore: args.restore,
+    };
+    let leftovers = run_viewer(doc, &name, path, highlighter, &options)
+        .map_err(|e| Failure::new(format!("scribe: {e}"), 1))?;
+    for warning in leftovers.warnings {
+        eprintln!("{}", sanitise(&warning));
+    }
+    Ok(())
 }
 
 /// Something is piped in (`cat f | scribe`) or redirected from a file (`scribe < f.md`). A
@@ -83,7 +110,7 @@ fn stdin_has_input() -> bool {
     kind.is_fifo() || kind.is_file()
 }
 
-fn read_document(args: &Args, from_stdin: bool) -> Result<Doc, Failure> {
+fn read_document(args: &Args, from_stdin: bool, highlighter: &Highlighter) -> Result<Doc, Failure> {
     if from_stdin {
         let mut source = String::new();
         io::stdin()
@@ -105,7 +132,9 @@ fn read_document(args: &Args, from_stdin: bool) -> Result<Doc, Failure> {
     let bytes = std::fs::read(path)
         .map_err(|e| Failure::new(format!("scribe: cannot read {target}: {e}"), 1))?;
     let source = String::from_utf8_lossy(&bytes);
-    Ok(parse_file(path, &source, |_| false))
+    Ok(parse_file(path, &source, |ext| {
+        highlighter.knows_extension(ext)
+    }))
 }
 
 /// The width piped output wraps to: `--width` as given, else `$COLUMNS` (capped), else 80.
@@ -121,14 +150,28 @@ fn piped_width(args: &Args) -> usize {
         .unwrap_or(80)
 }
 
-fn print_piped(doc: &Doc, args: &Args) -> Result<(), Failure> {
-    let options = LayoutOptions::new(piped_width(args), args.color.unwrap_or(false));
+fn print_piped(doc: &Doc, args: &Args, highlighter: &Highlighter) -> Result<(), Failure> {
+    let color = args.color.unwrap_or(false);
+    // Highlighting changes only colours: without colour it is skipped.
+    let highlight = |code: &str, lang: &str| -> Option<Highlighted> {
+        match highlighter.highlight(code, lang)? {
+            Ok(lines) => Some(Arc::new(lines)),
+            Err(e) => {
+                eprintln!(
+                    "scribe: highlighting a {} block stopped: {e}",
+                    sanitise(lang)
+                );
+                None
+            }
+        }
+    };
+    let options = LayoutOptions {
+        highlight: if color { Some(&highlight) } else { None },
+        ..LayoutOptions::new(piped_width(args))
+    };
     let lines = layout(doc, &options);
-    let mut text = lines
-        .iter()
-        .map(|l| l.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let rendered: Vec<String> = lines.iter().map(|l| l.render(color)).collect();
+    let mut text = rendered.join("\n");
     text.push('\n');
     let mut out = io::stdout().lock();
     let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());

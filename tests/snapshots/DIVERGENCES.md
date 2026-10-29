@@ -23,3 +23,10 @@ differs in 4 examples: CommonMark 294 and 307 (the bullet width above), and:
   comrak does; remark keeps them as extra columns.
 - **CommonMark 173, an unclosed `<style>` block running to the end of the file.** remark keeps the
   final line ending in the block's value, which TS shows as one trailing blank row; comrak does not.
+
+## Mermaid fences shown as source are not highlighted
+
+`two-face` (bat's grammar collection) has no mermaid grammar; shiki has one. A mermaid fence shown as
+its source (piped output, or a type with no text listing) is plain in Rust. Every other fence in the
+fixtures (TypeScript, YAML, bash) is highlighted byte for byte as TS does, colours included
+(`tests/snapshots.rs`, the colour test).

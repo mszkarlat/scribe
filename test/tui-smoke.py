@@ -17,7 +17,7 @@ Two kinds of checks:
 usage: test/smoke.sh [FILE.md]       (makes the venv with pyte, then runs this)
        SMOKE_SECTIONS=viewer,reload test/smoke.sh     runs only those sections
 """
-import os, pty, select, sys, time, struct, fcntl, termios, shutil, tempfile, glob, shlex, traceback
+import errno, os, pty, select, sys, time, struct, fcntl, termios, shutil, tempfile, glob, shlex, traceback
 import re, base64, unicodedata, signal, subprocess
 import pyte
 
@@ -168,7 +168,14 @@ def drain(t):
     while time.time() < end:
         if not read_once(0.05): return
 def key(k, t=0.15):
-    os.write(fd, k); drain(t)
+    """Type `k`. If scribe has already exited (a key it does not know quit it), the write fails
+    with EIO: the checks that follow fail on their own, so the run goes on to report them."""
+    try:
+        os.write(fd, k)
+    except OSError as error:
+        if error.errno != errno.EIO: raise
+        return
+    drain(t)
 def frames(): return out.count(b'\x1b[?2026h')
 
 def screen_rows():
