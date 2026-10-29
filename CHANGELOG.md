@@ -2,6 +2,8 @@
 
 ## 0.1.0 (unreleased)
 
+`{` / `}` draw the change they step to on a faint tint of the terminal's background (grey when it does not report one), kept until the next step or change, so the current one is easy to find. In `d` the explorer's banner reads "File Diff" with the shown file's change count (`File Diff (5)`, then `(2/5)` while stepping), and `↑ prev` / `↓ next` arrows under it step through the changes when clicked.
+
 Faster first view of a file. Highlighting uses shiki's Oniguruma engine (WASM) instead of its JavaScript one, 3 to 4 times faster on TypeScript (a 45 KB test file: 1 s to 0.4 s), and files up to 128 KB are highlighted (64 KB before). A file with a non-ASCII character on many lines (box rules, arrows) no longer lays out slowly: a 387 KB snapshot file went from 350 ms to 60 ms.
 
 Content search: `/` in the explorer (or `s` anywhere in browse mode) lists only the files that contain a text, each with how many lines do, searching as you type. `j` / `k` flip through them; each file opens at its first match, and the document's search is set to the same text, so `n` / `N` and match numbers step through it. In `d` / `D` only the changed files are searched. It needs git: ignored and binary files are skipped. `Esc` ends it (the document's search stays until a second `Esc`). It replaces the explorer's name search; `p` finds a file by name.

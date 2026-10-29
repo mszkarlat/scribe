@@ -14,7 +14,19 @@ export interface ExplorerAction {
   preview?: string;
   /** Move the focus to the viewer (Enter or `→` on a file). */
   focusViewer?: boolean;
+  /** Go to the previous (-1) or next (1) change in the document: a click on the arrows in `d`. */
+  step?: 1 | -1;
 }
+
+/** The shown file's changes, for the `d` banner: how many, and which one `{` / `}` last went to (-1: none yet). */
+export interface ChangeCount {
+  total: number;
+  current: number;
+}
+
+/** The `d` banner, and the arrows under it: a click on one steps through the document's changes, as `{` / `}` do. */
+const DIFF_LABEL = 'File Diff';
+const ARROWS_GAP = 2;
 
 /**
  * A name as one row: control characters removed (ESC included), and line breaks and tabs, which
@@ -32,6 +44,36 @@ function markedLine(segs: Segment[], style: Style, width: number): string {
     return renderSegments([...fitted, seg(' '.repeat(Math.max(0, width - segmentsWidth(fitted))), style)]);
   }
   return renderSegments([...segs, seg(' '.repeat(width - segmentsWidth(segs)), style)]);
+}
+
+/** The banner in `d`: " File Diff (5)" for five changes, " File Diff (2/5)" once `{` / `}` went to the second. */
+function diffBanner(count: ChangeCount | null): string {
+  if (!count) return ` ${DIFF_LABEL}`;
+  if (count.current >= 0) return ` ${DIFF_LABEL} (${count.current + 1}/${count.total})`;
+  return ` ${DIFF_LABEL} (${count.total})`;
+}
+
+/** The arrows' labels: "↑ prev" / "↓ next" when they fit in `width`, else "↑" / "↓". */
+function arrowLabels(width: number): { prev: string; next: string } {
+  const full = 1 + 2 * textWidth('↑ prev') + ARROWS_GAP;
+  return full <= width ? { prev: '↑ prev', next: '↓ next' } : { prev: '↑', next: '↓' };
+}
+
+/** The arrows row under the `d` banner, for `width` cells: " ↑ prev  ↓ next". */
+function arrowsRow(width: number): string {
+  const { prev, next } = arrowLabels(width);
+  return ` ${prev}${' '.repeat(ARROWS_GAP)}${next}`;
+}
+
+/** Which arrow column `col` of the arrows row is on; none in the gap or past them. */
+function arrowAt(col: number, width: number): ExplorerAction {
+  const { prev, next } = arrowLabels(width);
+  const prevStart = 1;
+  const prevEnd = prevStart + textWidth(prev);
+  const nextStart = prevEnd + ARROWS_GAP;
+  if (col >= prevStart && col < prevEnd) return { step: -1 };
+  if (col >= nextStart && col < nextStart + textWidth(next)) return { step: 1 };
+  return {};
 }
 
 /** Cells a row is indented by: 2 a level near the root, 1 a level deeper, so deep names keep room. */
@@ -347,8 +389,23 @@ export class Explorer {
     this.grepping = null;
   }
 
-  /** The folder's name, and in the changed-files mode or a content search a line saying so. */
-  private get headerRows(): number { return this.changesWanted || this.grepText !== null ? 2 : 1; }
+  /**
+   * The folder's name, and in the changed-files mode or a content search a line saying so; in `d`
+   * a third row with the previous / next change arrows.
+   */
+  private get headerRows(): number {
+    if (this.showsArrows) return 3;
+    return this.changesWanted || this.grepText !== null ? 2 : 1;
+  }
+
+  /**
+   * In `d` with its changes listed (all of them, no content search): the banner reads "File Diff"
+   * with the shown file's change count, and the previous / next change arrows go under it.
+   */
+  private get showsArrows(): boolean {
+    if (!this.changesWanted || !this.marked || this.grepText !== null || !this.changes) return false;
+    return this.changes.byPath.size > 0 && !this.changes.partial;
+  }
 
   /** Rows available for the tree under the header. */
   private visible(height: number): number { return Math.max(1, height - this.headerRows); }
@@ -418,9 +475,11 @@ export class Explorer {
 
   /**
    * A click on body row `row` (0-based; the header takes row 0, and row 1 too in the changed-files
-   * mode): the cursor goes there, a folder opens or closes, a file is shown.
+   * mode, and row 2 for the change arrows in `d`): the cursor goes there, a folder opens or
+   * closes, a file is shown. `col` is the explorer's column and `width` its width, for the arrows.
    */
-  click(row: number, height: number): ExplorerAction {
+  click(row: number, col: number, width: number, height: number): ExplorerAction {
+    if (this.showsArrows && row === 2) return arrowAt(col, width);
     const i = this.scroll + row - this.headerRows;
     if (row < this.headerRows || i >= this.rows.length) return {};
     const r = this.rows[i]!;
@@ -454,7 +513,7 @@ export class Explorer {
    * In the changed-files mode or a content search a line under the header says so; a file ends in
    * its count of matching lines and its change letter (`M A D R`), and a deleted file is dimmed.
    */
-  render(width: number, height: number, focused: boolean, shown: string | null): string[] {
+  render(width: number, height: number, focused: boolean, shown: string | null, count: ChangeCount | null = null): string[] {
     const rows = this.rows;
     const v = this.visible(height);
     // Folders closed or the window grown: never leave blank rows below while rows remain above.
@@ -467,7 +526,11 @@ export class Explorer {
     // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
     const name = basename(this.tree.root);
     const out = [line(` ${name ? `${oneLine(name)}/` : oneLine(this.tree.root)}`, theme.explorerHeader)];
-    if (this.headerRows === 2 && height >= 2) out.push(line(` ${this.filterNote()}`, theme.explorerNote));
+    if (this.headerRows >= 2 && height >= 2) {
+      const note = this.showsArrows ? diffBanner(count) : ` ${this.filterNote()}`;
+      out.push(line(note, theme.explorerNote));
+    }
+    if (this.showsArrows && height >= 3) out.push(line(arrowsRow(width), theme.explorerNote));
     for (let k = 0; k < v && k < height - this.headerRows; k++) {
       const i = this.scroll + k;
       const r = rows[i];
@@ -521,7 +584,7 @@ export class Explorer {
     const count = this.changes.byPath.size;
     if (!count) return `No changes against HEAD (${key})`;
     if (this.changes.partial) return `Only the first ${count.toLocaleString('en-US')} changed files (${key})`;
-    return this.marked ? 'Changed, diff in file (d)' : 'Changed, whole file (D)';
+    return this.marked ? DIFF_LABEL : 'Changed, whole file (D)';
   }
 
   /**

@@ -7,7 +7,7 @@ import { parseCode } from './document.js';
 import { layout, type Line } from './layout/index.js';
 import { fitTail, fitText, onBackground, PLAIN, renderSegments, RESET, sanitise, seg, textWidth, type Segment, type Style } from './style/text.js';
 import { truncateCells } from './style/cells.js';
-import { sidebarBackground, theme } from './style/theme.js';
+import { currentChangeStyle, sidebarBackground, theme } from './style/theme.js';
 import type { HighlightFn } from './highlight.js';
 import { Screen } from './term/screen.js';
 import { KeyDecoder, type Key } from './term/input.js';
@@ -32,10 +32,10 @@ import type { SavedPosition } from './nav/state.js';
 import { diffLines, mapOldLine, splitLines, type Hunk } from './nav/diff.js';
 import { withRemoved, type RemovedView } from './nav/removed.js';
 import { headSource } from './explorer/status.js';
-import { oneLine, type Explorer } from './explorer/pane.js';
+import { oneLine, type ChangeCount, type Explorer, type ExplorerAction } from './explorer/pane.js';
 import { Finder, folderList, type FinderKind } from './explorer/finder.js';
 import { META_ROWS, metaLine, metaRows, readMeta, type Meta } from './explorer/meta.js';
-import { changeMarks, changeStatus, markGlyph, markIsAddition, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type NoMarks } from './nav/changes.js';
+import { changeMarks, changeStatus, markGlyph, markIsAddition, noMarksMessage, stepMessage, stepTarget, summarize, whereOf, type ChangeMarks, type MarkKind, type NoMarks } from './nav/changes.js';
 
 export interface ViewerOptions {
   mouse: boolean;
@@ -145,7 +145,7 @@ const HELP: HelpGroup[] = [
     keys: [
       ['F', 'follow mode: jump to the end on every change'],
       ['z', 'jump mode: scroll to the change on every change'],
-      ['{ }', 'previous / next change (flashed, then marked)'],
+      ['{ }', 'previous / next change (the current one on grey)'],
       ['r', 'reload the file'],
     ],
   },
@@ -210,6 +210,12 @@ async function changedFolder(started: string, ended: string): Promise<boolean> {
 /** HH:MM:SS, local time. */
 function clock(now = new Date()): string {
   return [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+/** A change marker's colour: green or red, bold on the change `{` / `}` last went to. */
+function gutterStyle(mark: MarkKind, onCurrent: boolean): Style {
+  const style = markIsAddition(mark) ? theme.changeMark : theme.deleteMark;
+  return onCurrent ? { ...style, bold: true } : style;
 }
 
 export class Viewer {
@@ -665,6 +671,14 @@ export class Viewer {
     this.stopFlash();
   }
 
+  /** The shown file's changes for the explorer's `d` banner; null until they are worked out. */
+  private changeCount(): ChangeCount | null {
+    if (!this.headMarks) return null;
+    if (this.marks) return { total: this.marks.targets.length, current: this.changeCurrent };
+    // No marks: the file is as HEAD has it, or its diff is still being read (no count yet).
+    return this.noMarks === 'same-as-head' ? { total: 0, current: -1 } : null;
+  }
+
   /** `{` / `}`: go to the previous / next change, wrapping around. */
   private stepChange(dir: 1 | -1): void {
     const targets = this.marks?.targets ?? [];
@@ -941,8 +955,9 @@ export class Viewer {
     return true;
   }
 
-  private explorerAction(action: { preview?: string; focusViewer?: boolean }): void {
+  private explorerAction(action: ExplorerAction): void {
     if (action.focusViewer) this.focus = 'viewer';
+    if (action.step) this.stepChange(action.step);
     // Always asked for, even when it is the file shown: a load of another file may be in flight,
     // and asking again is what cancels it (the caller skips a file already shown).
     if (action.preview) this.opts.select?.(action.preview);
@@ -1750,7 +1765,7 @@ export class Viewer {
       if (row >= this.explorerHeight) return;
       this.focus = 'explorer';
       this.clearSelection();
-      return this.explorerAction(this.explorer!.click(row, this.explorerHeight));
+      return this.explorerAction(this.explorer!.click(row, key.x - 1, this.explorerCols, this.explorerHeight));
     }
     this.lastPointer = { row, col };
     if (key.action === 'press') {
@@ -2208,7 +2223,7 @@ export class Viewer {
     if (side) {
       // The explorer, its border, then the document's row (which starts with its own styles).
       const explorerFocused = this.focus === 'explorer';
-      const rows = this.explorer!.render(side, this.explorerHeight, explorerFocused, this.path);
+      const rows = this.explorer!.render(side, this.explorerHeight, explorerFocused, this.path, this.changeCount());
       if (this.stripRows) rows.push(...this.metaStrip(side));
       const border = renderSegments([seg('│', explorerFocused ? theme.explorerBorder : theme.explorerBorderViewer)]);
       // Darker than the document, when the terminal said what its background is.
@@ -2263,10 +2278,13 @@ export class Viewer {
     }
     const scrolls = !this.wrap && line.scrollFrom !== undefined;
     const mark = this.marks?.rows.get(i);
+    const current = this.marks?.targets[this.changeCurrent];
+    const onCurrent = current !== undefined && i >= current.first && i <= current.last;
     // Under the selection and search marks, so those stay readable during the flash.
+    if (onCurrent && line.width > 0) marks.unshift({ start: 0, end: line.width, style: currentChangeStyle(this.probe.result.bg) });
     if (this.flashTimer && this.flashMarks?.rows.get(i) === 'change' && line.width > 0) marks.unshift({ start: 0, end: line.width, style: theme.changeFlash });
     return renderRow(line, {
-      gutter: mark ? { glyph: markGlyph(mark), style: markIsAddition(mark) ? theme.changeMark : theme.deleteMark } : null,
+      gutter: mark ? { glyph: markGlyph(mark), style: gutterStyle(mark, onCurrent) } : null,
       marks,
       hints,
       hintStyle: theme.hint,

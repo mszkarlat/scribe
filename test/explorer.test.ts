@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { FileTree } from '../src/explorer/tree.js';
-import { Explorer, fitName, indentOf } from '../src/explorer/pane.js';
+import { Explorer, fitName, indentOf, type ChangeCount } from '../src/explorer/pane.js';
 import { parseGrepCounts } from '../src/explorer/grep.js';
 import { formatSize, loadFile, PREVIEW_MAX_BYTES } from '../src/explorer/load.js';
 import { gitFiles, listFiles, walkFiles } from '../src/explorer/files.js';
@@ -13,7 +13,7 @@ import { parseCode, parseMarkdown } from '../src/document.js';
 import { Viewer } from '../src/viewer.js';
 import { stripAnsi } from './helpers.js';
 import { onBackground, RESET, renderSegments, seg, sgr, textWidth } from '../src/style/text.js';
-import { C, sidebarBackground, theme } from '../src/style/theme.js';
+import { C, currentChangeStyle, sidebarBackground, theme } from '../src/style/theme.js';
 
 let root: string;
 beforeEach(() => {
@@ -187,6 +187,10 @@ describe('explorer pane', () => {
     expect(sidebarBackground('#1a1b26')).toBe('\x1b[48;2;21;22;30m'); // 80% of tokyonight's background
     expect(sidebarBackground('#000000')).toBeNull(); // nothing darker than black
     expect(sidebarBackground(null)).toBeNull(); // the terminal did not say
+    // The current change: a faint lift of a dark background, a faint shade of a light one, grey when unknown.
+    expect(currentChangeStyle('#1a1b26')).toEqual({ bgSgr: '48;2;49;50;60' });
+    expect(currentChangeStyle('#ffffff')).toEqual({ bgSgr: '48;2;240;240;240' });
+    expect(currentChangeStyle(null)).toBe(theme.changeCurrent);
     const e = new Explorer(root, { icons: true });
     const bg = sidebarBackground('#1a1b26')!;
     for (const row of e.render(30, 10, true, null)) {
@@ -623,7 +627,7 @@ describe('changed files only (D)', () => {
     for (const r of frame) expect(textWidth(stripAnsi(r))).toBe(30);
     expect(e.render(30, 1, false, null)).toHaveLength(1); // no room for the line under the header
     // The banner takes a row: a click on the first tree row lands on it, not on the second.
-    e.click(2, 10);
+    e.click(2, 0, 30, 10);
     expect(e.current?.name).toBe('docs');
     e.hideChanges();
     expect(e.rows.map(r => r.name)).toContain('file10.md');
@@ -705,7 +709,7 @@ describe('changes against HEAD (d)', () => {
     key('d');
     await vi.waitFor(() => expect(any.changes).toEqual([{ oldStart: 3, oldCount: 1, newStart: 3, newCount: 1 }]));
     expect(explorer.showingChanges).toBe(true);
-    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!)).toContain('Changed, diff in file (d)');
+    expect(stripAnsi(explorer.render(40, 5, false, null)[1]!).trimEnd()).toBe(' File Diff');
     // The agent saves again: the markers still show both edits, the flash only the new one.
     const again = edited.replace('three', 'three, edited');
     v.update(parseMarkdown(again), again);
@@ -719,6 +723,38 @@ describe('changes against HEAD (d)', () => {
     key('d');
     expect(explorer.showingChanges).toBe(false);
     expect(any.changes).toBeNull();
+  });
+
+  it('the arrows under File Diff step through the changes, the current one highlighted', async () => {
+    const edited = committed.replace('one', 'one, edited').replace('three', 'three, edited');
+    writeFileSync(join(root, 'docs', 'guide.md'), edited);
+    const { v, any, key, explorer } = viewerOn(join(root, 'docs', 'guide.md'), edited);
+    key('d');
+    await vi.waitFor(() => expect(any.changes).toHaveLength(2));
+    const banner = () => stripAnsi(explorer.render(20, 6, false, null, (v as unknown as { changeCount(): ChangeCount | null }).changeCount())[1]!).trimEnd();
+    expect(banner()).toBe(' File Diff (2)');
+    expect(stripAnsi(explorer.render(20, 6, false, null)[2]!).trimEnd()).toBe(' ↑ prev  ↓ next');
+    expect(stripAnsi(explorer.render(12, 6, false, null)[2]!).trimEnd()).toBe(' ↑  ↓'); // too narrow for the words
+    const lines = (any as unknown as { lines: { text: string }[] }).lines;
+    const rowOf = (text: string) => lines.findIndex(l => stripAnsi(l.text).includes(text));
+    const row = (i: number) => (v as unknown as { row(l: object, i: number): string }).row(lines[i]!, i);
+    const current = sgr(theme.changeCurrent);
+    expect(row(rowOf('one, edited'))).not.toContain(current);
+    // A click on "↓ next" (explorer columns 9 to 14, screen row 3) goes to the first change.
+    const mods = { shift: false, alt: false, ctrl: false };
+    const click = (x: number) => any.handle({ kind: 'mouse', action: 'press', button: 0, x, y: 3, ...mods });
+    click(11);
+    expect(row(rowOf('one, edited'))).toContain(current);
+    expect(row(rowOf('three, edited'))).not.toContain(current);
+    expect(banner()).toBe(' File Diff (1/2)');
+    click(11);
+    expect(row(rowOf('three, edited'))).toContain(current);
+    expect(row(rowOf('one, edited'))).not.toContain(current);
+    // "↑ prev" goes back; the gap between them does nothing.
+    click(3);
+    expect(row(rowOf('one, edited'))).toContain(current);
+    click(9);
+    expect(row(rowOf('one, edited'))).toContain(current);
   });
 
   it('shows the lines a code file lost in red above their replacement, until d is left', async () => {

@@ -1,5 +1,6 @@
-// Theme built from the terminal's own 16-colour palette, so it matches any Ghostty theme. The one
-// exception is the explorer's background: the terminal's own background (from the probe), darkened.
+// Theme built from the terminal's own 16-colour palette, so it matches any Ghostty theme. The two
+// exceptions are tints of the terminal's own background (from the probe): the explorer's, darkened,
+// and the current change's (`{` / `}`), a little lighter or darker.
 import type { Style } from './text.js';
 
 // Palette indices: 0 black 1 red 2 green 3 yellow 4 blue 5 magenta 6 cyan 7 white, +8 = bright.
@@ -50,6 +51,7 @@ export interface Theme {
   outlineSelected: Style;
   changeMark: Style;
   changeFlash: Style;
+  changeCurrent: Style;
   deleteMark: Style;
   removedLine: Style;
   explorerHeader: Style;
@@ -124,6 +126,9 @@ export const theme: Theme = {
   changeMark: { fg: C.green },
   // The brief highlight of the rows a change touched.
   changeFlash: { fg: C.black, bg: C.green },
+  // The change `{` / `}` last went to, when the terminal does not report its background: grey, the
+  // text keeping its colours. With a reported background it is a faint tint of it (`currentChangeStyle`).
+  changeCurrent: { bg: C.brightBlack },
   deleteMark: { fg: C.red },
   // `d`: the text of lines HEAD has and the file no longer does.
   removedLine: { fg: C.red },
@@ -163,6 +168,25 @@ export const codeColors = {
   markupItalic: { italic: true } as Style,
   variable: {} as Style,
 };
+
+/** How far the current change's background moves from the terminal's: toward white on a dark one, black on a light one. */
+const CURRENT_LIFT = 0.1;
+const CURRENT_SHADE = 0.94;
+
+/**
+ * The style of the change `{` / `}` last went to: the terminal's background (`#rrggbb`, as the probe
+ * reports it) a little lighter (dark backgrounds) or darker (light ones), so the text stays easy to
+ * read; the grey of `theme.changeCurrent` when the terminal did not say.
+ */
+export function currentChangeStyle(bg: string | null): Style {
+  if (!bg) return theme.changeCurrent;
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(bg);
+  if (!m) throw new Error(`not a #rrggbb colour: ${bg}`);
+  const [r, g, b] = [m[1]!, m[2]!, m[3]!].map(hex => parseInt(hex, 16));
+  const dark = 0.299 * r! + 0.587 * g! + 0.114 * b! < 128;
+  const tint = (c: number): number => Math.round(dark ? c + (255 - c) * CURRENT_LIFT : c * CURRENT_SHADE);
+  return { bgSgr: `48;2;${tint(r!)};${tint(g!)};${tint(b!)}` };
+}
 
 /** How much of the terminal's background the explorer keeps: about tokyonight's bg_dark and catppuccin's mantle. */
 const SIDEBAR_SHADE = 0.8;

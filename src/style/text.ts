@@ -15,6 +15,8 @@ export interface Style {
   inverse?: boolean;
   /** Raw SGR foreground parameters (e.g. '38;5;42'), used to carry a Kitty image id. */
   fgSgr?: string;
+  /** Raw SGR background parameters (e.g. '48;2;40;41;52'): a tint of the terminal's own background. */
+  bgSgr?: string;
   /**
    * Link target. Not drawn: it rides on the style so it survives wrapping and truncation (which
    * rebuild segments from text and style), and layout turns it into per-line link cell ranges.
@@ -44,12 +46,12 @@ function sameStyle(a: Style, b: Style): boolean {
   return (
     a.fg === b.fg && a.bg === b.bg && !!a.bold === !!b.bold && !!a.dim === !!b.dim &&
     !!a.italic === !!b.italic && !!a.underline === !!b.underline && !!a.strike === !!b.strike &&
-    !!a.inverse === !!b.inverse && a.fgSgr === b.fgSgr
+    !!a.inverse === !!b.inverse && a.fgSgr === b.fgSgr && a.bgSgr === b.bgSgr
   );
 }
 
 function isPlain(s: Style): boolean {
-  return s.fg === undefined && s.bg === undefined && s.fgSgr === undefined && !s.bold && !s.dim && !s.italic && !s.underline && !s.strike && !s.inverse;
+  return s.fg === undefined && s.bg === undefined && s.fgSgr === undefined && s.bgSgr === undefined && !s.bold && !s.dim && !s.italic && !s.underline && !s.strike && !s.inverse;
 }
 
 /** SGR opening sequence for a style, or '' for plain. */
@@ -65,6 +67,7 @@ export function sgr(s: Style): string {
   if (s.bg !== undefined && s.bg >= 0) codes.push(s.bg < 8 ? 40 + s.bg : 100 + (s.bg - 8));
   const params = codes.map(String);
   if (s.fgSgr) params.push(s.fgSgr);
+  if (s.bgSgr) params.push(s.bgSgr);
   return params.length ? `\x1b[${params.join(';')}m` : '';
 }
 
