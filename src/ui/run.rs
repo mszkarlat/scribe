@@ -2,7 +2,7 @@
 // highlight code, and all of them send events down one channel to this thread, which owns the
 // terminal and all state.
 use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +19,10 @@ use signal_hook::iterator::Signals;
 use crate::document::{Doc, parse_file};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
+use crate::nav::clipboard::{clipboard_tool, copy_with_tool, osc52};
 use crate::nav::editor::{edit_outcome, editor_command, editor_string};
+use crate::nav::links::open_external;
+use crate::nav::select::copied_message;
 use crate::nav::state::{load_saved_position, save_position, state_dir};
 use crate::term::child::run_in_terminal;
 use crate::term::input::KeyDecoder;
@@ -39,6 +42,8 @@ enum Event {
     Terminate,
     Highlight(Progress),
     Watch(WatchEvent),
+    /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
+    CopyProblem(String),
 }
 
 /// Highlight progress re-lays out the document at most this often, or less often when a layout
@@ -210,6 +215,8 @@ struct Session {
     path: Option<PathBuf>,
     highlighter: Arc<Highlighter>,
     watcher: Option<Watcher>,
+    /// Where a clipboard tool's failure is reported, from the thread that runs it.
+    copy_problems: Sender<Event>,
 }
 
 /// Show `doc` (parsed from `source`) until the reader quits. `path` is the file (None for stdin):
@@ -241,7 +248,17 @@ pub fn run_viewer(
     let jobs = worker::spawn(highlighter.clone(), move |progress| {
         to_main.send(Event::Highlight(progress)).is_ok()
     });
-    let mut viewer = Viewer::new(doc, source, name, cols, rows, Some(Highlights::new(jobs)));
+    // Relative links resolve from the file's folder; text from stdin has none: the working folder.
+    let link_base = std::path::absolute(path.unwrap_or(Path::new("stdin")))?;
+    let mut viewer = Viewer::new(
+        doc,
+        source,
+        name,
+        link_base,
+        cols,
+        rows,
+        Some(Highlights::new(jobs)),
+    );
     let start = Instant::now();
     if let Some(file) = &remembered_at {
         match load_saved_position(file, &dir) {
@@ -281,6 +298,7 @@ pub fn run_viewer(
         None => None,
     };
 
+    let copy_problems = tx.clone();
     let gate = Arc::new(InputGate::default());
     let suspension = Arc::new(Suspension::default());
     spawn_input(input, gate.clone(), tx.clone());
@@ -296,6 +314,7 @@ pub fn run_viewer(
         path: path.map(Path::to_path_buf),
         highlighter,
         watcher,
+        copy_problems,
     };
     draw(&mut session.terminal, &session.viewer.frame(Instant::now()))?;
     let result = session.event_loop(&rx);
@@ -362,6 +381,10 @@ impl Session {
                     }
                 }
                 Ok(Event::Watch(event)) => paint |= self.file_changed(event),
+                Ok(Event::CopyProblem(note)) => {
+                    self.viewer.notify(&note, 4000, Instant::now());
+                    paint = true;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -399,6 +422,20 @@ impl Session {
                 Ok(Flow::Go { paint: true })
             }
             Outcome::Edit => self.edit(),
+            Outcome::Copy(text) => {
+                self.copy(&text)?;
+                Ok(Flow::Go { paint: true })
+            }
+            Outcome::Open(target) => {
+                if let Err(e) = open_external(&target) {
+                    self.viewer.notify(
+                        &format!("could not open link: {e}"),
+                        NOTE_MS,
+                        Instant::now(),
+                    );
+                }
+                Ok(Flow::Go { paint: true })
+            }
         }
     }
 
@@ -430,6 +467,29 @@ impl Session {
             }
         }
         true
+    }
+
+    /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
+    /// because multiplexers often drop OSC 52.
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        let backend = self.terminal.backend_mut();
+        backend.write_all(osc52(text).as_bytes())?;
+        backend.flush()?;
+        let Some(tool) = clipboard_tool(|key| std::env::var(key).ok()) else {
+            return Ok(());
+        };
+        let text = text.to_string();
+        let problems = self.copy_problems.clone();
+        thread::spawn(move || {
+            if let Err(problem) = copy_with_tool(&text, &tool) {
+                // Gone only when the viewer has quit, and then there is no one to tell.
+                let _ = problems.send(Event::CopyProblem(format!(
+                    "{} by OSC 52 only: {problem}",
+                    copied_message(&text)
+                )));
+            }
+        });
+        Ok(())
     }
 
     /// `r`: read the file again and show it.

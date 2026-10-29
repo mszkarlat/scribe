@@ -331,6 +331,49 @@ pub fn expand_tabs(s: &str, size: usize) -> String {
     out
 }
 
+/// Fit plain text into `width` cells, ending with '…' when it had to be cut.
+pub fn fit_text(s: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if text_width(s) <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for (g, gw) in graphemes(s) {
+        if w + gw > width - 1 {
+            break;
+        }
+        out.push_str(g);
+        w += gw;
+    }
+    out.push('…');
+    out
+}
+
+/// Fit plain text into `width` cells keeping its end, starting with '…' when it had to be cut.
+pub fn fit_tail(s: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if text_width(s) <= width {
+        return s.to_string();
+    }
+    let gs = graphemes(s);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut w = 0;
+    for (g, gw) in gs.iter().rev() {
+        if w + gw > width - 1 {
+            break;
+        }
+        kept.push(g);
+        w += gw;
+    }
+    kept.reverse();
+    format!("…{}", kept.concat())
+}
+
 /// Every run of whitespace as one space, trimmed (as JavaScript's `replace(/\s+/g, ' ').trim()`).
 pub fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")

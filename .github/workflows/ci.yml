@@ -44,4 +44,4 @@ jobs:
       - run: test/smoke.sh
         env:
           SCRIBE_CMD: target/release/scribe
-          SMOKE_SECTIONS: viewer,reload,changes
+          SMOKE_SECTIONS: viewer,reload,changes,navigation,numbers,restore

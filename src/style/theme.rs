@@ -170,3 +170,46 @@ pub const CHANGE_CURRENT: Style = Style {
     bg: Some(BRIGHT_BLACK),
     ..Style::PLAIN
 };
+
+// Navigation.
+pub const SELECTION: Style = Style {
+    inverse: true,
+    ..Style::PLAIN
+};
+pub const SEARCH_MATCH: Style = Style {
+    fg: Some(0),
+    bg: Some(YELLOW),
+    ..Style::PLAIN
+};
+pub const SEARCH_CURRENT: Style = Style {
+    fg: Some(0),
+    bg: Some(BRIGHT_GREEN),
+    bold: true,
+    ..Style::PLAIN
+};
+pub const HINT: Style = Style {
+    fg: Some(0),
+    bg: Some(BRIGHT_CYAN),
+    bold: true,
+    ..Style::PLAIN
+};
+/// Search-result numbers: a hue unused by the match (yellow) and the current match (bright green).
+pub const MATCH_LABEL: Style = Style {
+    fg: Some(0),
+    bg: Some(BRIGHT_MAGENTA),
+    bold: true,
+    ..Style::PLAIN
+};
+/// A number inside a selection keeps the selection's inversion; bold and underline keep it legible.
+pub const MATCH_LABEL_SELECTED: Style = Style {
+    inverse: true,
+    bold: true,
+    underline: true,
+    ..Style::PLAIN
+};
+pub const SCROLL_MARK: Style = fg_bold(BRIGHT_YELLOW);
+pub const OUTLINE_SELECTED: Style = Style {
+    inverse: true,
+    bold: true,
+    ..Style::PLAIN
+};

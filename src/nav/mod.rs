@@ -1,5 +1,12 @@
 pub mod anchor;
 pub mod changes;
+pub mod clipboard;
 pub mod diff;
 pub mod editor;
+pub mod links;
+pub mod numbers;
+pub mod outline;
+pub mod row;
+pub mod search;
+pub mod select;
 pub mod state;

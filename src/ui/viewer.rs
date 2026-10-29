@@ -1,20 +1,39 @@
 // The viewer's state: the laid-out document, the top row, the mode and the status note; keys
 // change it and `frame` draws it as rows of segments. No terminal I/O here (see ui/run.rs).
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::document::Doc;
 use crate::highlight::worker::Progress;
-use crate::layout::{LayoutOptions, Line, layout};
-use crate::nav::anchor::{Anchor, anchor_at, top_for};
+use crate::layout::{LayoutOptions, Line, LineKind, layout};
+use crate::nav::anchor::{Anchor, anchor_at, exact_lines, top_for};
 use crate::nav::changes::{
     ChangeMarks, ChangeNote, MarkKind, NoMarks, change_marks, change_status, mark_glyph,
     no_marks_message, step_message, step_target, summarize, where_of,
 };
 use crate::nav::diff::{Hunk, diff_lines, map_old_line};
+use crate::nav::links::{
+    Hint, Target, assign_hints, describe_target, hint_count, hint_prompt, resolve_target,
+};
+use crate::nav::numbers::{
+    DigitResult, LineMatch, feed_digit, label_width, missing_message, numbering_status,
+    place_labels, typing_prompt,
+};
+use crate::nav::outline::{
+    Heading, anchor_ids, current_heading, heading_count, headings, next_heading, prev_heading,
+};
+use crate::nav::row::{HScroll, Mark, RowOptions, render_row, row_overflow, scroll_width};
+use crate::nav::search::{Match, find_matches, first_from, match_status};
+use crate::nav::select::{Pos, Selection, copied_message, line_range, selection_text, word_at};
 use crate::nav::state::SavedPosition;
-use crate::style::text::{Segment, Style, sanitise, seg, segments_width, text_width};
+use crate::style::cells::to_cells;
+use crate::style::text::{
+    Segment, Style, fit_tail, fit_text, sanitise, seg, segments_width, text_width,
+};
 use crate::style::theme;
-use crate::term::input::{Key, WheelDir};
+use crate::term::input::{Key, MouseAction, WheelDir};
 
 use super::highlights::Highlights;
 
@@ -92,10 +111,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 pub enum Mode {
     Normal,
     Help,
+    /// Typing a search (`/`).
+    Search,
+    Outline,
+    /// Link numbers on screen, waiting for one to be typed (`f`).
+    Hints,
 }
 
 /// What a key asks of the caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Something may have changed: paint.
     Paint,
@@ -106,6 +130,10 @@ pub enum Outcome {
     Reload,
     /// `e`: hand the terminal to the editor at `edit_line`.
     Edit,
+    /// Put this text on the clipboard (the note saying so is already set).
+    Copy(String),
+    /// Hand this checked URL or real path to the desktop (the note is already set).
+    Open(String),
 }
 
 /// A frame: the body rows from the top, then the status bar.
@@ -134,8 +162,37 @@ struct Note {
     until: Instant,
 }
 
+struct Search {
+    query: String,
+    matches: Vec<Match>,
+    /// Line → indices of the matches on it.
+    by_line: HashMap<usize, Vec<usize>>,
+    current: usize,
+}
+
+struct OutlineBox {
+    items: Vec<Heading>,
+    sel: usize,
+    scroll: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Click {
+    at: Instant,
+    line: usize,
+    col: usize,
+    count: u8,
+}
+
 /// How long a change is highlighted.
 const FLASH: Duration = Duration::from_millis(1500);
+/// Clicks closer together than this on the same spot count as a double or triple click.
+const MULTI_CLICK: Duration = Duration::from_millis(400);
+/// Cells per `h` / `l` press, and per horizontal wheel notch.
+const HSTEP: usize = 8;
+const WHEEL_HSTEP: usize = 4;
+/// Dragging past the top or bottom scrolls one row this often (terminals report only motion).
+const EDGE_TICK: Duration = Duration::from_millis(50);
 
 pub struct Viewer {
     doc: Doc,
@@ -143,7 +200,11 @@ pub struct Viewer {
     source: String,
     /// What the status bar calls the document.
     name: String,
+    /// Relative links resolve from this file's folder (stdin: the working folder).
+    link_base: PathBuf,
     lines: Vec<Line>,
+    /// Bumped at each layout: hint numbers depend on it.
+    layout_gen: u64,
     top: usize,
     mode: Mode,
     note: Option<Note>,
@@ -165,6 +226,29 @@ pub struct Viewer {
     /// The change `{` / `}` last went to.
     change_current: Option<usize>,
     no_marks: NoMarks,
+    search: Option<Search>,
+    /// The search being typed.
+    prompt: String,
+    /// A search-result number partly typed.
+    number_typed: String,
+    outline: Option<OutlineBox>,
+    hints: Vec<Hint>,
+    hint_typed: String,
+    /// What the hint numbers were made for (`view_key`).
+    hints_for: String,
+    selection: Option<Selection>,
+    dragging: bool,
+    /// The pointer moved during the press: a release copies.
+    dragged: bool,
+    last_click: Option<Click>,
+    /// The source line of the last click: `e` opens there while it is on screen.
+    click_source: Option<usize>,
+    last_pointer: (usize, usize),
+    /// Dragging past an edge: the direction and when the next row scrolls.
+    edge: Option<(isize, Instant)>,
+    /// No-wrap mode: how far each wide block is scrolled sideways, and how far it can go.
+    hoff: HashMap<String, usize>,
+    block_overflow: HashMap<Option<u32>, usize>,
 }
 
 /// A name for the status bar: sanitised, line breaks and tabs shown as `?`.
@@ -179,6 +263,7 @@ pub fn clock() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let seconds = now as libc::time_t;
+    // SAFETY: an all-zero `tm` is a valid value of the C struct.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: localtime_r reads `seconds` and writes only into `tm`, which outlives the call.
     let filled = unsafe { !libc::localtime_r(&seconds, &mut tm).is_null() };
@@ -193,6 +278,7 @@ impl Viewer {
         doc: Doc,
         source: String,
         name: &str,
+        link_base: PathBuf,
         cols: usize,
         rows: usize,
         highlights: Option<Highlights>,
@@ -201,7 +287,9 @@ impl Viewer {
             doc,
             source,
             name: name.to_string(),
+            link_base,
             lines: Vec::new(),
+            layout_gen: 0,
             top: 0,
             mode: Mode::Normal,
             note: None,
@@ -218,6 +306,22 @@ impl Viewer {
             flash_until: None,
             change_current: None,
             no_marks: NoMarks::Unchanged,
+            search: None,
+            prompt: String::new(),
+            number_typed: String::new(),
+            outline: None,
+            hints: Vec::new(),
+            hint_typed: String::new(),
+            hints_for: String::new(),
+            selection: None,
+            dragging: false,
+            dragged: false,
+            last_click: None,
+            click_source: None,
+            last_pointer: (0, 0),
+            edge: None,
+            hoff: HashMap::new(),
+            block_overflow: HashMap::new(),
         };
         viewer.relayout(None);
         viewer
@@ -232,7 +336,8 @@ impl Viewer {
     }
 
     /// Lay the document out again, keeping the same content at the top (its source line moved by
-    /// `map_line` across an edit), at the end in follow mode, and the change markers mapped on.
+    /// `map_line` across an edit), at the end in follow mode, and the markers, search, outline
+    /// and hints carried onto the new rows.
     fn relayout(&mut self, map_line: Option<&dyn Fn(usize) -> usize>) {
         let anchor = anchor_at(&self.lines, self.top).map(|a| match map_line {
             Some(map) => Anchor {
@@ -241,6 +346,7 @@ impl Viewer {
             },
             None => a,
         });
+        let before = (self.lines.len(), self.cols);
         let highlights = self.highlights.as_ref();
         let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
         let options = LayoutOptions {
@@ -252,6 +358,7 @@ impl Viewer {
         let lines = layout(&self.doc, &options);
         let requested = highlights.map(Highlights::request_missing);
         self.lines = lines;
+        self.layout_gen += 1;
         if let Some(anchor) = anchor {
             self.top = top_for(&self.lines, &anchor);
         }
@@ -265,9 +372,51 @@ impl Viewer {
             .flash_hunks
             .as_ref()
             .map(|h| change_marks(&self.lines, h));
+        self.compute_overflow();
+        // A selection is held by line index: kept only if the lines it points at did not move.
+        if (self.lines.len(), self.cols) != before {
+            self.clear_selection();
+        }
+        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
+            self.set_matches(&query, false);
+        }
+        self.refresh_outline();
+        self.sync_hints();
         if let Some(Err(e)) = requested {
             self.notify(&format!("highlighting stopped: {e}"), 4000, Instant::now());
         }
+    }
+
+    /// The outline box after a layout: the same heading stays selected (by text and level, the
+    /// nearest such), not the same index; with no headings left the box closes.
+    fn refresh_outline(&mut self) {
+        if self.mode != Mode::Outline {
+            return;
+        }
+        let Some(old) = self.outline.take() else {
+            return;
+        };
+        let items = headings(&self.lines);
+        if items.is_empty() {
+            self.mode = Mode::Normal;
+            return;
+        }
+        let was = old.items.get(old.sel);
+        let mut sel = old.sel.min(items.len() - 1);
+        let mut best = usize::MAX;
+        for (k, h) in items.iter().enumerate() {
+            if was.is_some_and(|w| w.text == h.text && w.level == h.level)
+                && k.abs_diff(old.sel) < best
+            {
+                best = k.abs_diff(old.sel);
+                sel = k;
+            }
+        }
+        self.outline = Some(OutlineBox {
+            items,
+            sel,
+            scroll: old.scroll,
+        });
     }
 
     /// Lay out again with what has been highlighted since.
@@ -327,8 +476,16 @@ impl Viewer {
         &self.source
     }
 
-    /// The line `e` opens at: the source line at the top of the screen.
+    /// The line `e` opens at: the last click if that line is still on screen, else the source
+    /// line at the top of the screen.
     pub fn edit_line(&self) -> usize {
+        let end = (self.top + self.body_height()).min(self.lines.len());
+        if let Some(clicked) = self.click_source {
+            let exact = exact_lines(&self.lines);
+            if (self.top..end).any(|i| exact[i] == Some(clicked)) {
+                return clicked;
+            }
+        }
         anchor_at(&self.lines, self.top)
             .map(|a| a.line)
             .unwrap_or(1)
@@ -341,26 +498,36 @@ impl Viewer {
         });
     }
 
-    /// When something on screen goes by itself: the status note, or the change flash.
+    /// When something on screen changes by itself: the status note, the change flash, or the
+    /// next row of a drag past the edge.
     pub fn next_expiry(&self) -> Option<Instant> {
-        [self.note.as_ref().map(|n| n.until), self.flash_until]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.note.as_ref().map(|n| n.until),
+            self.flash_until,
+            self.edge.map(|(_, at)| at),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
-    /// Drop a note or flash whose time is up; true when something went.
+    /// Act on what is due; true when something changed.
     pub fn expire(&mut self, now: Instant) -> bool {
-        let mut went = false;
+        let mut changed = false;
         if self.note.as_ref().is_some_and(|n| n.until <= now) {
             self.note = None;
-            went = true;
+            changed = true;
         }
         if self.flash_until.is_some_and(|until| until <= now) {
             self.stop_flash();
-            went = true;
+            changed = true;
         }
-        went
+        if let Some((dir, at)) = self.edge
+            && at <= now
+        {
+            changed |= self.edge_tick(dir, now);
+        }
+        changed
     }
 
     fn stop_flash(&mut self) {
@@ -379,7 +546,7 @@ impl Viewer {
         short: &str,
         now: Instant,
     ) {
-        let busy = self.mode != Mode::Normal;
+        let busy = self.interacting();
         let hunks = self.take_content(doc, source);
         if !hunks.is_empty() {
             if !busy {
@@ -390,6 +557,11 @@ impl Viewer {
         self.notify_change(lead, short, &hunks, 3000, now);
     }
 
+    /// A prompt, an overlay, link hints, a partly typed number or a drag is in progress.
+    fn interacting(&self) -> bool {
+        self.mode != Mode::Normal || !self.number_typed.is_empty() || self.dragging
+    }
+
     /// Show new content: diff it against what is on screen, lay out with the reading anchor
     /// carried across the edit, and replace the markers. Identical content leaves the markers
     /// alone. The hunks ([] for no change).
@@ -397,10 +569,13 @@ impl Viewer {
         let hunks = diff_lines(&self.source, &source);
         self.doc = doc;
         self.source = source;
+        self.clear_selection();
         if hunks.is_empty() {
             self.relayout(None);
             return hunks;
         }
+        // A line number from the old content may now point at other text.
+        self.click_source = None;
         self.changes = Some(hunks.clone());
         self.flash_hunks = Some(hunks.clone());
         self.change_current = None;
@@ -441,7 +616,7 @@ impl Viewer {
     /// Jump mode: bring the first change into view, a third of the way down, unless part of it
     /// already is on screen.
     fn jump_to_change(&mut self) {
-        if !self.jump || self.mode != Mode::Normal {
+        if !self.jump || self.interacting() {
             return;
         }
         if self.marks.as_ref().is_none_or(|m| m.targets.is_empty()) {
@@ -536,33 +711,93 @@ impl Viewer {
         Outcome::Paint
     }
 
-    pub fn handle(&mut self, key: &Key, now: Instant) -> Outcome {
-        match key {
-            Key::Wheel { dir, .. } => self.wheel(*dir),
-            Key::Key { name, ctrl, alt } => self.key(name, *ctrl, *alt, now),
-            Key::Mouse { .. } | Key::Paste(_) | Key::Reply(_) => Outcome::Ignore,
+    /// Bring line `i` on screen a third of the way down, unless it already is.
+    fn reveal_line(&mut self, i: usize) {
+        let h = self.body_height();
+        if i < self.top || i >= self.top + h {
+            self.set_top(i as isize - (h / 3) as isize);
         }
     }
 
-    fn wheel(&mut self, dir: WheelDir) -> Outcome {
-        if self.mode == Mode::Help {
+    /// Switch modes; any mode but normal ends a drag (nothing is copied).
+    fn set_mode(&mut self, mode: Mode) {
+        if mode != Mode::Normal && self.dragging {
+            self.clear_selection();
+        }
+        self.mode = mode;
+    }
+
+    pub fn handle(&mut self, key: &Key, now: Instant) -> Outcome {
+        let outcome = match key {
+            Key::Wheel { dir, y, .. } => self.wheel(*dir, usize::from(*y)),
+            Key::Mouse {
+                action,
+                button,
+                x,
+                y,
+                ..
+            } => self.mouse(*action, *button, usize::from(*x), usize::from(*y), now),
+            Key::Paste(text) => self.paste(text),
+            Key::Key { name, ctrl, alt } => self.key(name, *ctrl, *alt, now),
+            Key::Reply(_) => Outcome::Ignore,
+        };
+        self.sync_hints();
+        outcome
+    }
+
+    fn wheel(&mut self, dir: WheelDir, y: usize) -> Outcome {
+        if matches!(self.mode, Mode::Help | Mode::Outline) {
             return Outcome::Ignore;
         }
-        let top = self.top as isize;
-        match dir {
-            WheelDir::Down => self.scroll_to(top + 3),
-            WheelDir::Up => self.scroll_to(top - 3),
-            WheelDir::Left | WheelDir::Right => Outcome::Ignore,
+        // The numbered links would scroll away.
+        if self.mode == Mode::Hints {
+            self.mode = Mode::Normal;
         }
+        if matches!(dir, WheelDir::Left | WheelDir::Right) {
+            let i = self.top + y.saturating_sub(1);
+            let delta = if dir == WheelDir::Right {
+                WHEEL_HSTEP as isize
+            } else {
+                -(WHEEL_HSTEP as isize)
+            };
+            if !self.wrap && self.lines.get(i).is_some_and(|l| l.scroll_from.is_some()) {
+                self.hscroll_block(i, delta);
+            }
+            return Outcome::Paint;
+        }
+        let top = self.top as isize;
+        self.scroll_to(if dir == WheelDir::Down {
+            top + 3
+        } else {
+            top - 3
+        })
     }
 
     fn key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
         if ctrl && name == "c" {
             return Outcome::Quit;
         }
-        if self.mode == Mode::Help {
-            self.mode = Mode::Normal;
-            return Outcome::Paint;
+        match self.mode {
+            Mode::Help => {
+                self.mode = Mode::Normal;
+                return Outcome::Paint;
+            }
+            Mode::Search => return self.search_key(name, ctrl, alt, now),
+            Mode::Outline => return self.outline_key(name),
+            Mode::Hints => return self.hint_key(name, ctrl, alt, now),
+            Mode::Normal => {}
+        }
+        let digit = !alt && !ctrl && name.len() == 1 && name.as_bytes()[0].is_ascii_digit();
+        if !self.number_typed.is_empty() && !digit {
+            // A partly typed number: Esc cancels only the number; any other key cancels it and
+            // then acts, except `e`, which never starts the editor from a half-typed number.
+            self.number_typed.clear();
+            if name == "escape" || name == "e" {
+                return Outcome::Paint;
+            }
+        }
+        if digit {
+            return self.number_key(name.chars().next().unwrap_or('0'), now);
         }
         // Alt and Ctrl plus a letter are not the plain letter (Ctrl-Q must not quit).
         if alt || ctrl {
@@ -573,6 +808,11 @@ impl Viewer {
         match name {
             "q" => Outcome::Quit,
             "escape" => {
+                if self.selection.is_some() || self.search.is_some() {
+                    self.clear_selection();
+                    self.clear_search();
+                    return Outcome::Paint;
+                }
                 if self.changes.is_some() {
                     self.clear_changes();
                     return Outcome::Paint;
@@ -589,7 +829,7 @@ impl Viewer {
             "g" | "home" => self.scroll_to(0),
             "G" | "end" => self.scroll_to(self.max_top() as isize),
             "?" => {
-                self.mode = Mode::Help;
+                self.set_mode(Mode::Help);
                 Outcome::Paint
             }
             "F" => self.toggle_follow(now),
@@ -598,6 +838,21 @@ impl Viewer {
             "{" => self.step_change(false, now),
             "r" => Outcome::Reload,
             "e" => Outcome::Edit,
+            "c" => self.copy_all(now),
+            "/" => {
+                self.set_mode(Mode::Search);
+                self.prompt.clear();
+                Outcome::Paint
+            }
+            "n" => self.step(true, now),
+            "N" => self.step(false, now),
+            "o" => self.open_outline(now),
+            "[" => self.jump_heading(false, now),
+            "]" => self.jump_heading(true, now),
+            "f" => self.open_hints(now),
+            "w" => self.toggle_wrap(now),
+            "h" | "left" => self.hscroll_key(-(HSTEP as isize), now),
+            "l" | "right" => self.hscroll_key(HSTEP as isize, now),
             "D" => self.say(
                 "D lists changed files when browsing a folder (scribe DIR)",
                 now,
@@ -619,45 +874,816 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// Row `i` as drawn: the change flash and current change over it, and its margin marker.
+    // ---- mouse: wheel, selection and copying ----
+
+    /// The document position under a screen cell (0-based), clamped to the document; None below
+    /// its end unless `clamp`.
+    fn pos_at(&self, row: usize, col: usize, clamp: bool) -> Option<Pos> {
+        let r = row.min(self.body_height() - 1);
+        let mut i = self.top + r;
+        if i >= self.lines.len() {
+            if !clamp || self.lines.is_empty() {
+                return None;
+            }
+            i = self.lines.len() - 1;
+        }
+        Some(Pos {
+            line: i,
+            col: self.doc_col(i, col),
+        })
+    }
+
+    /// A screen column as a column of the line's full text (no-wrap rows are scrolled).
+    fn doc_col(&self, i: usize, col: usize) -> usize {
+        match self.lines[i].scroll_from {
+            Some(from) if !self.wrap && col >= from => col + self.offset_of(i),
+            _ => col,
+        }
+    }
+
+    fn mouse(
+        &mut self,
+        action: MouseAction,
+        button: u8,
+        x: usize,
+        y: usize,
+        now: Instant,
+    ) -> Outcome {
+        if button != 0 {
+            return Outcome::Ignore;
+        }
+        let (row, col) = (y.saturating_sub(1), x.saturating_sub(1));
+        // A release always ends a drag, in any mode.
+        if action == MouseAction::Release {
+            return self.release(now);
+        }
+        if self.mode != Mode::Normal {
+            return Outcome::Ignore;
+        }
+        self.last_pointer = (row, col);
+        if action == MouseAction::Press {
+            // The status bar.
+            if row >= self.body_height() {
+                return Outcome::Ignore;
+            }
+            let Some(pos) = self.pos_at(row, col, false) else {
+                self.clear_selection();
+                return Outcome::Paint;
+            };
+            let repeat = self.last_click.filter(|c| {
+                now.duration_since(c.at) < MULTI_CLICK
+                    && c.line == pos.line
+                    && c.col.abs_diff(pos.col) <= 1
+            });
+            let count = repeat.map(|c| (c.count % 3) + 1).unwrap_or(1);
+            self.last_click = Some(Click {
+                at: now,
+                line: pos.line,
+                col: pos.col,
+                count,
+            });
+            self.click_source = exact_lines(&self.lines)[pos.line];
+            self.selection = Some(Selection {
+                anchor: pos,
+                head: pos,
+            });
+            self.dragged = false;
+            let line = &self.lines[pos.line];
+            if count == 2 {
+                if let Some((s, e)) = word_at(&to_cells(&line.segs), pos.col) {
+                    self.selection = Some(Selection {
+                        anchor: Pos {
+                            line: pos.line,
+                            col: s,
+                        },
+                        head: Pos {
+                            line: pos.line,
+                            col: e - 1,
+                        },
+                    });
+                    self.dragged = true;
+                }
+            } else if count == 3 && line.width > MARGIN {
+                self.selection = Some(Selection {
+                    anchor: Pos {
+                        line: pos.line,
+                        col: MARGIN,
+                    },
+                    head: Pos {
+                        line: pos.line,
+                        col: line.width - 1,
+                    },
+                });
+                self.dragged = true;
+            }
+            self.dragging = true;
+            return Outcome::Paint;
+        }
+        if !self.dragging || self.selection.is_none() {
+            return Outcome::Ignore;
+        }
+        self.extend_to(row, col);
+        // Past the top or bottom edge: keep scrolling while the pointer stays there.
+        let dir: isize = if row == 0 && self.top > 0 {
+            -1
+        } else if row >= self.body_height() {
+            1
+        } else {
+            0
+        };
+        match (dir, self.edge) {
+            (0, _) => self.edge = None,
+            (d, Some((current, _))) if d == current => {}
+            (d, _) => {
+                self.edge_tick(d, now);
+            }
+        }
+        Outcome::Paint
+    }
+
+    /// One row of a drag past the edge; true when it scrolled.
+    fn edge_tick(&mut self, dir: isize, now: Instant) -> bool {
+        if !self.dragging || self.mode != Mode::Normal {
+            self.edge = None;
+            return false;
+        }
+        let was = self.top;
+        self.set_top(self.top as isize + dir);
+        if self.top == was {
+            self.edge = None;
+            return false;
+        }
+        let (row, col) = self.last_pointer;
+        self.extend_to(row, col);
+        self.edge = Some((dir, now + EDGE_TICK));
+        true
+    }
+
+    fn extend_to(&mut self, row: usize, col: usize) {
+        let Some(sel) = self.selection else { return };
+        let Some(pos) = self.pos_at(row, col, true) else {
+            return;
+        };
+        self.selection = Some(Selection {
+            anchor: sel.anchor,
+            head: pos,
+        });
+        if pos != sel.anchor {
+            self.dragged = true;
+        }
+    }
+
+    fn release(&mut self, now: Instant) -> Outcome {
+        if !self.dragging {
+            return Outcome::Ignore;
+        }
+        self.dragging = false;
+        self.edge = None;
+        match self.selection {
+            Some(sel) if self.dragged && self.mode == Mode::Normal => {
+                let text = selection_text(&self.lines, &sel, MARGIN);
+                self.copy(text, "", now)
+            }
+            _ => {
+                // A plain click: clear, copy nothing.
+                self.clear_selection();
+                Outcome::Paint
+            }
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.dragging = false;
+        self.edge = None;
+    }
+
+    /// `c`: copy the whole file as it is on disk (the source, not the rendered text).
+    fn copy_all(&mut self, now: Instant) -> Outcome {
+        if self.source.is_empty() {
+            return self.say("nothing to copy", now);
+        }
+        let source = self.source.clone();
+        self.copy(source, "the whole file, ", now)
+    }
+
+    /// Ask for `text` on the clipboard and say how much.
+    fn copy(&mut self, text: String, what: &str, now: Instant) -> Outcome {
+        let message = copied_message(&text);
+        let note = if text.is_empty() || what.is_empty() {
+            message
+        } else {
+            format!("copied {what}{}", message.trim_start_matches("copied "))
+        };
+        self.notify(&note, NOTE_MS, now);
+        if text.is_empty() {
+            Outcome::Paint
+        } else {
+            Outcome::Copy(text)
+        }
+    }
+
+    // ---- search ----
+
+    /// Pasted text goes into the search prompt (its first line) and nowhere else: never keys.
+    fn paste(&mut self, text: &str) -> Outcome {
+        if self.mode != Mode::Search {
+            return Outcome::Ignore;
+        }
+        let first = text.split('\n').next().unwrap_or("").replace('\t', " ");
+        self.prompt.push_str(&sanitise(&first));
+        Outcome::Paint
+    }
+
+    fn search_key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
+        match name {
+            "escape" => {
+                self.mode = Mode::Normal;
+                Outcome::Paint
+            }
+            "enter" => {
+                self.mode = Mode::Normal;
+                let query = self.prompt.clone();
+                if query.is_empty() {
+                    self.clear_search();
+                    return Outcome::Paint;
+                }
+                self.set_matches(&query, true);
+                if self.search.as_ref().is_some_and(|s| s.matches.is_empty()) {
+                    self.clear_search();
+                    return self.say(&match_status(&query, 0, 0), now);
+                }
+                self.reveal()
+            }
+            "backspace" => {
+                self.prompt.pop();
+                Outcome::Paint
+            }
+            "u" if ctrl => {
+                self.prompt.clear();
+                Outcome::Paint
+            }
+            _ if ctrl || alt || name.chars().count() != 1 => Outcome::Ignore,
+            _ => {
+                self.prompt.push_str(name);
+                Outcome::Paint
+            }
+        }
+    }
+
+    /// (Re)compute the matches; `fresh` picks the first match from the top of the screen.
+    fn set_matches(&mut self, query: &str, fresh: bool) {
+        let matches = find_matches(&self.lines, query);
+        let mut by_line: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, m) in matches.iter().enumerate() {
+            by_line.entry(m.line).or_default().push(i);
+        }
+        let mut current = first_from(&matches, self.top).unwrap_or(0);
+        if !fresh
+            && let Some(old) = &self.search
+            && let Some(prev) = matches.get(old.current)
+            && prev.line >= self.top
+            && prev.line < self.top + self.body_height()
+        {
+            // After a layout, the same ordinal if it still exists and is on screen.
+            current = old.current;
+        }
+        // A partly typed number is kept only while the labels keep their width.
+        let old_count = self.search.as_ref().map(|s| s.matches.len()).unwrap_or(0);
+        if label_width(matches.len()) != label_width(old_count)
+            || self.number_typed.len() >= label_width(matches.len())
+        {
+            self.number_typed.clear();
+        }
+        self.search = Some(Search {
+            query: query.to_string(),
+            matches,
+            by_line,
+            current,
+        });
+    }
+
+    fn clear_search(&mut self) {
+        self.search = None;
+        self.number_typed.clear();
+    }
+
+    /// A digit in normal mode: type a search-result number; the jump happens on its last digit.
+    fn number_key(&mut self, digit: char, now: Instant) -> Outcome {
+        let Some(count) = self
+            .search
+            .as_ref()
+            .map(|s| s.matches.len())
+            .filter(|&n| n > 0)
+        else {
+            return Outcome::Ignore;
+        };
+        match feed_digit(&self.number_typed, digit, count) {
+            DigitResult::Ignored => {
+                self.number_typed.clear();
+                self.say("use n / N to step", now)
+            }
+            DigitResult::Pending(typed) => {
+                self.number_typed = typed;
+                Outcome::Paint
+            }
+            DigitResult::Missing(typed) => {
+                self.number_typed.clear();
+                self.say(&missing_message(&typed, count), now)
+            }
+            DigitResult::Jump(index) => {
+                self.number_typed.clear();
+                if let Some(s) = self.search.as_mut() {
+                    s.current = index;
+                }
+                self.reveal()
+            }
+        }
+    }
+
+    fn step(&mut self, forward: bool, now: Instant) -> Outcome {
+        let Some(s) = self.search.as_ref() else {
+            return self.say("no search: press / to search", now);
+        };
+        let n = s.matches.len();
+        if n == 0 {
+            let message = match_status(&s.query, 0, 0);
+            return self.say(&message, now);
+        }
+        let old = s.current;
+        let next = if forward {
+            (old + 1) % n
+        } else {
+            (old + n - 1) % n
+        };
+        if let Some(s) = self.search.as_mut() {
+            s.current = next;
+        }
+        self.reveal();
+        if n > 1 && forward && next < old {
+            return self.say("search wrapped to the top", now);
+        }
+        if n > 1 && !forward && next > old {
+            return self.say("search wrapped to the bottom", now);
+        }
+        Outcome::Paint
+    }
+
+    /// Scroll the current match into view, vertically and (in no-wrap mode) sideways.
+    fn reveal(&mut self) -> Outcome {
+        let Some(m) = self
+            .search
+            .as_ref()
+            .and_then(|s| s.matches.get(s.current))
+            .copied()
+        else {
+            return Outcome::Paint;
+        };
+        self.reveal_line(m.line);
+        if let Some(from) = self.lines[m.line].scroll_from.filter(|_| !self.wrap) {
+            let off = self.offset_of(m.line);
+            let avail = scroll_width(from, self.cols, MARGIN);
+            if m.start < from + off || m.end > from + off + avail {
+                let max = self
+                    .block_overflow
+                    .get(&self.lines[m.line].block)
+                    .copied()
+                    .unwrap_or(0);
+                let key = self.block_key(m.line);
+                self.hoff
+                    .insert(key, max.min(m.start.saturating_sub(from + 4)));
+            }
+        }
+        Outcome::Paint
+    }
+
+    // ---- outline and headings ----
+
+    fn open_outline(&mut self, now: Instant) -> Outcome {
+        let items = headings(&self.lines);
+        if items.is_empty() {
+            return self.say("no headings in this document", now);
+        }
+        let sel = current_heading(&items, self.reading_top()).unwrap_or(0);
+        self.outline = Some(OutlineBox {
+            items,
+            sel,
+            scroll: 0,
+        });
+        self.set_mode(Mode::Outline);
+        Outcome::Paint
+    }
+
+    fn outline_key(&mut self, name: &str) -> Outcome {
+        let page = self.body_height().saturating_sub(4).max(1);
+        let Some(o) = self.outline.as_mut() else {
+            self.mode = Mode::Normal;
+            return Outcome::Paint;
+        };
+        let last = o.items.len() - 1;
+        match name {
+            "j" | "down" => o.sel = (o.sel + 1).min(last),
+            "k" | "up" => o.sel = o.sel.saturating_sub(1),
+            "pgdn" | " " | "d" => o.sel = (o.sel + page).min(last),
+            "pgup" | "b" | "u" => o.sel = o.sel.saturating_sub(page),
+            "g" | "home" => o.sel = 0,
+            "G" | "end" => o.sel = last,
+            "enter" => {
+                let line = o.items[o.sel].line;
+                self.mode = Mode::Normal;
+                return self.scroll_to(line as isize);
+            }
+            "escape" | "o" | "q" => self.mode = Mode::Normal,
+            _ => return Outcome::Ignore,
+        }
+        // Scroll the list only as far as keeps the selection in view.
+        let visible = o.items.len().min(page).max(1);
+        if o.sel < o.scroll {
+            o.scroll = o.sel;
+        }
+        if o.sel >= o.scroll + visible {
+            o.scroll = o.sel + 1 - visible;
+        }
+        Outcome::Paint
+    }
+
+    /// The first non-blank line on screen: a heading below only blank lines counts as at the top.
+    fn reading_top(&self) -> usize {
+        let mut i = self.top;
+        while i + 1 < self.lines.len()
+            && self.lines[i].kind == LineKind::Blank
+            && i + 1 < self.top + self.body_height()
+        {
+            i += 1;
+        }
+        i
+    }
+
+    fn jump_heading(&mut self, forward: bool, now: Instant) -> Outcome {
+        let hs = headings(&self.lines);
+        if hs.is_empty() {
+            return self.say("no headings in this document", now);
+        }
+        let at = self.reading_top();
+        let target = if forward {
+            next_heading(&hs, at)
+        } else {
+            prev_heading(&hs, at)
+        };
+        match target {
+            Some(h) if !(forward && self.top >= self.max_top()) => self.scroll_to(h.line as isize),
+            _ => self.say(
+                if forward {
+                    "no next heading"
+                } else {
+                    "no previous heading"
+                },
+                now,
+            ),
+        }
+    }
+
+    // ---- link hints ----
+
+    fn open_hints(&mut self, now: Instant) -> Outcome {
+        let hints = self.hints_on_screen();
+        if hints.is_empty() {
+            return self.say("no links on screen", now);
+        }
+        self.hints = hints;
+        self.hint_typed.clear();
+        self.hints_for = self.view_key();
+        self.set_mode(Mode::Hints);
+        Outcome::Paint
+    }
+
+    /// What the hint numbers depend on: the top row, the layout, and the sideways offsets.
+    fn view_key(&self) -> String {
+        let mut offsets: Vec<_> = self.hoff.iter().collect();
+        offsets.sort();
+        format!("{}|{}|{}|{offsets:?}", self.top, self.layout_gen, self.wrap)
+    }
+
+    /// Hint mode only: if the view changed since the links were numbered, number the links now
+    /// on screen, or close hint mode when there are none; a partly typed number goes if the
+    /// numbers changed. So a number never opens a link that is not on screen.
+    fn sync_hints(&mut self) {
+        if self.mode != Mode::Hints {
+            return;
+        }
+        let key = self.view_key();
+        if key == self.hints_for {
+            return;
+        }
+        let was: Vec<(String, Arc<str>)> = self
+            .hints
+            .iter()
+            .map(|h| (h.label.clone(), h.url.clone()))
+            .collect();
+        self.hints = self.hints_on_screen();
+        self.hints_for = key;
+        if self.hints.is_empty() {
+            self.mode = Mode::Normal;
+            self.hint_typed.clear();
+            return;
+        }
+        let now: Vec<(String, Arc<str>)> = self
+            .hints
+            .iter()
+            .map(|h| (h.label.clone(), h.url.clone()))
+            .collect();
+        if now != was || self.hint_typed.len() >= self.hints[0].label.len() {
+            self.hint_typed.clear();
+        }
+    }
+
+    fn hints_on_screen(&self) -> Vec<Hint> {
+        assign_hints(&self.lines, self.top, self.body_height(), |i, start| {
+            self.cell_visible(i, start)
+        })
+    }
+
+    fn hint_key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
+        self.sync_hints();
+        if self.mode != Mode::Hints {
+            return Outcome::Paint;
+        }
+        if name == "backspace" && !self.hint_typed.is_empty() {
+            self.hint_typed.pop();
+            return Outcome::Paint;
+        }
+        let digit = name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && !ctrl && !alt;
+        if !digit {
+            self.mode = Mode::Normal;
+            return Outcome::Paint;
+        }
+        self.hint_typed.push_str(name);
+        let digits = self.hints[0].label.len();
+        if self.hint_typed.len() < digits {
+            return Outcome::Paint;
+        }
+        self.mode = Mode::Normal;
+        let typed = std::mem::take(&mut self.hint_typed);
+        let Some(url) = self
+            .hints
+            .iter()
+            .find(|h| h.label == typed)
+            .map(|h| h.url.clone())
+        else {
+            return self.say(&format!("no link {typed}"), now);
+        };
+        self.open_link(&url, now)
+    }
+
+    fn open_link(&mut self, url: &str, now: Instant) -> Outcome {
+        match resolve_target(url, &self.link_base) {
+            Target::Anchor(id) => {
+                let hs = headings(&self.lines);
+                let ids = anchor_ids(&hs);
+                match ids.iter().position(|a| *a == id.to_lowercase()) {
+                    Some(k) => self.scroll_to(hs[k].line as isize),
+                    None => self.say(&format!("no heading for #{id}"), now),
+                }
+            }
+            Target::Refused { target, reason } => {
+                self.notify(&format!("not opened ({reason}): {target}"), 4000, now);
+                Outcome::Paint
+            }
+            Target::Open(target) => {
+                self.notify(
+                    &format!("opening {}", describe_target(&target)),
+                    NOTE_MS,
+                    now,
+                );
+                Outcome::Open(target)
+            }
+        }
+    }
+
+    // ---- no-wrap mode ----
+
+    fn toggle_wrap(&mut self, now: Instant) -> Outcome {
+        self.wrap = !self.wrap;
+        self.clear_selection();
+        self.relayout(None);
+        if self.wrap {
+            return self.say("wrap on", now);
+        }
+        let wide = self.block_overflow.values().filter(|&&v| v > 0).count();
+        self.say(
+            if wide > 0 {
+                "no-wrap: h / l scroll a wide block sideways"
+            } else {
+                "no-wrap (every block fits the pane)"
+            },
+            now,
+        )
+    }
+
+    /// The key a block's sideways offset is kept under: it survives a layout.
+    fn block_key(&self, i: usize) -> String {
+        let line = &self.lines[i];
+        match line.source {
+            Some(source) => format!("{}:{:?}", source.start, line.kind),
+            None => format!("b{:?}:{:?}", line.block, line.kind),
+        }
+    }
+
+    fn compute_overflow(&mut self) {
+        self.block_overflow.clear();
+        if self.wrap {
+            return;
+        }
+        for l in &self.lines {
+            if l.scroll_from.is_none() {
+                continue;
+            }
+            let o = row_overflow(l, self.cols, MARGIN);
+            let entry = self.block_overflow.entry(l.block).or_insert(0);
+            *entry = (*entry).max(o);
+        }
+    }
+
+    fn offset_of(&self, i: usize) -> usize {
+        let max = self
+            .block_overflow
+            .get(&self.lines[i].block)
+            .copied()
+            .unwrap_or(0);
+        max.min(self.hoff.get(&self.block_key(i)).copied().unwrap_or(0))
+    }
+
+    fn cell_visible(&self, i: usize, col: usize) -> bool {
+        let Some(from) = self.lines[i]
+            .scroll_from
+            .filter(|&f| !self.wrap && col >= f)
+        else {
+            return col < self.cols;
+        };
+        let off = self.offset_of(i);
+        let avail = scroll_width(from, self.cols, MARGIN);
+        col >= from + off && col < from + off + avail
+    }
+
+    /// `h` / `l`: scroll the topmost block on screen that is wider than the pane.
+    fn hscroll_key(&mut self, delta: isize, now: Instant) -> Outcome {
+        if self.wrap {
+            return self.say("sideways scrolling needs no-wrap mode: press w", now);
+        }
+        let end = (self.top + self.body_height()).min(self.lines.len());
+        let wide = (self.top..end).find(|&i| {
+            let line = &self.lines[i];
+            line.scroll_from.is_some()
+                && self.block_overflow.get(&line.block).copied().unwrap_or(0) > 0
+        });
+        match wide {
+            Some(i) => {
+                self.hscroll_block(i, delta);
+                Outcome::Paint
+            }
+            None => self.say("no wide code block or table on screen", now),
+        }
+    }
+
+    fn hscroll_block(&mut self, i: usize, delta: isize) {
+        let max = self
+            .block_overflow
+            .get(&self.lines[i].block)
+            .copied()
+            .unwrap_or(0);
+        if max == 0 {
+            return;
+        }
+        let next = (self.offset_of(i) as isize + delta).clamp(0, max as isize) as usize;
+        let key = self.block_key(i);
+        self.hoff.insert(key, next);
+    }
+
+    // ---- drawing ----
+
+    /// Row `i` as drawn, with every overlay the state calls for.
     fn row(&self, i: usize, flashing: bool) -> Vec<Segment> {
         let line = &self.lines[i];
+        let mut marks: Vec<Mark> = Vec::new();
         let current = self
             .change_current
             .and_then(|c| self.marks.as_ref()?.targets.get(c).copied());
         let on_current = current.is_some_and(|t| i >= t.first && i <= t.last);
-        // The last overlay that covers the row wins, laid over the text's own style.
-        let mut overlay: Option<&Style> = None;
+        // Under the search and selection, so those stay readable during the flash.
         if flashing
             && self.flash_marks.as_ref().and_then(|m| m.rows.get(&i)) == Some(&MarkKind::Change)
             && line.width > 0
         {
-            overlay = Some(&theme::CHANGE_FLASH);
+            marks.push(Mark {
+                start: 0,
+                end: line.width,
+                style: theme::CHANGE_FLASH,
+            });
         }
         if on_current && line.width > 0 {
-            overlay = Some(&theme::CHANGE_CURRENT);
+            marks.push(Mark {
+                start: 0,
+                end: line.width,
+                style: theme::CHANGE_CURRENT,
+            });
         }
-        let mut segs: Vec<Segment> = match overlay {
-            Some(over) => line
-                .segs
+        let on_line: Vec<usize> = self
+            .search
+            .as_ref()
+            .and_then(|s| s.by_line.get(&i).cloned())
+            .unwrap_or_default();
+        if let Some(s) = &self.search {
+            for &mi in &on_line {
+                let m = s.matches[mi];
+                let style = if mi == s.current {
+                    theme::SEARCH_CURRENT
+                } else {
+                    theme::SEARCH_MATCH
+                };
+                marks.push(Mark {
+                    start: m.start,
+                    end: m.end,
+                    style,
+                });
+            }
+        }
+        let selected = self.selection.as_ref().and_then(|sel| line_range(sel, i));
+        if let Some((start, end)) = selected {
+            let end = end.min(line.width);
+            if end > start {
+                marks.push(Mark {
+                    start,
+                    end,
+                    style: theme::SELECTION,
+                });
+            }
+        }
+        let hints: Vec<(usize, String)> = if self.mode == Mode::Hints {
+            self.hints
                 .iter()
-                .map(|s| seg(s.text.clone(), &s.style.merge(over)))
-                .collect(),
-            None => line.segs.clone(),
+                .filter(|h| h.line == i)
+                .map(|h| (h.start, h.label.clone()))
+                .collect()
+        } else {
+            Vec::new()
         };
-        if let Some(kind) = self.marks.as_ref().and_then(|m| m.rows.get(&i)).copied() {
-            let base = if kind == MarkKind::Change {
-                theme::CHANGE_MARK
-            } else {
-                theme::DELETE_MARK
-            };
-            let style = Style {
-                bold: on_current,
-                ..base
-            };
-            segs = with_gutter(segs, mark_glyph(kind), &style);
-        }
-        segs
+        // Link-hint mode hides the numbers: one set at a time.
+        let labels: Vec<(usize, String)> = match &self.search {
+            Some(s) if self.mode != Mode::Hints => {
+                let line_matches: Vec<LineMatch> = on_line
+                    .iter()
+                    .map(|&mi| LineMatch {
+                        index: mi,
+                        start: s.matches[mi].start,
+                        end: s.matches[mi].end,
+                    })
+                    .collect();
+                place_labels(&line_matches, s.matches.len(), |a, b| {
+                    (a..b).all(|c| self.cell_visible(i, c))
+                })
+                .into_iter()
+                .map(|p| (p.start, p.label))
+                .collect()
+            }
+            _ => Vec::new(),
+        };
+        let gutter = self
+            .marks
+            .as_ref()
+            .and_then(|m| m.rows.get(&i))
+            .copied()
+            .map(|kind| {
+                let base = if kind == MarkKind::Change {
+                    theme::CHANGE_MARK
+                } else {
+                    theme::DELETE_MARK
+                };
+                (
+                    mark_glyph(kind),
+                    Style {
+                        bold: on_current,
+                        ..base
+                    },
+                )
+            });
+        let hscroll = (!self.wrap && line.scroll_from.is_some()).then(|| HScroll {
+            offset: self.offset_of(i),
+            cols: self.cols,
+            margin: MARGIN,
+        });
+        let options = RowOptions {
+            gutter,
+            marks,
+            hints,
+            hint_style: theme::HINT,
+            labels,
+            label_style: theme::MATCH_LABEL,
+            label_selected_style: theme::MATCH_LABEL_SELECTED,
+            selected,
+            hscroll,
+            scroll_mark_style: theme::SCROLL_MARK,
+        };
+        render_row(line, &options)
     }
 
     pub fn frame(&self, now: Instant) -> Frame {
@@ -665,6 +1691,11 @@ impl Viewer {
         let flashing = self.flash_until.is_some_and(|until| until > now);
         let end = (self.top + h).min(self.lines.len());
         let mut body: Vec<Vec<Segment>> = (self.top..end).map(|i| self.row(i, flashing)).collect();
+        if self.mode == Mode::Outline
+            && let Some(o) = &self.outline
+        {
+            draw_box(&mut body, &outline_rows(o, self.cols, h), self.cols, h);
+        }
         if self.mode == Mode::Help {
             draw_box(&mut body, &help_rows(), self.cols, h);
         }
@@ -676,6 +1707,17 @@ impl Viewer {
 
     fn status_bar(&self, now: Instant) -> Vec<Segment> {
         let cols = self.cols;
+        if self.mode == Mode::Search {
+            // The end of a long query (where the typing happens) stays on screen; the plain cell
+            // is the cursor.
+            let text = format!("/{}", fit_tail(&self.prompt, cols.saturating_sub(2)));
+            let rest = cols.saturating_sub(text_width(&text) + 1);
+            return vec![
+                seg(text, &theme::STATUS_KEY),
+                seg(" ", &Style::PLAIN),
+                seg(" ".repeat(rest), &theme::STATUS_BAR),
+            ];
+        }
         let max_top = self.max_top();
         let pct = if max_top == 0 {
             100
@@ -689,11 +1731,39 @@ impl Viewer {
             Follow::Off => "",
         };
         let jump = if self.jump { " JUMP " } else { "" };
+        let nowrap = if self.wrap { "" } else { " NOWRAP " };
+        let found = match &self.search {
+            Some(s) => {
+                let status = if s.matches.is_empty() {
+                    "no matches".to_string()
+                } else {
+                    match_status(&s.query, s.matches.len(), s.current)
+                };
+                let too_many = numbering_status(s.matches.len());
+                let too_many = if too_many.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {too_many}")
+                };
+                format!(" /{} {status}{too_many} ", fit_text(&s.query, 20))
+            }
+            None => String::new(),
+        };
         let right = format!(" {pct}%  ?:help  q:quit ");
-        let fixed = text_width(&name) + text_width(follow) + text_width(jump) + text_width(&right);
-        let note = match &self.note {
+        let fixed = [
+            name.as_str(),
+            follow,
+            jump,
+            nowrap,
+            found.as_str(),
+            right.as_str(),
+        ]
+        .iter()
+        .map(|t| text_width(t))
+        .sum::<usize>();
+        let mut note = match &self.note {
             Some(n) if n.until > now => match &n.text {
-                NoteText::Plain(text) => one_line(text),
+                NoteText::Plain(text) => text.clone(),
                 NoteText::Change(change) => {
                     let place = match &self.marks {
                         Some(m) if change.summary.is_some() => {
@@ -705,11 +1775,23 @@ impl Viewer {
                         place,
                         ..change.clone()
                     };
-                    one_line(&change_status(&worded, cols.saturating_sub(fixed + 2)))
+                    change_status(&worded, cols.saturating_sub(fixed + 2))
                 }
             },
             _ => String::new(),
         };
+        if self.mode == Mode::Hints {
+            note = hint_prompt(hint_count(&self.hints), &self.hint_typed);
+        } else if let Some(s) = self
+            .search
+            .as_ref()
+            .filter(|_| !self.number_typed.is_empty())
+        {
+            note = typing_prompt(&self.number_typed, s.matches.len());
+        }
+        // Notes quote link targets and anchors from the document: nothing in them reaches the
+        // terminal raw.
+        let note = one_line(&note);
         let msg = if note.is_empty() {
             String::new()
         } else {
@@ -721,6 +1803,8 @@ impl Viewer {
             seg(name, &theme::STATUS_KEY),
             seg(follow, &theme::STATUS_KEY),
             seg(jump, &theme::STATUS_KEY),
+            seg(nowrap, &theme::STATUS_KEY),
+            seg(found, &theme::STATUS_KEY),
             seg(msg, &theme::STATUS_BAR),
             seg(" ".repeat(gap), &theme::STATUS_BAR),
             seg(right, &theme::STATUS_BAR),
@@ -728,24 +1812,56 @@ impl Viewer {
     }
 }
 
-/// The row with its first cell replaced by `glyph` in `style` (the margin's first cell).
-fn with_gutter(segs: Vec<Segment>, glyph: &str, style: &Style) -> Vec<Segment> {
-    let mut out = vec![seg(glyph, style)];
-    let mut skipped = false;
-    for s in segs {
-        if skipped {
-            out.push(s);
-            continue;
-        }
-        let mut chars = s.text.chars();
-        chars.next();
-        skipped = true;
-        let rest: String = chars.collect();
-        if !rest.is_empty() {
-            out.push(seg(rest, &s.style));
-        }
+/// The outline box's rows: a title, the headings indented by level (the selected one inverted),
+/// scrolled so the selection shows, and a footer.
+fn outline_rows(o: &OutlineBox, cols: usize, height: usize) -> Vec<Vec<Segment>> {
+    let visible = o.items.len().min(height.saturating_sub(4)).max(1);
+    let scroll = o.scroll.min(o.items.len() - visible);
+    let title = format!("outline: {}", heading_count(o.items.len()));
+    let more = if o.items.len() > visible {
+        format!("  {}-{} of {}", scroll + 1, scroll + visible, o.items.len())
+    } else {
+        String::new()
+    };
+    let footer = "j/k move  Enter jump  Esc close";
+    let labels: Vec<String> = o
+        .items
+        .iter()
+        .map(|h| format!("{}{}", "  ".repeat(usize::from(h.level) - 1), h.text))
+        .collect();
+    let widest = labels.iter().map(|l| text_width(l)).max().unwrap_or(0);
+    let inner = (cols.saturating_sub(2)).min(
+        text_width(&format!("{title}{more}"))
+            .max(text_width(footer))
+            .max(widest)
+            + 2,
+    );
+    let pad = |t: String| {
+        let w = text_width(&t);
+        format!("{t}{}", " ".repeat(inner.saturating_sub(w)))
+    };
+    let mut rows = vec![vec![seg(
+        pad(fit_text(&format!(" {title}{more}"), inner)),
+        &theme::HELP_BOX,
+    )]];
+    for (k, label) in labels.iter().enumerate().skip(scroll).take(visible) {
+        let text = pad(format!(" {}", fit_text(label, inner.saturating_sub(2))));
+        let level = usize::from(o.items[k].level);
+        let style = if k == o.sel {
+            theme::OUTLINE_SELECTED
+        } else {
+            theme::HEADING
+                .get(level - 1)
+                .cloned()
+                .unwrap_or(Style::PLAIN)
+        };
+        rows.push(vec![seg(text, &style)]);
     }
-    out
+    rows.push(vec![seg(
+        pad(fit_text(&format!(" {footer}"), inner)),
+        &theme::HELP_BOX,
+    )]);
+    rows
 }
 
 /// The help's rows: each group's heading, then its keys, the key column as wide as the widest key.
@@ -817,6 +1933,7 @@ mod tests {
             parse_markdown(&source),
             source.clone(),
             "doc.md",
+            PathBuf::from("/tmp/doc.md"),
             80,
             24,
             None,
