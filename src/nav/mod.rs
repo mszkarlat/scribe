@@ -1,6 +1,8 @@
 pub mod anchor;
 pub mod changes;
 pub mod clipboard;
+pub mod command;
+pub mod complete;
 pub mod diff;
 pub mod editor;
 pub mod links;
@@ -9,4 +11,5 @@ pub mod outline;
 pub mod row;
 pub mod search;
 pub mod select;
+pub mod shell;
 pub mod state;

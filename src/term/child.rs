@@ -14,7 +14,8 @@ pub enum ChildExit {
     Failed(String),
 }
 
-fn signal_name(signal: i32) -> String {
+/// A signal as the shell names it (`SIGINT`), or `signal N`.
+pub fn signal_name(signal: i32) -> String {
     let name = match signal {
         libc::SIGHUP => "SIGHUP",
         libc::SIGINT => "SIGINT",
