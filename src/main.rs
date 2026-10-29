@@ -31,6 +31,16 @@ impl Failure {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // The diagram worker: scribe started by itself to render diagrams in its own process.
+    if argv.first().map(String::as_str) == Some("--render-diagram") {
+        return match scribe_md::diagram::worker::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("scribe: diagram worker: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     match run(&argv) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
@@ -92,6 +102,8 @@ fn run(argv: &[String]) -> Result<(), Failure> {
         mouse: args.mouse,
         restore: args.restore,
         watch: args.watch,
+        images: args.images,
+        cache: args.cache,
     };
     let leftovers = run_viewer(doc, source, &name, path, highlighter, &options)
         .map_err(|e| Failure::new(format!("scribe: {e}"), 1))?;

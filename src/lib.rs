@@ -1,6 +1,7 @@
 // scribe: a terminal markdown reader. The binary (main.rs) is the CLI; these are its parts.
 pub mod args;
 pub mod atomic;
+pub mod diagram;
 pub mod document;
 pub mod highlight;
 pub mod layout;

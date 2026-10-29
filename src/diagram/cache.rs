@@ -1,0 +1,215 @@
+// Rendered diagrams, keyed by content hash: in memory for this run, on disk across runs.
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use sha2::{Digest, Sha256};
+
+use crate::atomic::{ensure_dir, write_file_atomic};
+
+use super::kitty::{MAX_CELLS, MAX_PNG_BYTES};
+use super::render::{RenderRequest, Rendered};
+
+/// Part of every cache key: bump it when the renderer, the theme, the layout or the fonts change.
+pub const CACHE_VERSION: u32 = 1;
+/// Images kept in memory per run; older ones are read back from disk if asked for again.
+const MEMORY_ENTRIES: usize = 64;
+/// The disk cache is pruned to this many images and bytes, least recently used first.
+const DISK_ENTRIES: usize = 256;
+const DISK_BYTES: u64 = 200 * 1024 * 1024;
+const PNG_SIGNATURE: [u8; 4] = [0x89, b'P', b'N', b'G'];
+
+pub fn cache_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")
+        });
+    base.join("scribe")
+}
+
+/// The key of a render: the renderer version and everything the request holds.
+pub fn cache_key(request: &RenderRequest) -> String {
+    let json = serde_json::to_vec(&(CACHE_VERSION, request)).unwrap_or_default();
+    let digest = Sha256::digest(&json);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub struct DiagramCache {
+    dir: PathBuf,
+    disk: bool,
+    memory: HashMap<String, Rendered>,
+    order: VecDeque<String>,
+}
+
+fn valid_cells(n: usize) -> bool {
+    (1..=MAX_CELLS).contains(&n)
+}
+
+impl DiagramCache {
+    /// `disk` off (`--no-cache`): memory only.
+    pub fn new(dir: PathBuf, disk: bool) -> DiagramCache {
+        DiagramCache {
+            dir,
+            disk,
+            memory: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    /// A cached render. A damaged or tampered file reads as a miss, never as a layout that fails.
+    pub fn get(&mut self, key: &str) -> Option<Rendered> {
+        if let Some(hit) = self.memory.get(key) {
+            return Some(hit.clone());
+        }
+        if !self.disk {
+            return None;
+        }
+        let meta = fs::read(self.dir.join(format!("{key}.json"))).ok()?;
+        let png_path = self.dir.join(format!("{key}.png"));
+        let png = fs::read(&png_path).ok()?;
+        let mut r: Rendered = serde_json::from_slice(&meta).ok()?;
+        if !valid_cells(r.cols)
+            || !valid_cells(r.rows)
+            || png.len() < 8
+            || png.len() > MAX_PNG_BYTES
+            || png[..4] != PNG_SIGNATURE
+        {
+            return None;
+        }
+        r.png = png;
+        // Mark it used, for pruning; a read-only cache is pruned by write time instead.
+        if let Ok(file) = fs::File::options().write(true).open(&png_path) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+        self.remember(key, r.clone());
+        Some(r)
+    }
+
+    /// Keep a render. A disk failure is the caller's to report; the render stays in memory.
+    pub fn set(&mut self, key: &str, r: &Rendered) -> io::Result<()> {
+        self.remember(key, r.clone());
+        if !self.disk {
+            return Ok(());
+        }
+        ensure_dir(&self.dir)?;
+        let meta = serde_json::to_vec(r).map_err(io::Error::other)?;
+        write_file_atomic(&self.dir.join(format!("{key}.png")), &r.png)?;
+        write_file_atomic(&self.dir.join(format!("{key}.json")), &meta)?;
+        prune(&self.dir, DISK_ENTRIES, DISK_BYTES)
+    }
+
+    fn remember(&mut self, key: &str, r: Rendered) {
+        if self.memory.insert(key.to_string(), r).is_none() {
+            self.order.push_back(key.to_string());
+        }
+        while self.order.len() > MEMORY_ENTRIES {
+            if let Some(old) = self.order.pop_front() {
+                self.memory.remove(&old);
+            }
+        }
+    }
+}
+
+/// Keep the disk cache bounded: every width, theme and edit of a diagram adds an image. Leftovers
+/// go too: a temporary file from a process killed mid-write, and a `.json` whose image is gone.
+/// Another scribe may be pruning at once, so a file gone between the listing and its stat is skipped.
+fn prune(dir: &Path, max_entries: usize, max_bytes: u64) -> io::Result<()> {
+    let stale = SystemTime::now() - Duration::from_secs(60);
+    let mut pngs: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+    let mut jsons: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("png") => pngs.push((modified, meta.len(), path)),
+            Some("json") => jsons.push(path),
+            Some("tmp") if modified < stale => remove_if_there(&path)?,
+            _ => {}
+        }
+    }
+    for json in jsons {
+        if !json.with_extension("png").exists() {
+            remove_if_there(&json)?;
+        }
+    }
+    let mut count = pngs.len();
+    let mut bytes: u64 = pngs.iter().map(|p| p.1).sum();
+    pngs.sort();
+    for (_, size, png) in pngs {
+        if count <= max_entries && bytes <= max_bytes {
+            break;
+        }
+        remove_if_there(&png)?;
+        remove_if_there(&png.with_extension("json"))?;
+        count -= 1;
+        bytes -= size;
+    }
+    Ok(())
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rendered() -> Rendered {
+        Rendered {
+            png: vec![0x89, b'P', b'N', b'G', 0, 0, 0, 0, 1],
+            cols: 4,
+            rows: 2,
+            width: 80,
+            height: 84,
+        }
+    }
+
+    #[test]
+    fn a_render_survives_on_disk_and_damage_reads_as_a_miss() {
+        let dir = std::env::temp_dir().join(format!("scribe-cache-{}", std::process::id()));
+        let mut cache = DiagramCache::new(dir.clone(), true);
+        cache.set("k", &rendered()).unwrap();
+        let mut fresh = DiagramCache::new(dir.clone(), true);
+        assert_eq!(fresh.get("k").map(|r| (r.cols, r.png.len())), Some((4, 9)));
+        fs::write(dir.join("k.png"), b"not a png").unwrap();
+        let mut damaged = DiagramCache::new(dir.clone(), true);
+        assert!(damaged.get("k").is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest() {
+        let dir = std::env::temp_dir().join(format!("scribe-prune-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            fs::write(dir.join(format!("{i}.png")), [0u8; 10]).unwrap();
+            fs::write(dir.join(format!("{i}.json")), b"{}").unwrap();
+            let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 + i);
+            fs::File::options()
+                .write(true)
+                .open(dir.join(format!("{i}.png")))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        prune(&dir, 2, u64::MAX).unwrap();
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["3.json", "3.png", "4.json", "4.png"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

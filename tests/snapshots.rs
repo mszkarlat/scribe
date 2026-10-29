@@ -142,3 +142,43 @@ fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
         }
     }
 }
+
+/// The architecture fixture's mermaid fences, in order.
+fn architecture_fences() -> Vec<String> {
+    let text = read_fixture("architecture.md");
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("```mermaid\n") {
+        let body = &rest[i + "```mermaid\n".len()..];
+        let end = body.find("```").expect("closed fence");
+        out.push(body[..end].to_string());
+        rest = &body[end..];
+    }
+    out
+}
+
+fn listing_text(source: &str) -> String {
+    let listing = scribe_md::diagram::fallback::diagram_listing(source).expect("a listing");
+    listing
+        .lines
+        .iter()
+        .map(|l| l.iter().map(|s| s.text.as_str()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn diagram_listings_match_the_typescript_snapshots() {
+    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/diagram.test.ts.snap");
+    let fences = architecture_fences();
+    let state = snapshot_string(&snapshots["text listings > lists every state transition grouped by source state 1"]);
+    assert_eq!(listing_text(&fences[2]), state);
+    let c4 = snapshot_string(&snapshots["text listings > lists C4 elements by boundary, then relationships, then unknown macros 1"]);
+    assert_eq!(listing_text(&fences[1]), c4);
+    let flow = listing_text("graph LR\n  a[Start] --> b{Choice}\n  b -->|yes| c\n  subgraph g[Group]\n    c\n  end");
+    assert!(flow.contains("a → b"), "{flow}");
+    let seq = listing_text("sequenceDiagram\n  participant A as Alice\n  A->>B: hello\n  B-->>A: hi back");
+    for want in ["A  (Alice)", "A → B  hello", "B ⇢ A  hi back"] {
+        assert!(seq.contains(want), "{seq}");
+    }
+}

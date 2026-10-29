@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::diagram::service::DiagramService;
+use crate::diagram::worker::Finished;
 use crate::document::Doc;
 use crate::highlight::worker::Progress;
-use crate::layout::{LayoutOptions, Line, LineKind, layout};
+use crate::layout::{DiagramFn, DiagramStatus, DiagramText, LayoutOptions, Line, LineKind, layout};
 use crate::nav::anchor::{Anchor, anchor_at, exact_lines, top_for};
 use crate::nav::changes::{
     ChangeMarks, ChangeNote, MarkKind, NoMarks, change_marks, change_status, mark_glyph,
@@ -213,6 +215,9 @@ pub struct Viewer {
     wrap: bool,
     /// Highlighted code blocks, when a highlight thread runs.
     highlights: Option<Highlights>,
+    /// Diagram images, once the terminal said it shows them; and what a fence without one shows.
+    diagrams: Option<DiagramService>,
+    diagram_text: DiagramText,
     follow: Follow,
     /// Jump mode (`z`): every change scrolls into view.
     jump: bool,
@@ -297,6 +302,8 @@ impl Viewer {
             rows,
             wrap: true,
             highlights,
+            diagrams: None,
+            diagram_text: DiagramText::Source,
             follow: Follow::Off,
             jump: false,
             changes: None,
@@ -349,13 +356,33 @@ impl Viewer {
         let before = (self.lines.len(), self.cols);
         let highlights = self.highlights.as_ref();
         let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
+        let diagrams = self.diagrams.as_ref();
+        let status = |source: &str, cols: usize| match diagrams {
+            Some(d) => d.status(source, cols),
+            None => DiagramStatus::Pending,
+        };
         let options = LayoutOptions {
             width: self.cols,
             margin: MARGIN,
             wrap: self.wrap,
             highlight: Some(&lookup),
+            diagram: diagrams.is_some().then_some(&status as &DiagramFn),
+            diagram_text: self.diagram_text,
         };
-        let lines = layout(&self.doc, &options);
+        if let Some(d) = diagrams {
+            d.begin_layout();
+        }
+        let mut lines = layout(&self.doc, &options);
+        // A layout told "not tried" for fences once a timed-out one is gone runs once more.
+        if diagrams.is_some_and(DiagramService::end_layout) {
+            if let Some(d) = diagrams {
+                d.begin_layout();
+            }
+            lines = layout(&self.doc, &options);
+            if let Some(d) = diagrams {
+                d.end_layout();
+            }
+        }
         let requested = highlights.map(Highlights::request_missing);
         self.lines = lines;
         self.layout_gen += 1;
@@ -417,6 +444,45 @@ impl Viewer {
             sel,
             scroll: old.scroll,
         });
+    }
+
+    /// Diagrams as images through `service`, or (None) shown as `text`: after the probe.
+    pub fn set_diagrams(&mut self, service: Option<DiagramService>, text: DiagramText) {
+        self.diagrams = service;
+        self.diagram_text = text;
+        self.relayout(None);
+    }
+
+    /// A finished render; true when the document should be laid out again.
+    pub fn take_diagram(&mut self, finished: Finished, now: Instant) -> bool {
+        let Some(d) = &self.diagrams else {
+            return false;
+        };
+        let changed = d.take_finished(finished);
+        if let Some(problem) = d.take_problem() {
+            self.notify(&problem, 4000, now);
+        }
+        changed
+    }
+
+    /// Image transmissions and deletions to write before the next frame.
+    pub fn pending_sequences(&self) -> String {
+        self.diagrams
+            .as_ref()
+            .map(DiagramService::pending_sequences)
+            .unwrap_or_default()
+    }
+
+    /// The terminal's images are gone (deleted before a hand-off): send them again.
+    pub fn forget_transmissions(&self) {
+        if let Some(d) = &self.diagrams {
+            d.forget_transmissions();
+        }
+    }
+
+    /// Whether any image may be on screen (to delete them all on leaving).
+    pub fn shows_images(&self) -> bool {
+        self.diagrams.is_some()
     }
 
     /// Lay out again with what has been highlighted since.

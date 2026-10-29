@@ -14,7 +14,10 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use code::{CodeRange, CodeRow, render_code};
+use crate::diagram::fallback::diagram_listing;
+use crate::diagram::kitty::{id_sgr, placeholder_cells};
+pub use crate::diagram::service::DiagramStatus;
+use code::{CodeRange, CodeRow, frame_lines, render_code};
 use inline::{Footnotes, InlineContext, MAX_DEPTH, deep_text, plain_text, render_inline};
 use table::render_table;
 use wrap::wrap_segments;
@@ -79,6 +82,17 @@ impl Line {
 /// end are shown plain. None: not highlighted (yet, or ever).
 pub type Highlighted = std::sync::Arc<Vec<Vec<Segment>>>;
 pub type HighlightFn<'a> = dyn Fn(&str, &str) -> Option<Highlighted> + 'a;
+/// A mermaid fence's image, for its source at a width in cells.
+pub type DiagramFn<'a> = dyn Fn(&str, usize) -> DiagramStatus + 'a;
+
+/// What a mermaid fence shows when it has no image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagramText {
+    /// Its (highlighted) source: piped output, and while the image renders.
+    Source,
+    /// A structured text listing: `--no-images`, or a terminal without images.
+    Listing,
+}
 
 pub struct LayoutOptions<'h> {
     pub width: usize,
@@ -87,6 +101,8 @@ pub struct LayoutOptions<'h> {
     /// Soft-wrap code blocks and fit tables to the width. Off: both keep their natural width.
     pub wrap: bool,
     pub highlight: Option<&'h HighlightFn<'h>>,
+    pub diagram: Option<&'h DiagramFn<'h>>,
+    pub diagram_text: DiagramText,
 }
 
 impl LayoutOptions<'_> {
@@ -96,6 +112,8 @@ impl LayoutOptions<'_> {
             margin: 2,
             wrap: true,
             highlight: None,
+            diagram: None,
+            diagram_text: DiagramText::Source,
         }
     }
 }
@@ -136,6 +154,8 @@ struct Ctx<'d> {
     inline: InlineContext,
     wrap: bool,
     highlight: Option<&'d HighlightFn<'d>>,
+    diagram: Option<&'d DiagramFn<'d>>,
+    diagram_text: DiagramText,
     next_block: u32,
     list_depth: usize,
     footnote_defs: HashMap<&'d str, &'d [Block]>,
@@ -161,6 +181,8 @@ pub fn layout<'d>(doc: &'d Doc, opts: &LayoutOptions<'d>) -> Vec<Line> {
         },
         wrap: opts.wrap,
         highlight: opts.highlight,
+        diagram: opts.diagram,
+        diagram_text: opts.diagram_text,
         next_block: 0,
         list_depth: 0,
         footnote_defs: HashMap::new(),
@@ -430,14 +452,7 @@ fn block(node: &Block, width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
             lines,
         } => {
             if lang.as_deref().is_some_and(is_mermaid) {
-                let rows = render_code(
-                    &sanitise(value),
-                    Some("mermaid"),
-                    width,
-                    ctx.highlight,
-                    true,
-                    false,
-                );
+                let rows = diagram(value, width, ctx);
                 return framed_leaf(rows, LineKind::Diagram, *lines, ctx);
             }
             let rows = render_code(
@@ -475,6 +490,65 @@ fn block(node: &Block, width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
             ctx,
         ),
     }
+}
+
+/// A renderer's error message as one line of plain text.
+fn one_line(s: &str) -> String {
+    crate::style::text::collapse_whitespace(&sanitise(s))
+}
+
+/// A mermaid fence: image placeholder rows when rendered, otherwise a text listing or the source.
+fn diagram(value: &str, width: usize, ctx: &Ctx<'_>) -> Vec<CodeRow> {
+    let source = sanitise(value);
+    let status = ctx.diagram.map(|d| d(&source, width));
+    if let Some(DiagramStatus::Ready {
+        image_id,
+        cols,
+        rows,
+    }) = status
+    {
+        let style = Style {
+            fg_sgr: Some(id_sgr(image_id).into()),
+            ..Style::PLAIN
+        };
+        return (0..rows)
+            .map(|r| CodeRow {
+                segs: vec![seg(placeholder_cells(r, cols), &style)],
+                code: None,
+            })
+            .collect();
+    }
+    let failure = match &status {
+        Some(DiagramStatus::Failed(error)) => Some(format!("image failed: {}", one_line(error))),
+        _ => None,
+    };
+    if ctx.diagram_text == DiagramText::Listing || failure.is_some() {
+        if let Some(listing) = diagram_listing(&source) {
+            let mut lines = listing.lines;
+            if let Some(f) = &failure {
+                lines.insert(0, Vec::new());
+                lines.insert(0, vec![seg(f.clone(), &theme::URL)]);
+            }
+            return frame_lines(&lines, &format!("{} · text", listing.title), width, true);
+        }
+        if let Some(f) = failure {
+            // No listing for this type: the (highlighted) source, the error on top so it is not lost.
+            let src = expand_tabs(&source, 4);
+            let code: Vec<Vec<Segment>> = ctx
+                .highlight
+                .and_then(|h| h(&src, "mermaid"))
+                .map(|h| h.as_ref().clone())
+                .unwrap_or_else(|| {
+                    src.split('\n')
+                        .map(|l| vec![seg(l, &Style::PLAIN)])
+                        .collect()
+                });
+            let mut lines = vec![vec![seg(f, &theme::URL)], Vec::new()];
+            lines.extend(code);
+            return frame_lines(&lines, "mermaid", width, true);
+        }
+    }
+    render_code(&source, Some("mermaid"), width, ctx.highlight, true, false)
 }
 
 /// A fence language naming mermaid: `mermaid`, any case, as a whole word (`/^mermaid\b/i`).

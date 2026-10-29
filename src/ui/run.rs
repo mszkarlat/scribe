@@ -16,16 +16,22 @@ use ratatui::backend::CrosstermBackend;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
+use crate::diagram::cache::{DiagramCache, cache_dir};
+use crate::diagram::kitty::DELETE_ALL;
+use crate::diagram::service::DiagramService;
+use crate::diagram::worker::Finished;
 use crate::document::{Doc, parse_file};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
+use crate::layout::DiagramText;
 use crate::nav::clipboard::{clipboard_tool, copy_with_tool, osc52};
 use crate::nav::editor::{edit_outcome, editor_command, editor_string};
 use crate::nav::links::open_external;
 use crate::nav::select::copied_message;
 use crate::nav::state::{load_saved_position, save_position, state_dir};
+use crate::term::caps::{LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS};
 use crate::term::child::run_in_terminal;
-use crate::term::input::KeyDecoder;
+use crate::term::input::{Key, KeyDecoder};
 use crate::term::screen::{Screen, install_panic_hook};
 use crate::watch::{WatchEvent, Watcher, watch_file};
 
@@ -42,6 +48,8 @@ enum Event {
     Terminate,
     Highlight(Progress),
     Watch(WatchEvent),
+    /// A diagram render finished in the worker.
+    Diagram(Finished),
     /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
     CopyProblem(String),
 }
@@ -52,6 +60,10 @@ const HIGHLIGHT_LAYOUT_EVERY: Duration = Duration::from_millis(100);
 
 pub struct ViewerOptions {
     pub mouse: bool,
+    /// Diagrams as images when the terminal shows them; text listings otherwise.
+    pub images: bool,
+    /// Read and write the diagram cache on disk.
+    pub cache: bool,
     /// Reopen at, and remember, the reading position.
     pub restore: bool,
     /// Reload when the file changes on disk.
@@ -215,8 +227,20 @@ struct Session {
     path: Option<PathBuf>,
     highlighter: Arc<Highlighter>,
     watcher: Option<Watcher>,
-    /// Where a clipboard tool's failure is reported, from the thread that runs it.
-    copy_problems: Sender<Event>,
+    /// For threads started later (the clipboard tool, the diagram worker) to report back.
+    events: Sender<Event>,
+    probe: Probe,
+    probe_state: ProbeState,
+    images: bool,
+    cache: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeState {
+    /// The query is out; the answers count until DA1 or the deadline.
+    Waiting { deadline: Instant },
+    /// Finished; later replies that change the result are taken after a quiet spell.
+    Done { late: Option<Instant> },
 }
 
 /// Show `doc` (parsed from `source`) until the reader quits. `path` is the file (None for stdin):
@@ -314,9 +338,14 @@ pub fn run_viewer(
         path: path.map(Path::to_path_buf),
         highlighter,
         watcher,
-        copy_problems,
+        events: copy_problems,
+        probe: Probe::default(),
+        probe_state: ProbeState::Done { late: None },
+        images: options.images,
+        cache: options.cache,
     };
-    draw(&mut session.terminal, &session.viewer.frame(Instant::now()))?;
+    session.paint(Instant::now())?;
+    session.start_probe()?;
     let result = session.event_loop(&rx);
 
     if let Some(file) = &remembered_at
@@ -324,7 +353,13 @@ pub fn run_viewer(
     {
         warnings.push(format!("scribe: cannot remember the reading position: {e}"));
     }
-    session.screen.leave("")?;
+    // Images are deleted before the screen goes, or they would stay on the terminal.
+    let extra = if session.viewer.shows_images() {
+        DELETE_ALL
+    } else {
+        ""
+    };
+    session.screen.leave(extra)?;
     result?;
     Ok(Leftovers { warnings })
 }
@@ -349,7 +384,8 @@ impl Session {
                 .map(|until| until.saturating_duration_since(now));
             let layout_wait = highlighted_since_layout
                 .then(|| next_highlight_layout.saturating_duration_since(now));
-            let wait = [key_wait, timer_wait, layout_wait]
+            let probe_wait = self.probe_due().map(|at| at.saturating_duration_since(now));
+            let wait = [key_wait, timer_wait, layout_wait, probe_wait]
                 .into_iter()
                 .flatten()
                 .min()
@@ -360,6 +396,10 @@ impl Session {
                     let now = Instant::now();
                     let keys = self.decoder.feed_bytes(&bytes, self.ms(now));
                     for key in keys {
+                        if let Key::Reply(seq) = &key {
+                            paint |= self.take_reply(seq, now);
+                            continue;
+                        }
                         let outcome = self.viewer.handle(&key, now);
                         match self.act(outcome)? {
                             Flow::Quit => return Ok(()),
@@ -381,6 +421,12 @@ impl Session {
                     }
                 }
                 Ok(Event::Watch(event)) => paint |= self.file_changed(event),
+                Ok(Event::Diagram(finished)) => {
+                    if self.viewer.take_diagram(finished, Instant::now()) {
+                        self.viewer.refresh();
+                        paint = true;
+                    }
+                }
                 Ok(Event::CopyProblem(note)) => {
                     self.viewer.notify(&note, 4000, Instant::now());
                     paint = true;
@@ -398,6 +444,7 @@ impl Session {
                 }
             }
             paint |= self.viewer.expire(now);
+            paint |= self.probe_timer(now);
             if highlighted_since_layout && now >= next_highlight_layout {
                 let started = Instant::now();
                 self.viewer.refresh();
@@ -407,7 +454,7 @@ impl Session {
                 paint = true;
             }
             if paint {
-                draw(&mut self.terminal, &self.viewer.frame(now))?;
+                self.paint(now)?;
             }
         }
     }
@@ -469,6 +516,92 @@ impl Session {
         true
     }
 
+    fn paint(&mut self, now: Instant) -> io::Result<()> {
+        let prefix = self.viewer.pending_sequences();
+        draw(&mut self.terminal, &self.viewer.frame(now), &prefix)
+    }
+
+    /// Ask the terminal what it can do: images, cell size, colours. Sent after the first paint.
+    fn start_probe(&mut self) -> io::Result<()> {
+        let backend = self.terminal.backend_mut();
+        backend.write_all(QUERY.as_bytes())?;
+        backend.flush()?;
+        self.probe_state = ProbeState::Waiting {
+            deadline: Instant::now() + Duration::from_millis(TIMEOUT_MS),
+        };
+        Ok(())
+    }
+
+    fn probe_due(&self) -> Option<Instant> {
+        match self.probe_state {
+            ProbeState::Waiting { deadline } => Some(deadline),
+            ProbeState::Done { late } => late,
+        }
+    }
+
+    /// A terminal reply; true when the screen may change.
+    fn take_reply(&mut self, seq: &str, now: Instant) -> bool {
+        let before = self.probe.result.clone();
+        let kind = self.probe.reply(seq);
+        match (self.probe_state, kind) {
+            (ProbeState::Waiting { .. }, ReplyKind::Done) => self.finish_probe(),
+            (ProbeState::Waiting { .. }, _) => false,
+            // After the probe gave up: what changed is taken once DA1 says all is in, or after a
+            // quiet spell, never per reply (the graphics answer comes before the cell size).
+            (ProbeState::Done { late }, ReplyKind::Done) => late.is_some() && self.take_late(),
+            (ProbeState::Done { .. }, _) => {
+                if self.probe.result != before {
+                    self.probe_state = ProbeState::Done {
+                        late: Some(now + Duration::from_millis(LATE_SETTLE_MS)),
+                    };
+                }
+                false
+            }
+        }
+    }
+
+    fn probe_timer(&mut self, now: Instant) -> bool {
+        match self.probe_state {
+            ProbeState::Waiting { deadline } if deadline <= now => self.finish_probe(),
+            ProbeState::Done { late: Some(at) } if at <= now => self.take_late(),
+            _ => false,
+        }
+    }
+
+    fn finish_probe(&mut self) -> bool {
+        self.probe_state = ProbeState::Done { late: None };
+        self.apply_caps();
+        true
+    }
+
+    fn take_late(&mut self) -> bool {
+        self.probe_state = ProbeState::Done { late: None };
+        if self.viewer.shows_images() {
+            return false;
+        }
+        self.apply_caps();
+        true
+    }
+
+    /// Diagrams as images when the terminal shows them (and `--no-images` is off), else listings.
+    fn apply_caps(&mut self) {
+        let caps = self.probe.result.clone();
+        if !(self.images && caps.graphics) {
+            self.viewer.set_diagrams(None, DiagramText::Listing);
+            return;
+        }
+        let events = self.events.clone();
+        let service = DiagramService::new(
+            caps.cell_w,
+            caps.cell_h,
+            caps.bg.unwrap_or_else(|| "#0d1117".into()),
+            caps.fg.unwrap_or_else(|| "#e6edf3".into()),
+            DiagramCache::new(cache_dir(), self.cache),
+            move |finished| events.send(Event::Diagram(finished)).is_ok(),
+        );
+        self.viewer.set_diagrams(Some(service), DiagramText::Source);
+    }
+
     /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
     /// because multiplexers often drop OSC 52.
     fn copy(&mut self, text: &str) -> io::Result<()> {
@@ -479,7 +612,7 @@ impl Session {
             return Ok(());
         };
         let text = text.to_string();
-        let problems = self.copy_problems.clone();
+        let problems = self.events.clone();
         thread::spawn(move || {
             if let Err(problem) = copy_with_tool(&text, &tool) {
                 // Gone only when the viewer has quit, and then there is no one to tell.
@@ -580,7 +713,12 @@ impl Session {
         self.gate.pause();
         self.decoder.flush();
         self.suspension.active.store(true, Ordering::SeqCst);
-        self.screen.leave("")
+        let extra = if self.viewer.shows_images() {
+            DELETE_ALL
+        } else {
+            ""
+        };
+        self.screen.leave(extra)
     }
 
     /// Take the terminal back and repaint every cell (the child drew over them).
@@ -593,6 +731,8 @@ impl Session {
         self.terminal
             .resize(ratatui::layout::Rect::new(0, 0, area.width, area.height))?;
         self.gate.resume();
+        // The images were deleted on the way out (and the child may have cleared them too).
+        self.viewer.forget_transmissions();
         let (cols, rows) = screen_size(&self.terminal)?;
         self.viewer.resize(cols, rows);
         Ok(())

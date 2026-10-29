@@ -95,8 +95,12 @@ fn put_row(buf: &mut Buffer, y: u16, segs: &[Segment]) {
     }
 }
 
-pub fn draw(terminal: &mut Term, frame: &Frame) -> io::Result<()> {
-    terminal.backend_mut().write_all(SYNC_ON.as_bytes())?;
+/// Paint a frame; `prefix` (image transmissions and deletions) goes out first, in the same
+/// synchronised update.
+pub fn draw(terminal: &mut Term, frame: &Frame, prefix: &str) -> io::Result<()> {
+    let backend = terminal.backend_mut();
+    backend.write_all(SYNC_ON.as_bytes())?;
+    backend.write_all(prefix.as_bytes())?;
     terminal.draw(|f| {
         let area = f.area();
         let buf = f.buffer_mut();
