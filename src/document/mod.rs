@@ -1,5 +1,7 @@
 // Parse a file into a document tree: markdown (through comrak), or source code shown whole as one
 // code block. The tree mirrors the mdast shapes the layout was written against.
+pub mod read;
+
 use std::path::Path;
 
 use comrak::nodes::{AstNode, NodeValue, TableAlignment};

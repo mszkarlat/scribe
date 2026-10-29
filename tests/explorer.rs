@@ -1,0 +1,629 @@
+// The explorer without the viewer: the file tree, the pane's keys and rows, what git ignores,
+// and the file list for `p`. Ported from the pure parts of ts/test/explorer.test.ts.
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+use scribe_md::explorer::files::{
+    FILE_LIMIT, ListError, git_files, ignored_paths, list_files, walk_files,
+};
+use scribe_md::explorer::pane::{Explorer, ExplorerAction, fit_name, indent_of};
+use scribe_md::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
+use scribe_md::style::text::{Segment, Style, seg, text_width};
+
+/// A fresh folder laid out as the TS tests lay it out.
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Fixture {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "scribe-explorer-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(root.join("docs/deep")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
+        std::fs::write(root.join("docs/deep/x.sh"), "echo hi\n").unwrap();
+        std::fs::write(root.join("file10.md"), "").unwrap();
+        std::fs::write(root.join("file2.md"), "").unwrap();
+        std::fs::write(root.join("README.md"), "# Read me\n").unwrap();
+        std::fs::write(root.join(".env"), "A=1\n").unwrap();
+        Fixture { root }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    /// A git repo here, the fake `.git` folder replaced by a real one.
+    fn git_init(&self) {
+        std::fs::remove_dir_all(self.root.join(".git")).unwrap();
+        git(&self.root, &["init", "-q"]);
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // A test that failed half way still cleans up; a failure here hides nothing it tests.
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+fn names(tree: &mut FileTree) -> Vec<String> {
+    tree.rows()
+        .iter()
+        .map(|r| format!("{}{}", "  ".repeat(r.depth), r.name))
+        .collect()
+}
+
+fn text(row: &[Segment]) -> String {
+    row.iter().map(|s| s.text.as_str()).collect()
+}
+
+fn no_cancel() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
+// ---- the file tree ----
+
+#[test]
+fn lists_everything_folders_first_names_in_natural_order() {
+    let f = Fixture::new("order");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    assert_eq!(
+        names(&mut t),
+        [".git", "docs", ".env", "file2.md", "file10.md", "README.md"]
+    );
+}
+
+#[test]
+fn reads_a_folder_only_when_opened_and_nests_its_entries() {
+    let f = Fixture::new("nest");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    t.expand(&f.path("docs"));
+    assert_eq!(
+        names(&mut t),
+        [
+            ".git",
+            "docs",
+            "  deep",
+            "  guide.md",
+            ".env",
+            "file2.md",
+            "file10.md",
+            "README.md"
+        ]
+    );
+    t.reveal(&f.path("docs/deep/x.sh"));
+    assert!(names(&mut t).contains(&"    x.sh".to_string()));
+    t.collapse(&f.path("docs"));
+    assert!(!names(&mut t).contains(&"  deep".to_string()));
+}
+
+#[test]
+fn a_chain_of_single_folders_is_one_row_standing_for_the_last() {
+    let f = Fixture::new("chain");
+    std::fs::create_dir_all(f.path("src/a/b")).unwrap();
+    std::fs::write(f.path("src/a/b/f.ts"), "").unwrap();
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    let chain = t
+        .rows()
+        .iter()
+        .find(|r| r.name == "src/a/b")
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        (chain.path.clone(), chain.kind, chain.depth, chain.open),
+        (f.path("src/a/b"), RowKind::Dir, 0, false)
+    );
+    t.expand(&chain.path);
+    assert!(names(&mut t).contains(&"  f.ts".to_string()));
+    // A folder holding a file besides its folder is not chained.
+    std::fs::write(f.path("src/a/g.ts"), "").unwrap();
+    t.refresh();
+    assert!(names(&mut t).contains(&"src/a".to_string()));
+}
+
+/// A filesystem whose every folder holds one folder named `x`, for ever.
+struct Endless;
+
+impl TreeFs for Endless {
+    fn read_dir(&self, _: &Path) -> io::Result<Vec<DirEntryInfo>> {
+        Ok(vec![DirEntryInfo {
+            name: "x".into(),
+            is_dir: true,
+            is_symlink: false,
+        }])
+    }
+    fn is_dir(&self, _: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn a_chain_that_never_ends_stops_after_64_hops() {
+    let mut t = FileTree::new(PathBuf::from("/r"), Box::new(Endless));
+    assert_eq!(t.rows()[0].name.split('/').count(), 65);
+}
+
+#[test]
+fn a_symlinked_folder_is_a_folder_a_broken_link_a_file() {
+    let f = Fixture::new("links");
+    std::os::unix::fs::symlink(f.path("docs"), f.path("linked")).unwrap();
+    std::os::unix::fs::symlink(f.path("missing"), f.path("broken")).unwrap();
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    let kind =
+        |t: &mut FileTree, name: &str| t.rows().iter().find(|r| r.name == name).map(|r| r.kind);
+    assert_eq!(kind(&mut t, "linked"), Some(RowKind::Dir));
+    assert_eq!(kind(&mut t, "broken"), Some(RowKind::File));
+}
+
+/// A filesystem with one folder, `docs`, that cannot be read.
+struct Locked;
+
+impl TreeFs for Locked {
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+        if path.ends_with("docs") {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        Ok(vec![DirEntryInfo {
+            name: "docs".into(),
+            is_dir: true,
+            is_symlink: false,
+        }])
+    }
+    fn is_dir(&self, _: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn an_unreadable_folder_shows_a_row_under_it() {
+    let mut t = FileTree::new(PathBuf::from("/r"), Box::new(Locked));
+    t.expand(Path::new("/r/docs"));
+    let rows: Vec<(RowKind, String, usize)> = t
+        .rows()
+        .iter()
+        .map(|r| (r.kind, r.name.clone(), r.depth))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (RowKind::Dir, "docs".into(), 0),
+            (RowKind::Error, "(permission denied)".into(), 1)
+        ]
+    );
+}
+
+#[test]
+fn picks_up_new_files_on_refresh() {
+    let f = Fixture::new("refresh");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    t.rows();
+    std::fs::write(f.path("new.md"), "").unwrap();
+    assert!(!names(&mut t).contains(&"new.md".to_string()));
+    t.refresh();
+    assert!(names(&mut t).contains(&"new.md".to_string()));
+}
+
+#[test]
+fn show_only_lists_the_given_files_and_their_folders_open() {
+    let f = Fixture::new("only");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    t.show_only(Some(&[
+        "docs/deep/gone.md".to_string(),
+        "README.md".to_string(),
+    ]));
+    assert_eq!(names(&mut t), ["docs/deep", "  gone.md", "README.md"]);
+    // A folder closed meanwhile stays closed when listed again.
+    t.collapse(&f.path("docs"));
+    t.show_only(Some(&[
+        "docs/a.md".to_string(),
+        "docs/deep/gone.md".to_string(),
+    ]));
+    assert_eq!(names(&mut t), ["docs"]);
+    t.show_only(None);
+    assert!(names(&mut t).contains(&"file2.md".to_string()));
+}
+
+// ---- the pane ----
+
+#[test]
+fn cuts_a_long_name_in_the_middle_keeping_its_extension() {
+    let plain = |segs: Vec<Segment>| text(&segs);
+    let p = Style::PLAIN;
+    assert_eq!(
+        plain(fit_name(&[seg("short.ts", &p)], 20, 3, &p)),
+        "short.ts"
+    );
+    assert_eq!(
+        plain(fit_name(
+            &[seg("a-very-long-component-name.tsx", &p)],
+            16,
+            4,
+            &p
+        )),
+        "a-very-lo…me.tsx"
+    );
+    assert_eq!(plain(fit_name(&[seg("abcdefgh", &p)], 4, 0, &p)), "abc…");
+}
+
+#[test]
+fn indents_two_cells_a_level_near_the_root_one_deeper() {
+    let indents: Vec<usize> = [0, 1, 2, 3, 5].into_iter().map(indent_of).collect();
+    assert_eq!(indents, [0, 2, 4, 5, 7]);
+}
+
+#[test]
+fn goes_up_from_a_file_to_the_chain_row_it_is_under() {
+    let f = Fixture::new("up");
+    std::fs::create_dir_all(f.path("src/a")).unwrap();
+    std::fs::write(f.path("src/a/f.ts"), "").unwrap();
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.select(&f.path("src/a/f.ts"), None);
+    e.key("left", 20);
+    assert_eq!(e.current().map(|r| r.name), Some("src/a".to_string()));
+}
+
+#[test]
+fn opens_a_folder_at_its_readme_else_its_first_file() {
+    let f = Fixture::new("initial");
+    assert_eq!(
+        Explorer::new(f.root.clone(), false).initial_file(),
+        Some(f.path("README.md"))
+    );
+    std::fs::remove_file(f.path("README.md")).unwrap();
+    assert_eq!(
+        Explorer::new(f.root.clone(), false).initial_file(),
+        Some(f.path("file2.md"))
+    );
+    std::fs::remove_file(f.path("file2.md")).unwrap();
+    std::fs::remove_file(f.path("file10.md")).unwrap();
+    assert_eq!(
+        Explorer::new(f.root.clone(), false).initial_file(),
+        Some(f.path(".env"))
+    );
+}
+
+#[test]
+fn previews_as_the_cursor_moves_opens_with_right_goes_up_with_left() {
+    let f = Fixture::new("keys");
+    let mut e = Explorer::new(f.root.clone(), false);
+    let none = Some(ExplorerAction::default());
+    assert_eq!(e.key("j", 20), none);
+    assert_eq!(e.key("right", 20), none);
+    assert_eq!(e.key("right", 20), none);
+    assert_eq!(
+        e.key("j", 20),
+        Some(ExplorerAction {
+            preview: Some(f.path("docs/guide.md")),
+            ..ExplorerAction::default()
+        })
+    );
+    assert_eq!(
+        e.key("right", 20),
+        Some(ExplorerAction {
+            focus_viewer: true,
+            ..ExplorerAction::default()
+        })
+    );
+    assert_eq!(e.key("left", 20), none);
+    assert_eq!(e.current().map(|r| r.name), Some("docs".to_string()));
+    e.key("left", 20);
+    assert!(!e.rows().iter().any(|r| r.name == "guide.md"));
+    for not_ours in ["q", "h", "l"] {
+        assert_eq!(e.key(not_ours, 20), None, "{not_ours} is the viewer's");
+    }
+}
+
+#[test]
+fn space_acts_as_enter() {
+    let f = Fixture::new("space");
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.select(&f.path("docs"), None);
+    e.key(" ", 20);
+    assert!(e.rows().iter().any(|r| r.name == "guide.md"));
+    assert_eq!(e.current().map(|r| r.name), Some("docs".to_string()));
+    e.key(" ", 20);
+    assert!(!e.rows().iter().any(|r| r.name == "guide.md"));
+    e.select(&f.path("docs/guide.md"), None);
+    assert_eq!(
+        e.key(" ", 20),
+        Some(ExplorerAction {
+            focus_viewer: true,
+            ..ExplorerAction::default()
+        })
+    );
+}
+
+#[test]
+fn keeps_the_cursor_on_screen_and_draws_exactly_the_width() {
+    let f = Fixture::new("width");
+    for i in 0..30 {
+        std::fs::write(f.path(&format!("f{i:02}-{}.md", "long".repeat(5))), "").unwrap();
+    }
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.key("G", 10);
+    let rows = e.render(16, 10, true, None, None);
+    assert_eq!(rows.len(), 10);
+    for r in &rows {
+        assert_eq!(text_width(&text(r)), 16, "{:?}", text(r));
+    }
+    assert!(text(&rows[9]).contains("README"));
+}
+
+#[test]
+fn never_draws_a_control_character_line_break_or_tab_from_a_name() {
+    let f = Fixture::new("controls");
+    std::fs::write(f.path("evil\x1b]0;x\x07.md"), "").unwrap();
+    std::fs::write(f.path("two\nlines\tand tab.md"), "").unwrap();
+    let rows: Vec<String> = Explorer::new(f.root.clone(), false)
+        .render(40, 12, false, None, None)
+        .iter()
+        .map(|r| text(r))
+        .collect();
+    let all = rows.concat();
+    assert!(
+        !all.contains('\x1b')
+            && !all.contains('\x07')
+            && !all.contains('\n')
+            && !all.contains('\t')
+    );
+    assert!(
+        rows.iter()
+            .find(|r| r.contains("two"))
+            .unwrap()
+            .contains("two?lines?and tab.md")
+    );
+}
+
+#[test]
+fn draws_a_coloured_icon_only_with_icons_on() {
+    let f = Fixture::new("icons");
+    std::fs::write(f.path("constructor"), "").unwrap();
+    let mut e = Explorer::new(f.root.clone(), true);
+    let rows = e.render(30, 10, false, None, None);
+    for r in &rows {
+        assert_eq!(text_width(&text(r)), 30);
+    }
+    let find = |needle: &str| {
+        rows.iter()
+            .map(|r| text(r))
+            .find(|r| r.contains(needle))
+            .unwrap()
+    };
+    assert!(find("README.md").contains("\u{e609} README.md"));
+    assert!(find(".git").contains("▸ \u{e5fb} .git"));
+    assert!(find("docs").contains("▸ \u{e5ff} docs"));
+    assert!(find("constructor").contains("\u{f0214} constructor"));
+    // The icon is coloured, the name in the row's own style.
+    let icon = rows
+        .iter()
+        .flatten()
+        .find(|s| s.text == "\u{e609} ")
+        .unwrap();
+    assert_eq!(icon.style.fg, Some(15));
+    let plain = Explorer::new(f.root.clone(), false).render(30, 10, false, None, None);
+    assert!(!plain.iter().any(|r| text(r).contains('\u{e609}')));
+}
+
+#[test]
+fn keys_act_on_the_cursor_in_view_after_the_wheel_scrolled_it_away() {
+    let f = Fixture::new("wheel");
+    for i in 0..30 {
+        std::fs::create_dir(f.path(&format!("d{i:02}"))).unwrap();
+    }
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.wheel(20, 10);
+    e.key("right", 10);
+    assert!(text(&e.render(30, 10, true, None, None)[1]).contains(".git"));
+}
+
+#[test]
+fn after_a_refresh_a_cursor_whose_folder_is_gone_moves_to_the_nearest_folder() {
+    let f = Fixture::new("gone");
+    std::fs::create_dir(f.path("docs/deep/gone")).unwrap();
+    std::fs::write(f.path("docs/deep/gone/f.md"), "").unwrap();
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.select(&f.path("docs/deep/gone/f.md"), None);
+    std::fs::remove_dir_all(f.path("docs/deep/gone")).unwrap();
+    e.refresh(20);
+    assert_eq!(e.current().map(|r| r.path), Some(f.path("docs/deep")));
+}
+
+#[test]
+fn forgets_a_deleted_folder_on_refresh() {
+    let f = Fixture::new("forget");
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.select(&f.path("docs/deep/x.sh"), None);
+    std::fs::remove_dir_all(f.path("docs")).unwrap();
+    e.refresh(20);
+    std::fs::create_dir_all(f.path("docs/deep")).unwrap();
+    e.refresh(20);
+    assert!(!e.tree().is_open(&f.path("docs")));
+}
+
+#[test]
+fn re_rooting_browses_the_new_folder_from_the_top() {
+    let f = Fixture::new("reroot");
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.tree_mut().expand(&f.path("docs"));
+    e.set_root(f.path("docs"));
+    assert_eq!(e.root(), f.path("docs"));
+    let rows: Vec<String> = e.rows().iter().map(|r| r.name.clone()).collect();
+    assert_eq!(rows, ["deep", "guide.md"]);
+    assert_eq!(e.current().map(|r| r.name), Some("deep".to_string()));
+}
+
+// ---- what git ignores ----
+
+#[test]
+fn greys_what_git_ignores_and_everything_under_an_ignored_folder() {
+    let f = Fixture::new("ignored");
+    f.git_init();
+    std::fs::write(f.path(".gitignore"), "node_modules/\n*.log\n").unwrap();
+    std::fs::create_dir_all(f.path("node_modules/pkg")).unwrap();
+    std::fs::write(f.path("node_modules/pkg/a.js"), "").unwrap();
+    std::fs::write(f.path("docs/deep/x.log"), "").unwrap();
+    let mut e = Explorer::new(f.root.clone(), false);
+    let ticket = e.request_ignored();
+    let found = ignored_paths(e.root(), &ticket.cancel).map_err(|e| e.to_string());
+    assert_eq!(e.take_ignored(&ticket, found), Ok(true));
+    assert!(e.is_ignored(&f.path("node_modules")));
+    assert!(e.is_ignored(&f.path("node_modules/pkg/a.js")));
+    assert!(e.is_ignored(&f.path("docs/deep/x.log")));
+    assert!(!e.is_ignored(&f.path("docs")));
+    assert!(!e.is_ignored(&f.path("README.md")));
+    let rows = e.render(40, 12, false, None, None);
+    let row = rows
+        .iter()
+        .find(|r| text(r).contains("node_modules"))
+        .unwrap();
+    assert!(
+        row.iter()
+            .any(|s| s.text.contains("node_modules") && s.style.dim && s.style.fg == Some(12))
+    );
+}
+
+#[test]
+fn greys_everything_when_the_browsed_folder_is_itself_ignored() {
+    let f = Fixture::new("self-ignored");
+    f.git_init();
+    std::fs::write(f.path(".gitignore"), "docs/\n").unwrap();
+    for at in [f.path("docs"), f.path("docs/deep")] {
+        let mut e = Explorer::new(at, false);
+        let ticket = e.request_ignored();
+        let found = ignored_paths(e.root(), &ticket.cancel).map_err(|e| e.to_string());
+        assert_eq!(e.take_ignored(&ticket, found), Ok(true));
+        let paths: Vec<PathBuf> = e.rows().iter().map(|r| r.path.clone()).collect();
+        assert!(paths.iter().all(|p| e.is_ignored(p)));
+    }
+}
+
+#[test]
+fn drops_a_lookup_a_later_one_replaced() {
+    let f = Fixture::new("superseded");
+    let mut e = Explorer::new(f.root.clone(), false);
+    let first = e.request_ignored();
+    let second = e.request_ignored();
+    assert!(first.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(e.take_ignored(&first, Ok(None)), Ok(false));
+    assert_eq!(e.take_ignored(&second, Ok(None)), Ok(true));
+}
+
+#[test]
+fn greys_nothing_outside_a_git_work_tree() {
+    let f = Fixture::new("not-git");
+    assert_eq!(ignored_paths(&f.root, &no_cancel()).unwrap(), None);
+    assert!(!Explorer::new(f.root.clone(), false).is_ignored(&f.path("README.md")));
+}
+
+// ---- every file (p) ----
+
+#[test]
+fn in_a_git_repo_lists_what_git_does() {
+    let f = Fixture::new("git-files");
+    f.git_init();
+    std::fs::create_dir_all(f.path("node_modules/pkg")).unwrap();
+    std::fs::write(f.path("node_modules/pkg/readme.md"), "").unwrap();
+    std::fs::write(f.path(".gitignore"), "node_modules/\n.env\n").unwrap();
+    let list = git_files(&f.root, 1000, &no_cancel()).unwrap().unwrap();
+    let mut paths = list.paths.clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            ".gitignore",
+            "README.md",
+            "docs/deep/x.sh",
+            "docs/guide.md",
+            "file10.md",
+            "file2.md"
+        ]
+    );
+    assert!(!list.partial);
+    assert!(
+        git_files(&f.root, 2, &no_cancel())
+            .unwrap()
+            .unwrap()
+            .partial
+    );
+    // A folder git ignores lists nothing from git: it is walked instead.
+    let walked = list_files(&f.path("node_modules"), &no_cancel(), FILE_LIMIT).unwrap();
+    assert_eq!(walked.paths, ["pkg/readme.md"]);
+}
+
+#[test]
+fn leaves_out_deleted_files_and_nested_repos() {
+    let f = Fixture::new("deleted");
+    f.git_init();
+    git(&f.root, &["add", "."]);
+    git(&f.root, &["commit", "-qm", "x"]);
+    std::fs::remove_file(f.path("file2.md")).unwrap();
+    std::fs::create_dir(f.path("nested")).unwrap();
+    git(&f.path("nested"), &["init", "-q"]);
+    std::fs::write(f.path("nested/n.md"), "").unwrap();
+    let list = git_files(&f.root, 1000, &no_cancel()).unwrap().unwrap();
+    assert!(list.paths.contains(&"README.md".to_string()));
+    assert!(!list.paths.contains(&"file2.md".to_string()));
+    assert!(!list.paths.iter().any(|p| p.starts_with("nested")));
+}
+
+#[test]
+fn reports_a_browsed_folder_that_is_gone() {
+    let f = Fixture::new("gone-root");
+    let result = list_files(&f.path("gone"), &no_cancel(), FILE_LIMIT);
+    assert!(matches!(result, Err(ListError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
+}
+
+#[test]
+fn outside_a_repo_walks_skipping_git_and_node_modules_up_to_the_limit() {
+    let f = Fixture::new("walk");
+    std::os::unix::fs::symlink(f.path("docs"), f.path("linked")).unwrap();
+    std::fs::create_dir(f.path("node_modules")).unwrap();
+    std::fs::write(f.path("node_modules/x.md"), "").unwrap();
+    std::fs::write(f.path(".git/config"), "").unwrap();
+    assert_eq!(git_files(&f.root, 1000, &no_cancel()).unwrap(), None);
+    let list = walk_files(&f.root, 1000, &no_cancel()).unwrap();
+    assert_eq!(
+        list.paths,
+        [
+            ".env",
+            "README.md",
+            "file10.md",
+            "file2.md",
+            "docs/guide.md",
+            "docs/deep/x.sh"
+        ]
+    );
+    let cut = walk_files(&f.root, 3, &no_cancel()).unwrap();
+    assert_eq!(
+        (cut.paths.as_slice(), cut.partial),
+        (
+            &[".env".to_string(), "README.md".into(), "file10.md".into()][..],
+            true
+        )
+    );
+    // Stopped (scribe quitting): the walk ends instead of reading on.
+    assert!(matches!(
+        walk_files(&f.root, 1000, &AtomicBool::new(true)),
+        Err(ListError::Cancelled)
+    ));
+}

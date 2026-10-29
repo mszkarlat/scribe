@@ -213,3 +213,85 @@ pub const OUTLINE_SELECTED: Style = Style {
     bold: true,
     ..Style::PLAIN
 };
+
+// Browse mode's explorer: folders in blue, the file in the viewer in bold cyan, the cursor (while
+// the explorer has the keys) inverted, as the outline's selection is.
+pub const EXPLORER_HEADER: Style = BOLD;
+pub const EXPLORER_DIR: Style = fg(BRIGHT_BLUE);
+pub const EXPLORER_HIDDEN: Style = DIM;
+/// What .gitignore ignores: greyed, keeping a folder's colour.
+pub const EXPLORER_IGNORED: Style = DIM;
+pub const EXPLORER_ERROR: Style = Style {
+    dim: true,
+    italic: true,
+    ..Style::PLAIN
+};
+/// The line under the header ("Changed, whole file (D)", a search's count).
+pub const EXPLORER_NOTE: Style = Style {
+    italic: true,
+    ..Style::PLAIN
+};
+pub const EXPLORER_SHOWN: Style = fg_bold(BRIGHT_CYAN);
+pub const EXPLORER_CURSOR: Style = Style {
+    inverse: true,
+    bold: true,
+    ..Style::PLAIN
+};
+pub const EXPLORER_BORDER: Style = fg(BRIGHT_BLACK);
+/// The divider while the viewer has the keys, so Tab's effect is visible.
+pub const EXPLORER_BORDER_VIEWER: Style = fg(6);
+
+/// A changed file's letter: normal colours, as the change markers use, for light backgrounds too.
+pub fn explorer_status(kind: crate::explorer::status::ChangeKind) -> Style {
+    use crate::explorer::status::ChangeKind;
+    match kind {
+        ChangeKind::M => fg(YELLOW),
+        ChangeKind::A => fg(2),
+        ChangeKind::D => fg(1),
+        ChangeKind::R => fg(4),
+    }
+}
+
+/// `#rrggbb` as its three channels.
+fn rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let digits = hex
+        .strip_prefix('#')
+        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let channel = |i: usize| u8::from_str_radix(&digits[i..i + 2], 16).ok();
+    Some((channel(0)?, channel(2)?, channel(4)?))
+}
+
+/// How much of the terminal's background the explorer keeps: about tokyonight's bg_dark and
+/// catppuccin's mantle.
+const SIDEBAR_SHADE: f64 = 0.8;
+
+/// The explorer's background: the terminal's background (`#rrggbb`, as the probe reports it)
+/// darkened, as a style to lay under the explorer's rows. None when the terminal did not say, or
+/// its background is black already. Err for a colour that is not `#rrggbb`.
+pub fn sidebar_background(bg: Option<&str>) -> Result<Option<Style>, String> {
+    let Some(bg) = bg else { return Ok(None) };
+    let (r, g, b) = rgb(bg).ok_or_else(|| format!("not a #rrggbb colour: {bg}"))?;
+    let shade = |c: u8| (f64::from(c) * SIDEBAR_SHADE).round() as u8;
+    let (r, g, b) = (shade(r), shade(g), shade(b));
+    if (r, g, b) == (0, 0, 0) {
+        return Ok(None);
+    }
+    Ok(Some(Style {
+        bg_sgr: Some(format!("48;2;{r};{g};{b}").into()),
+        ..Style::PLAIN
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sidebar_is_the_terminal_background_darkened() {
+        let bg = sidebar_background(Some("#1a1b26")).unwrap().unwrap();
+        assert_eq!(bg.bg_sgr.as_deref(), Some("48;2;21;22;30"));
+        assert_eq!(sidebar_background(Some("#000000")), Ok(None));
+        assert_eq!(sidebar_background(None), Ok(None));
+        assert!(sidebar_background(Some("navy")).is_err());
+    }
+}

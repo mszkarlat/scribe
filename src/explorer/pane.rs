@@ -1,0 +1,1070 @@
+// The explorer pane on the left of browse mode: a cursor over the file tree, its keys, and its
+// rows. Listings that run git or walk the disk (changed files, the content search, every file for
+// `p`, what git ignores) run on the caller's threads: the pane hands out a `Ticket` for each, and
+// takes the result back only from the newest one.
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::nav::changes::group_thousands;
+use crate::style::text::{
+    Segment, Style, fit_text, graphemes, sanitise, seg, segments_width, text_width,
+    truncate_segments,
+};
+use crate::style::theme;
+
+use super::files::FileList;
+use super::grep::GrepResult;
+use super::icons::icon_for;
+use super::status::{ChangeKind, ChangeList, ChangedFile};
+use super::tree::{DiskFs, FileTree, RowKind, TreeRow};
+
+/// What a key or click in the explorer asks the viewer to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExplorerAction {
+    /// Show this file in the viewer (the cursor landed on it).
+    pub preview: Option<PathBuf>,
+    /// Move the focus to the viewer (Enter or `→` on a file).
+    pub focus_viewer: bool,
+    /// Go to the previous (-1) or next (1) change in the document: a click on the arrows in `d`.
+    pub step: Option<isize>,
+}
+
+impl ExplorerAction {
+    fn preview(path: &Path) -> ExplorerAction {
+        ExplorerAction {
+            preview: Some(path.to_path_buf()),
+            ..ExplorerAction::default()
+        }
+    }
+
+    fn focus_viewer() -> ExplorerAction {
+        ExplorerAction {
+            focus_viewer: true,
+            ..ExplorerAction::default()
+        }
+    }
+
+    fn step(dir: isize) -> ExplorerAction {
+        ExplorerAction {
+            step: Some(dir),
+            ..ExplorerAction::default()
+        }
+    }
+}
+
+/// The shown file's changes, for the `d` banner: how many, and which one `{` / `}` last went to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChangeCount {
+    pub total: usize,
+    pub current: Option<usize>,
+}
+
+/// A listing handed to the caller to run. Setting `cancel` stops the work (the pane sets it when
+/// a newer request, or `stop_listing`, supersedes this one).
+#[derive(Clone, Debug)]
+pub struct Ticket {
+    id: u64,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// What became of a listing's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    Shown,
+    /// A later request, or a stop, replaced it: nothing changed.
+    Superseded,
+    /// The folder is not in a git work tree: the mode turned itself off.
+    NotGit,
+}
+
+/// The `d` banner, and the arrows under it: a click on one steps through the document's changes.
+const DIFF_LABEL: &str = "File Diff";
+const ARROWS_GAP: usize = 2;
+
+/// A name as one row: control characters removed (ESC included), and line breaks and tabs,
+/// which `sanitise` keeps for documents, shown as `?`.
+pub fn one_line(name: &str) -> String {
+    sanitise(name).replace(['\t', '\n', '\r'], "?")
+}
+
+/// Segments drawn exactly `width` cells wide: cut with '…' or padded, in the row's `style`.
+fn marked_line(segs: Vec<Segment>, style: &Style, width: usize) -> Vec<Segment> {
+    let mut out = if segments_width(&segs) > width {
+        let mut cut = truncate_segments(&segs, width.saturating_sub(1));
+        if width > 0 {
+            cut.push(seg("…", style));
+        }
+        cut
+    } else {
+        segs
+    };
+    let pad = width.saturating_sub(segments_width(&out));
+    out.push(seg(" ".repeat(pad), style));
+    out
+}
+
+/// The banner in `d`: " File Diff (5)" for five changes, " File Diff (2/5)" once `{` / `}` went
+/// to the second.
+fn diff_banner(count: Option<ChangeCount>) -> String {
+    match count {
+        None => format!(" {DIFF_LABEL}"),
+        Some(ChangeCount {
+            total,
+            current: Some(c),
+        }) => format!(" {DIFF_LABEL} ({}/{total})", c + 1),
+        Some(ChangeCount {
+            total,
+            current: None,
+        }) => format!(" {DIFF_LABEL} ({total})"),
+    }
+}
+
+/// The arrows' labels: "↑ prev" / "↓ next" when they fit in `width`, else "↑" / "↓".
+fn arrow_labels(width: usize) -> (&'static str, &'static str) {
+    let full = 1 + 2 * text_width("↑ prev") + ARROWS_GAP;
+    if full <= width {
+        ("↑ prev", "↓ next")
+    } else {
+        ("↑", "↓")
+    }
+}
+
+/// The arrows row under the `d` banner, for `width` cells: " ↑ prev  ↓ next".
+fn arrows_row(width: usize) -> String {
+    let (prev, next) = arrow_labels(width);
+    format!(" {prev}{}{next}", " ".repeat(ARROWS_GAP))
+}
+
+/// Which arrow column `col` of the arrows row is on; none in the gap or past them.
+fn arrow_at(col: usize, width: usize) -> ExplorerAction {
+    let (prev, next) = arrow_labels(width);
+    let prev_start = 1;
+    let prev_end = prev_start + text_width(prev);
+    let next_start = prev_end + ARROWS_GAP;
+    if (prev_start..prev_end).contains(&col) {
+        return ExplorerAction::step(-1);
+    }
+    if (next_start..next_start + text_width(next)).contains(&col) {
+        return ExplorerAction::step(1);
+    }
+    ExplorerAction::default()
+}
+
+/// Cells a row is indented by: 2 a level near the root, 1 a level deeper, so deep names keep room.
+pub fn indent_of(depth: usize) -> usize {
+    if depth <= 2 {
+        2 * depth
+    } else {
+        4 + (depth - 2)
+    }
+}
+
+/// The last `cells` cells of `segs`, never splitting a character.
+fn last_cells(segs: &[Segment], cells: usize) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    let mut left = cells;
+    for s in segs.iter().rev() {
+        if left == 0 {
+            break;
+        }
+        let mut kept: Vec<&str> = Vec::new();
+        for (g, w) in graphemes(&s.text).into_iter().rev() {
+            if w > left {
+                left = 0;
+                break;
+            }
+            kept.push(g);
+            left -= w;
+        }
+        if !kept.is_empty() {
+            kept.reverse();
+            out.insert(0, seg(kept.concat(), &s.style));
+        }
+    }
+    out
+}
+
+/// A name's segments in at most `width` cells. Too wide, it is cut in the middle with '…', so its
+/// end stays: at least `keep_end` cells (a file's extension) and two fifths of the room, the start
+/// taking the rest. Too narrow for that, it is cut at the end.
+pub fn fit_name(segs: &[Segment], width: usize, keep_end: usize, style: &Style) -> Vec<Segment> {
+    if segments_width(segs) <= width {
+        return segs.to_vec();
+    }
+    let room = width.saturating_sub(1);
+    if room < 4 {
+        let mut out = truncate_segments(segs, room);
+        out.push(seg("…", style));
+        return out;
+    }
+    let tail = (room - 2).min(keep_end.max((room * 2).div_ceil(5)));
+    let end = last_cells(segs, tail);
+    let mut out = truncate_segments(segs, room - segments_width(&end));
+    out.push(seg("…", style));
+    out.extend(end);
+    out
+}
+
+/// Cells a file name's extension takes (`.ts`), dot included; 0 without one.
+fn extension_cells(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => text_width(&name[dot..]),
+        _ => 0,
+    }
+}
+
+/// A README in the root folder is what a folder is opened at.
+fn is_readme(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let Some(rest) = lower.strip_prefix("readme") else {
+        return false;
+    };
+    rest.is_empty()
+        || matches!(
+            rest,
+            ".md" | ".markdown" | ".mdown" | ".mkd" | ".mkdn" | ".txt" | ".rst"
+        )
+}
+
+struct Changes {
+    by_path: HashMap<PathBuf, ChangedFile>,
+    partial: bool,
+}
+
+struct GrepHits {
+    /// Relative paths, in git's order.
+    paths: Vec<String>,
+    /// Lines matched, by absolute path.
+    counts: HashMap<PathBuf, usize>,
+    partial: bool,
+}
+
+pub struct Explorer {
+    tree: FileTree,
+    /// Index of the cursor row in the tree's rows.
+    cursor: usize,
+    /// The first tree row drawn (the row under the header).
+    scroll: usize,
+    /// Draw a Nerd Font icon before each name (the `icons` setting).
+    icons: bool,
+    next_ticket: u64,
+    /// The changed-files mode (`D`): on from the request, also while its listing runs.
+    changes_wanted: bool,
+    /// The changed files; None until listed, and with the mode off.
+    changes: Option<Changes>,
+    changes_ticket: Option<Ticket>,
+    /// The changed-files mode also marks each file against HEAD (`d`, not `D`).
+    pub marked: bool,
+    /// The content search's text; None with none.
+    grep_text: Option<String>,
+    /// The last search's matching files, kept while the next search runs.
+    grep_hits: Option<GrepHits>,
+    grep_ticket: Option<Ticket>,
+    /// Every file under the root, for the find-a-file box: listed once, again after `refresh`.
+    file_list: Option<FileList>,
+    files_ticket: Option<Ticket>,
+    /// What git ignores under the root (relative paths), drawn dim.
+    ignored: HashSet<String>,
+    ignored_ticket: Option<Ticket>,
+}
+
+/// Supersede a ticket: its work stops and its result will be dropped.
+fn cancel(ticket: &mut Option<Ticket>) {
+    if let Some(t) = ticket.take() {
+        t.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether `held` is the ticket `got` (and so its result is current); clears it when it is.
+fn is_current(held: &mut Option<Ticket>, got: &Ticket) -> bool {
+    if held.as_ref().is_some_and(|t| t.id == got.id) {
+        *held = None;
+        return true;
+    }
+    false
+}
+
+impl Explorer {
+    pub fn new(root: PathBuf, icons: bool) -> Explorer {
+        Explorer {
+            tree: FileTree::new(root, Box::new(DiskFs)),
+            cursor: 0,
+            scroll: 0,
+            icons,
+            next_ticket: 0,
+            changes_wanted: false,
+            changes: None,
+            changes_ticket: None,
+            marked: false,
+            grep_text: None,
+            grep_hits: None,
+            grep_ticket: None,
+            file_list: None,
+            files_ticket: None,
+            ignored: HashSet::new(),
+            ignored_ticket: None,
+        }
+    }
+
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    pub fn tree_mut(&mut self) -> &mut FileTree {
+        &mut self.tree
+    }
+
+    pub fn root(&self) -> &Path {
+        self.tree.root()
+    }
+
+    fn ticket(&mut self) -> Ticket {
+        self.next_ticket += 1;
+        Ticket {
+            id: self.next_ticket,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Browse another folder (a `!` command that ended in a `cd`): a fresh tree with every folder
+    /// closed, the cursor at the top, nothing ignored until the ignored lookup runs again. The
+    /// changed-files mode and a content search stay on: the caller lists the new folder's.
+    pub fn set_root(&mut self, root: PathBuf) {
+        self.stop_listing();
+        cancel(&mut self.changes_ticket);
+        self.changes = None;
+        self.tree = FileTree::new(root, Box::new(DiskFs));
+        self.cursor = 0;
+        self.scroll = 0;
+        self.ignored.clear();
+        self.grep_hits = None;
+    }
+
+    pub fn rows(&mut self) -> &[TreeRow] {
+        self.tree.rows()
+    }
+
+    pub fn current(&mut self) -> Option<TreeRow> {
+        let cursor = self.cursor;
+        self.tree.rows().get(cursor).cloned()
+    }
+
+    /// The file a folder opens at: its README, else its first file that is not hidden, else any
+    /// file; None when the root holds no file.
+    pub fn initial_file(&mut self) -> Option<PathBuf> {
+        let files: Vec<&TreeRow> = self
+            .tree
+            .rows()
+            .iter()
+            .filter(|r| r.depth == 0 && r.kind == RowKind::File)
+            .collect();
+        let pick = files
+            .iter()
+            .find(|r| is_readme(&r.name))
+            .or_else(|| files.iter().find(|r| !r.name.starts_with('.')))
+            .or(files.first());
+        pick.map(|r| r.path.clone())
+    }
+
+    /// Put the cursor on `path`, opening the folders above it; with `height`, scrolled into view.
+    /// False when the tree has no such row (a file made after its folder was read): the cursor
+    /// stays.
+    pub fn select(&mut self, path: &Path, height: Option<usize>) -> bool {
+        self.tree.reveal(path);
+        let found = self
+            .tree
+            .rows()
+            .iter()
+            .position(|r| r.path == path && r.kind != RowKind::Error);
+        if let Some(i) = found {
+            self.cursor = i;
+        }
+        if let Some(h) = height {
+            self.keep_visible(h);
+        }
+        found.is_some()
+    }
+
+    /// The first file row.
+    pub fn first_file(&mut self) -> Option<PathBuf> {
+        self.tree
+            .rows()
+            .iter()
+            .find(|r| r.kind == RowKind::File)
+            .map(|r| r.path.clone())
+    }
+
+    // ---- the changed-files mode (`d` / `D`) ----
+
+    pub fn showing_changes(&self) -> bool {
+        self.changes_wanted
+    }
+
+    /// How `path` (absolute) differs from HEAD; None when it does not, or the mode is off.
+    pub fn change_of(&self, path: &Path) -> Option<&ChangedFile> {
+        self.changes.as_ref()?.by_path.get(path)
+    }
+
+    /// Turn the changed-files mode on (or list again): the caller lists the changes under
+    /// `root()` with this ticket and hands the result to `take_changes`.
+    pub fn request_changes(&mut self) -> Ticket {
+        cancel(&mut self.changes_ticket);
+        let ticket = self.ticket();
+        self.changes_ticket = Some(ticket.clone());
+        self.changes_wanted = true;
+        ticket
+    }
+
+    /// A changes listing's result: None when the folder is not in a git work tree. A failed
+    /// listing turns the mode off and is returned as Err.
+    pub fn take_changes(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<ChangeList>, String>,
+    ) -> Result<Fetched, String> {
+        if !is_current(&mut self.changes_ticket, ticket) {
+            return Ok(Fetched::Superseded);
+        }
+        let list = match result {
+            Ok(Some(list)) => list,
+            Ok(None) => {
+                self.hide_changes();
+                return Ok(Fetched::NotGit);
+            }
+            Err(e) => {
+                self.hide_changes();
+                return Err(e);
+            }
+        };
+        let at = self.current().map(|r| r.path);
+        let root = self.tree.root().to_path_buf();
+        let by_path = list
+            .files
+            .into_iter()
+            .map(|f| (root.join(&f.path), f))
+            .collect();
+        self.changes = Some(Changes {
+            by_path,
+            partial: list.partial,
+        });
+        self.apply_filter(at.as_deref());
+        Ok(Fetched::Shown)
+    }
+
+    /// Show every file again; the cursor stays on the same path.
+    pub fn hide_changes(&mut self) {
+        cancel(&mut self.changes_ticket);
+        self.changes_wanted = false;
+        self.changes = None;
+        let at = self.current().map(|r| r.path);
+        self.apply_filter(at.as_deref());
+    }
+
+    // ---- the content search (`/`, `s`) ----
+
+    /// The text the explorer is filtered by; None with no content search.
+    pub fn grep_query(&self) -> Option<&str> {
+        self.grep_text.as_deref()
+    }
+
+    /// Lines of `path` (absolute) that contain the searched text.
+    pub fn count_of(&self, path: &Path) -> Option<usize> {
+        self.grep_hits.as_ref()?.counts.get(path).copied()
+    }
+
+    /// Search for `text`: the caller greps `root()` with this ticket and hands the result to
+    /// `take_grep`. The previous search's files stay listed meanwhile.
+    pub fn request_grep(&mut self, text: &str) -> Ticket {
+        cancel(&mut self.grep_ticket);
+        let ticket = self.ticket();
+        self.grep_ticket = Some(ticket.clone());
+        self.grep_text = Some(text.to_string());
+        ticket
+    }
+
+    /// A content search's result: None when the folder is not in a git work tree, which ends the
+    /// search, as a failure does (returned as Err).
+    pub fn take_grep(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<GrepResult>, String>,
+    ) -> Result<Fetched, String> {
+        if !is_current(&mut self.grep_ticket, ticket) {
+            return Ok(Fetched::Superseded);
+        }
+        let found = match result {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                self.clear_grep();
+                return Ok(Fetched::NotGit);
+            }
+            Err(e) => {
+                self.clear_grep();
+                return Err(e);
+            }
+        };
+        let at = self.current().map(|r| r.path);
+        let root = self.tree.root().to_path_buf();
+        let counts = found
+            .hits
+            .iter()
+            .map(|h| (root.join(&h.path), h.count))
+            .collect();
+        let paths = found.hits.into_iter().map(|h| h.path).collect();
+        self.grep_hits = Some(GrepHits {
+            paths,
+            counts,
+            partial: found.partial,
+        });
+        self.apply_filter(at.as_deref());
+        Ok(Fetched::Shown)
+    }
+
+    /// End the content search: the files listed before it are listed again.
+    pub fn clear_grep(&mut self) {
+        cancel(&mut self.grep_ticket);
+        self.grep_text = None;
+        self.grep_hits = None;
+        let at = self.current().map(|r| r.path);
+        self.apply_filter(at.as_deref());
+    }
+
+    /// The files listed: the changed files and the search's matches, each narrowing the other;
+    /// None lists the disk.
+    fn filter_paths(&self) -> Option<Vec<String>> {
+        let changed: Option<Vec<String>> = self.changes.as_ref().map(|c| {
+            let mut paths: Vec<String> = c.by_path.values().map(|f| f.path.clone()).collect();
+            paths.sort();
+            paths
+        });
+        let Some(hits) = &self.grep_hits else {
+            return changed;
+        };
+        let Some(changed) = changed else {
+            return Some(hits.paths.clone());
+        };
+        let listed: HashSet<&String> = changed.iter().collect();
+        Some(
+            hits.paths
+                .iter()
+                .filter(|p| listed.contains(p))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// List what the filters leave, the cursor staying on `at` (or the nearest folder above it
+    /// still listed).
+    fn apply_filter(&mut self, at: Option<&Path>) {
+        let paths = self.filter_paths();
+        if paths.is_none() && !self.tree.filtered() {
+            return;
+        }
+        self.tree.show_only(paths.as_deref());
+        self.place_cursor(at);
+    }
+
+    /// The cursor on `at`, or, when that row is gone, the nearest folder above it still there
+    /// (else the top).
+    fn place_cursor(&mut self, at: Option<&Path>) {
+        let mut found: Option<usize> = None;
+        let mut p: Option<PathBuf> = at.map(Path::to_path_buf);
+        while let Some(path) = p {
+            found = self
+                .tree
+                .rows()
+                .iter()
+                .position(|r| r.path == path && r.kind != RowKind::Error);
+            if found.is_some() {
+                break;
+            }
+            p = self.tree.parent_of(&path);
+        }
+        self.cursor = found.unwrap_or(0);
+    }
+
+    // ---- every file (`p`) and what git ignores ----
+
+    /// Every file under the root, once listed.
+    pub fn files(&self) -> Option<&FileList> {
+        self.file_list.as_ref()
+    }
+
+    /// Ask for the file list: None when it is listed already, or a listing is running; else the
+    /// caller lists `root()` with this ticket and hands the list to `take_files`.
+    pub fn request_files(&mut self) -> Option<Ticket> {
+        if self.file_list.is_some() || self.files_ticket.is_some() {
+            return None;
+        }
+        let ticket = self.ticket();
+        self.files_ticket = Some(ticket.clone());
+        Some(ticket)
+    }
+
+    /// A file listing's result. A failed listing is not kept: the next request tries again.
+    pub fn take_files(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<FileList, String>,
+    ) -> Result<Fetched, String> {
+        if !is_current(&mut self.files_ticket, ticket) {
+            return Ok(Fetched::Superseded);
+        }
+        self.file_list = Some(result?);
+        Ok(Fetched::Shown)
+    }
+
+    /// Ask what git ignores (once at start, again after `refresh`): the caller looks it up under
+    /// `root()` with this ticket and hands the result to `take_ignored`.
+    pub fn request_ignored(&mut self) -> Ticket {
+        cancel(&mut self.ignored_ticket);
+        let ticket = self.ticket();
+        self.ignored_ticket = Some(ticket.clone());
+        ticket
+    }
+
+    /// The ignored paths; None outside a git work tree (nothing is ignored). Ok(false) when a later
+    /// request superseded this one.
+    pub fn take_ignored(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<HashSet<String>>, String>,
+    ) -> Result<bool, String> {
+        if !is_current(&mut self.ignored_ticket, ticket) {
+            return Ok(false);
+        }
+        self.ignored = result?.unwrap_or_default();
+        Ok(true)
+    }
+
+    /// `path` or a folder above it (up to the root) is one git ignores.
+    pub fn is_ignored(&self, path: &Path) -> bool {
+        if self.ignored.is_empty() {
+            return false;
+        }
+        // The browsed folder is itself ignored (`scribe node_modules`): so is everything in it.
+        if self.ignored.contains(".") {
+            return true;
+        }
+        let Ok(rel) = path.strip_prefix(self.tree.root()) else {
+            return false;
+        };
+        let mut prefix = String::new();
+        for part in rel.components() {
+            let part = part.as_os_str().to_string_lossy();
+            prefix = if prefix.is_empty() {
+                part.into_owned()
+            } else {
+                format!("{prefix}/{part}")
+            };
+            if self.ignored.contains(&prefix) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stop the listings in flight and forget the file list. The search's text stays: the caller
+    /// searches again when it reads the folders again.
+    pub fn stop_listing(&mut self) {
+        cancel(&mut self.files_ticket);
+        self.file_list = None;
+        cancel(&mut self.ignored_ticket);
+        cancel(&mut self.grep_ticket);
+    }
+
+    // ---- the cursor, keys and clicks ----
+
+    /// The folder's name, and in the changed-files mode or a content search a line saying so; in
+    /// `d` a third row with the previous / next change arrows.
+    fn header_rows(&self) -> usize {
+        if self.shows_arrows() {
+            return 3;
+        }
+        if self.changes_wanted || self.grep_text.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// In `d` with its changes listed (all of them, no content search): the banner reads "File
+    /// Diff" with the shown file's change count, and the arrows go under it.
+    fn shows_arrows(&self) -> bool {
+        if !self.changes_wanted || !self.marked || self.grep_text.is_some() {
+            return false;
+        }
+        self.changes
+            .as_ref()
+            .is_some_and(|c| !c.by_path.is_empty() && !c.partial)
+    }
+
+    /// Rows available for the tree under the header.
+    fn visible(&self, height: usize) -> usize {
+        height.saturating_sub(self.header_rows()).max(1)
+    }
+
+    /// Scroll so the cursor is on screen.
+    fn keep_visible(&mut self, height: usize) {
+        let v = self.visible(height);
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        }
+        if self.cursor >= self.scroll + v {
+            self.scroll = self.cursor + 1 - v;
+        }
+    }
+
+    fn move_to(&mut self, index: isize, height: usize) -> ExplorerAction {
+        let last = self.tree.rows().len().saturating_sub(1) as isize;
+        self.cursor = index.clamp(0, last.max(0)) as usize;
+        self.keep_visible(height);
+        match self.current() {
+            Some(row) if row.kind == RowKind::File => ExplorerAction::preview(&row.path),
+            _ => ExplorerAction::default(),
+        }
+    }
+
+    /// Open or close a folder row.
+    fn toggle(&mut self, row: &TreeRow) {
+        if row.open {
+            self.tree.collapse(&row.path);
+        } else {
+            self.tree.expand(&row.path);
+        }
+    }
+
+    /// A key while the explorer has the focus; None when it is not an explorer key (the viewer
+    /// handles it). `h` and `l` are the viewer's (cd .. and the cd box): the arrows move here.
+    pub fn key(&mut self, name: &str, height: usize) -> Option<ExplorerAction> {
+        let row = self.current();
+        let page = self.visible(height) as isize;
+        let at = self.cursor as isize;
+        let action = match name {
+            "j" | "down" => self.move_to(at + 1, height),
+            "k" | "up" => self.move_to(at - 1, height),
+            "J" => self.move_to(at + page / 2, height),
+            "K" => self.move_to(at - page / 2, height),
+            "pgdn" => self.move_to(at + page, height),
+            "b" | "pgup" => self.move_to(at - page, height),
+            "g" | "home" => self.move_to(0, height),
+            "G" | "end" => {
+                let last = self.tree.rows().len() as isize - 1;
+                self.move_to(last, height)
+            }
+            "right" => {
+                // The wheel may have scrolled the cursor away: whatever a key does, it does in view.
+                self.keep_visible(height);
+                match row {
+                    Some(r) if r.kind == RowKind::Dir && !r.open => {
+                        self.tree.expand(&r.path);
+                        ExplorerAction::default()
+                    }
+                    Some(r) if r.kind == RowKind::Dir => {
+                        // Already open: step onto its first entry, if it has one.
+                        let next_deeper = self
+                            .tree
+                            .rows()
+                            .get(self.cursor + 1)
+                            .is_some_and(|n| n.depth > r.depth);
+                        if next_deeper {
+                            self.move_to(at + 1, height)
+                        } else {
+                            ExplorerAction::default()
+                        }
+                    }
+                    Some(r) if r.kind == RowKind::File => ExplorerAction::focus_viewer(),
+                    _ => ExplorerAction::default(),
+                }
+            }
+            // Space acts as Enter here (fold a folder in one key), not as page down.
+            "enter" | " " => {
+                self.keep_visible(height);
+                match row {
+                    Some(r) if r.kind == RowKind::Dir => {
+                        self.toggle(&r);
+                        ExplorerAction::default()
+                    }
+                    Some(r) if r.kind == RowKind::File => ExplorerAction::focus_viewer(),
+                    _ => ExplorerAction::default(),
+                }
+            }
+            "left" => {
+                self.keep_visible(height);
+                match row {
+                    Some(r) if r.kind == RowKind::Dir && r.open => {
+                        self.tree.collapse(&r.path);
+                        ExplorerAction::default()
+                    }
+                    // Elsewhere: up to the folder row this row is under (by depth: a chain row
+                    // stands for several folders).
+                    _ => match self.parent_row(self.cursor) {
+                        Some(parent) => self.move_to(parent as isize, height),
+                        None => ExplorerAction::default(),
+                    },
+                }
+            }
+            _ => return None,
+        };
+        Some(action)
+    }
+
+    /// The nearest row above row `i` that is less deep: the folder it is in.
+    fn parent_row(&mut self, i: usize) -> Option<usize> {
+        let rows = self.tree.rows();
+        let depth = rows.get(i)?.depth;
+        (0..i).rev().find(|&k| rows[k].depth < depth)
+    }
+
+    /// A click on body row `row` (0-based; the header takes the first rows): the cursor goes
+    /// there, a folder opens or closes, a file is shown. `col` is the explorer's column and
+    /// `width` its width, for the arrows.
+    pub fn click(&mut self, row: usize, col: usize, width: usize, height: usize) -> ExplorerAction {
+        if self.shows_arrows() && row == 2 {
+            return arrow_at(col, width);
+        }
+        let header = self.header_rows();
+        if row < header {
+            return ExplorerAction::default();
+        }
+        let i = self.scroll + row - header;
+        let Some(r) = self.tree.rows().get(i).cloned() else {
+            return ExplorerAction::default();
+        };
+        self.cursor = i;
+        if r.kind == RowKind::Dir {
+            self.toggle(&r);
+        }
+        self.keep_visible(height);
+        if r.kind == RowKind::File {
+            ExplorerAction::preview(&r.path)
+        } else {
+            ExplorerAction::default()
+        }
+    }
+
+    /// The wheel scrolls the list, not the cursor.
+    pub fn wheel(&mut self, delta: isize, height: usize) {
+        let max = self.tree.rows().len().saturating_sub(self.visible(height)) as isize;
+        self.scroll = (self.scroll as isize + delta).clamp(0, max.max(0)) as usize;
+    }
+
+    /// Read the folders again. The cursor stays on the same path, or, when that is gone, moves to
+    /// the nearest folder above it that is still there (else the top).
+    pub fn refresh(&mut self, height: usize) {
+        let at = self.current().map(|r| r.path);
+        self.tree.refresh();
+        self.stop_listing();
+        self.place_cursor(at.as_deref());
+        self.keep_visible(height);
+    }
+
+    // ---- drawing ----
+
+    /// `height` rows, each exactly `width` cells: the root folder's name, then the tree. The file
+    /// in the viewer (`shown`) is highlighted; the cursor is drawn only while the explorer has the
+    /// focus. In the changed-files mode or a content search a line under the header says so; a
+    /// file ends in its count of matching lines and its change letter, a deleted file dimmed.
+    pub fn render(
+        &mut self,
+        width: usize,
+        height: usize,
+        focused: bool,
+        shown: Option<&Path>,
+        count: Option<ChangeCount>,
+    ) -> Vec<Vec<Segment>> {
+        let v = self.visible(height);
+        let header = self.header_rows();
+        let total = self.tree.rows().len();
+        // Folders closed or the window grown: never blank rows below while rows remain above.
+        self.scroll = self.scroll.min(total.saturating_sub(v));
+        if self.cursor >= total {
+            self.cursor = total.saturating_sub(1);
+        }
+        let line = |text: &str, style: &Style| -> Vec<Segment> {
+            let fitted = fit_text(text, width);
+            let pad = width.saturating_sub(text_width(&fitted));
+            vec![seg(format!("{fitted}{}", " ".repeat(pad)), style)]
+        };
+        let root = self.tree.root();
+        // A file name may contain anything, ESC included: nothing in it reaches the terminal raw.
+        let title = match root.file_name() {
+            Some(name) => format!(" {}/", one_line(&name.to_string_lossy())),
+            None => format!(" {}", one_line(&root.to_string_lossy())),
+        };
+        let mut out = vec![line(&title, &theme::EXPLORER_HEADER)];
+        if header >= 2 && height >= 2 {
+            let note = if self.shows_arrows() {
+                diff_banner(count)
+            } else {
+                format!(" {}", self.filter_note())
+            };
+            out.push(line(&note, &theme::EXPLORER_NOTE));
+        }
+        if self.shows_arrows() && height >= 3 {
+            out.push(line(&arrows_row(width), &theme::EXPLORER_NOTE));
+        }
+        let rows: Vec<TreeRow> = self
+            .tree
+            .rows()
+            .iter()
+            .skip(self.scroll)
+            .take(v.min(height.saturating_sub(header)))
+            .cloned()
+            .collect();
+        for (k, r) in rows.iter().enumerate() {
+            let on_cursor = focused && self.scroll + k == self.cursor;
+            out.push(self.tree_row(r, width, on_cursor, shown));
+        }
+        while out.len() < height {
+            out.push(vec![seg(" ".repeat(width), &Style::PLAIN)]);
+        }
+        out.truncate(height);
+        out
+    }
+
+    /// One tree row, exactly `width` cells.
+    fn tree_row(
+        &self,
+        r: &TreeRow,
+        width: usize,
+        on_cursor: bool,
+        shown: Option<&Path>,
+    ) -> Vec<Segment> {
+        let arrow = match (r.kind, r.open) {
+            (RowKind::Dir, true) => "▾ ",
+            (RowKind::Dir, false) => "▸ ",
+            _ => "  ",
+        };
+        let prefix = format!(" {}{arrow}", " ".repeat(indent_of(r.depth)));
+        let shown_name = one_line(&r.name);
+        let mut style = match r.kind {
+            RowKind::Dir => theme::EXPLORER_DIR,
+            RowKind::Error => theme::EXPLORER_ERROR,
+            RowKind::File if r.name.starts_with('.') => theme::EXPLORER_HIDDEN,
+            RowKind::File => Style::PLAIN,
+        };
+        if r.kind != RowKind::Error && self.is_ignored(&r.path) {
+            style = style.merge(&theme::EXPLORER_IGNORED);
+        }
+        let change = if r.kind == RowKind::File {
+            self.change_of(&r.path)
+        } else {
+            None
+        };
+        if change.is_some_and(|c| c.kind == ChangeKind::D) {
+            style = style.merge(&theme::EXPLORER_IGNORED);
+        }
+        if r.kind == RowKind::File && shown == Some(r.path.as_path()) {
+            style = theme::EXPLORER_SHOWN;
+        }
+        if on_cursor {
+            style = theme::EXPLORER_CURSOR;
+        }
+        // The count and the change letter take the last cells (each after a space); the name the rest.
+        let mut tail: Vec<Segment> = Vec::new();
+        if let Some(n) = self.count_of(&r.path).filter(|_| r.kind == RowKind::File) {
+            tail.push(seg(
+                format!(" {n}"),
+                if on_cursor {
+                    &style
+                } else {
+                    &theme::EXPLORER_NOTE
+                },
+            ));
+        }
+        if let Some(c) = change {
+            let letter_style = if on_cursor {
+                style.clone()
+            } else {
+                theme::explorer_status(c.kind)
+            };
+            tail.push(seg(format!(" {}", c.kind.letter()), &letter_style));
+        }
+        let cells = width.saturating_sub(segments_width(&tail));
+        let mut head = vec![seg(prefix, &style)];
+        if self.icons {
+            head.push(self.icon_segment(r, &style, on_cursor));
+        }
+        let room = cells.saturating_sub(segments_width(&head));
+        let keep_end = if r.kind == RowKind::File {
+            extension_cells(&shown_name)
+        } else {
+            0
+        };
+        head.extend(fit_name(&[seg(shown_name, &style)], room, keep_end, &style));
+        let mut row = marked_line(head, &style, cells);
+        row.extend(tail);
+        row
+    }
+
+    /// The line under the header: the content search's, else the changed-files mode's.
+    fn filter_note(&self) -> String {
+        let Some(text) = &self.grep_text else {
+            return self.changes_note();
+        };
+        let quoted = format!("\"{}\"", one_line(text));
+        let kind = if self.changes_wanted { "changed " } else { "" };
+        let Some(hits) = &self.grep_hits else {
+            return format!("Searching {kind}files for {quoted}…");
+        };
+        let count = self.filter_paths().map(|p| p.len()).unwrap_or(0);
+        let busy = if self.grep_ticket.is_some() {
+            "…"
+        } else {
+            ""
+        };
+        if count == 0 {
+            return format!("No {kind}files contain {quoted}{busy}");
+        }
+        let limit = if hits.partial { "the first " } else { "" };
+        let noun = if count == 1 { "file" } else { "files" };
+        format!(
+            "{quoted} in {limit}{} {kind}{noun}{busy}",
+            group_thousands(count)
+        )
+    }
+
+    /// The changed-files line under the header.
+    fn changes_note(&self) -> String {
+        let Some(changes) = &self.changes else {
+            return "Listing changed files…".to_string();
+        };
+        let key = if self.marked { "d" } else { "D" };
+        let count = changes.by_path.len();
+        if count == 0 {
+            return format!("No changes against HEAD ({key})");
+        }
+        if changes.partial {
+            return format!(
+                "Only the first {} changed files ({key})",
+                group_thousands(count)
+            );
+        }
+        if self.marked {
+            DIFF_LABEL.to_string()
+        } else {
+            "Changed, whole file (D)".to_string()
+        }
+    }
+
+    /// A row's icon and the space after it, in the icon's colour (dim with a dim row), the name
+    /// staying in the row's style. On the cursor it takes the cursor's style: a colour inverted
+    /// would paint the cell, not the glyph.
+    fn icon_segment(&self, row: &TreeRow, style: &Style, on_cursor: bool) -> Segment {
+        let icon = icon_for(row);
+        let text = format!("{} ", icon.glyph);
+        match icon.color {
+            Some(color) if !on_cursor => seg(
+                text,
+                &Style {
+                    fg: Some(color),
+                    ..style.clone()
+                },
+            ),
+            _ => seg(text, style),
+        }
+    }
+}

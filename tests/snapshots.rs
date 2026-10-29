@@ -90,6 +90,33 @@ fn plain_renders_match_the_typescript_snapshots() {
     );
 }
 
+#[test]
+fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
+    use scribe_md::document::parse_file;
+    use scribe_md::layout::{LayoutOptions, layout};
+
+    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/files.test.ts.snap");
+    let expected = snapshot_string(
+        &snapshots["shell script > keeps comments as comments and lines as they are 1"],
+    )
+    .to_string();
+    let source = read_fixture("code/script.sh");
+    let doc = parse_file(std::path::Path::new("script.sh"), &source, |ext| {
+        ext == "sh"
+    });
+    let rows: Vec<String> = layout(&doc, &LayoutOptions::new(80))
+        .iter()
+        .map(|l| l.render(false))
+        .collect();
+    assert_eq!(rows.join("\n"), expected);
+    assert!(!rows.iter().any(|r| r.contains('━')), "no heading rules");
+    assert!(
+        !rows.iter().any(|r| r.contains(['╭', '╰', '│'])),
+        "no frame"
+    );
+    assert_eq!(rows.iter().filter(|r| r.contains("    git")).count(), 1);
+}
+
 /// Remove SGR sequences.
 fn plain(s: &str) -> String {
     let mut out = String::new();

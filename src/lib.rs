@@ -3,6 +3,7 @@ pub mod args;
 pub mod atomic;
 pub mod diagram;
 pub mod document;
+pub mod explorer;
 pub mod highlight;
 pub mod layout;
 pub mod nav;

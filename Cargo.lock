@@ -1440,6 +1440,7 @@ dependencies = [
  "signal-hook",
  "syntect",
  "two-face",
+ "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
  "url",
