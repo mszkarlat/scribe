@@ -9,9 +9,9 @@ import subprocess
 from pathlib import Path
 
 TEST_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
-ARCHITECTURE = TEST_FIXTURES / "architecture.md"  # three mermaid diagrams: the first-paint file (PLAN.md S1)
+ARCHITECTURE = TEST_FIXTURES / "architecture.md"  # three mermaid diagrams: the first-paint file
 MARKDOWN_FILLER = TEST_FIXTURES / "readme-sample.md"  # a README: headings, lists, tables, code fences
-CODE_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "sample.ts"  # 48 KB TypeScript (PLAN.md S3)
+CODE_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "sample.ts"  # 48 KB TypeScript
 
 # The word every search looks for; planted once per repeated copy, and in some repo files.
 NEEDLE = "scribeneedle"

@@ -1,6 +1,6 @@
 # Architecture
 
-scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `HOW-IT-WORKS.md` walks through each process with diagrams. `PLAN.md` says why each choice was made.
+scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `HOW-IT-WORKS.md` walks through each process with diagrams. Why each choice was made is under [Choices](#choices).
 
 ## The pipeline
 
@@ -61,6 +61,39 @@ A listing carries a `Ticket` from the explorer pane (or, for the HEAD copy, a ge
 - **Files scribe reads** while the viewer runs (opening, `r`, `e`, the watcher) go through `document::read::read_regular`: a FIFO or device is never opened, and reads stop at their limit. The file named on the command line is read as given (a pipe like `<(cmd)` is meant).
 - **Panics**: the hook restores the terminal; a panic on a background thread then ends the process. The highlighter catches its own (`term::screen::catch_quietly`), failing only that block.
 
+## Security checklist
+
+Checked by `tests/security.rs`. From the security reviews of 2026-10-16 and 2026-10-30; lower findings are in `BACKLOG.md`.
+
+- Controls, C1, bidi overrides and U+10EEEE stripped from the document, file names, git and command output, and the status bar.
+- Links: web and mail rebuilt from parsed parts; local files resolved through symlinks, limited to documents and images; the opener run from `/` with `open -u`.
+- Files written: 0600 / 0700, atomic, exclusive temp and rename; the diagram cache used only when its folder is this user's alone, read without following symlinks.
+- Files read: stat, then a non-blocking open and fstat, so a FIFO or device is never read blindly (except the file named on the command line, so `scribe <(cmd)` works).
+- Git: no optional locks, no fsmonitor, no lazy fetch, filter drivers blanked, repo-redirecting variables removed, output capped, killed on cancel; paths git prints used only when inside the browsed folder.
+- Bounds: diagram input (50 KB) and pixels, 4 KB held sequences, 64 KB pastes, `--width` at most 10,000, the highlighter's 2,000-character line cap.
+- Terminal replies are never keys, whole or split (except a reply split by more than 50 ms: `BACKLOG.md`).
+
+## Choices
+
+Each choice, why it was made, and what would change it.
+
+| Area | Decision | Why | What would change it |
+|---|---|---|---|
+| Runtime | Rust stable, edition 2024, one binary, no async runtime: threads and one `mpsc` channel of events into the main loop | Every module stays synchronous and testable; one owner for all state | — |
+| Name | crate and binary `scribe` | One name for the archives, installer, formula and `cargo install`. `scribe` on crates.io is another project, so the crate is not published there | Publishing to crates.io (needs another name) |
+| Markdown | `comrak` with `sourcepos` on every node | The line model (anchor, change markers, `e`, `{` `}`) keys on per-node source lines; `pulldown-cmark` has no tree, front matter or alerts | A `sourcepos` defect, or comrak slow on pathological input |
+| Highlighting | `syntect` + `two-face` on Oniguruma, on its own thread, whole file, 2,000-character line cap | Oniguruma 124 ms vs `fancy-regex` 641 ms on 48 KB TypeScript, and hung on none of the pathological lines; 213 syntaxes (none for mermaid, `jsonc`, `json5`, `sed`) | The Oniguruma C build blocking cross-compilation: `fancy-regex` |
+| Terminal | `ratatui` + `crossterm` for raw mode, size and drawing only; keys from scribe's own decoder over raw `/dev/tty` bytes | crossterm's parser cannot keep terminal replies from being read as keys | A frame costing > 5 ms, or ratatui mangling Kitty placeholder cells: direct writes inside `src/ui/` |
+| Images | Own Kitty encoding (PNG, `a=T,U=1` placeholders, `a=d,d=A` on quit) | Small, exact, byte-tested by the smoke test; `ratatui-image` assumes a widget owns an area | Wanting Sixel / iTerm2 / tmux passthrough: adopt `ratatui-image`'s protocol modules |
+| Mermaid | `mermaid-rs-renderer` → `resvg` → PNG, in one long-lived worker process (`scribe --render-diagram`), killed and restarted past 20 s; a DejaVu Sans subset bundled for hosts with no sans-serif font | No runtime to install; only a process can be killed on a deadline, and it isolates panics. The layout is tuned so state diagram labels stay apart (`src/diagram/render.rs`) | A real document's diagram reading badly: render through `beautiful-mermaid` in an embedded `rquickjs` engine inside the worker |
+| Watching | `notify` on kqueue / inotify, the file and its folder, own debounce (50 ms, identical write ignored, empty read retried once after 150 ms) | FSEvents took 60–70 ms to report a write, kqueue 0.1 ms | — |
+| Git | Shell out to `git` with the safe-git rules (`ARCHITECTURE.md`) | `git grep`, `status --porcelain`, `ls-files`, `cat-file` have no exact `gix` equivalents; no libgit2 build | `git status` > 50 ms per refresh: `gix` for status only |
+| Config | `toml` + `serde`, `deny_unknown_fields`, errors exit 2 | The strict "unknown setting stops scribe" rule falls out of serde | — |
+| Arguments | Hand-written parser | Keeps the usage text, exit codes and `--` / `-` rules exact | — |
+| Clipboard, links, editor, shell | `std::process::Command`, no shell interpolation; OSC 52 plus `pbcopy` / `wl-copy` / `xclip` | No `arboard` (links X11 / objc) | — |
+| Errors | Typed enums where a caller branches; `anyhow` only in `main`; no `unwrap` outside tests | No swallowed errors | — |
+| Release | `cargo-dist`: GitHub release archives (macOS, Linux; arm64, x86_64), shell installer, Homebrew tap. No npm package | One config for every channel; steps in `TODO.md` | cargo-dist unmaintained: a hand-written workflow |
+
 ## Tests
 
 | Where | What |
@@ -69,6 +102,6 @@ A listing carries a `Ticket` from the explorer pane (or, for the HEAD copy, a ge
 | `tests/snapshots.rs` | recorded renders of every fixture in `tests/snapshots` (re-record with `SCRIBE_UPDATE_SNAPSHOTS=1`) |
 | `tests/invariants.rs` | every CommonMark and GFM example: no text dropped, no line wider than the width |
 | `tests/explorer.rs`, `tests/cli.rs` | the explorer's tree and listings; the binary with a config file |
-| `tests/security.rs` | the security checklist (PLAN.md §7) |
+| `tests/security.rs` | the [security checklist](#security-checklist) |
 | `test/tui-smoke.py` (`test/smoke.sh`) | the binary in a pseudo-terminal: the screen through pyte, the protocol bytes raw; every feature, including git (`d`, `D`, `--diff`, `s`) in a temporary repository |
 | `bench/bench.py` | timings and memory from the outside, for any two builds; results in `bench/results` |

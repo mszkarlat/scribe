@@ -120,6 +120,23 @@ space = "J"          # space scrolls half a page
 
 A flag can only turn a preference off. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`; remaps apply outside prompts, `q` keeps working, and Ctrl, Alt and digits are never remapped. An unknown setting or a wrong type stops scribe with the reason (exit status 2).
 
+## Performance
+
+Measured with `bench/bench.py` on an idle M-series MacBook on 2026-10-30 (`bench/results/2026-10-30.json`).
+
+| What | Goal | Measured |
+|---|---|---|
+| Open a document with three diagrams, to the first frame | under 30 ms | 6 ms |
+| Render the same document piped, whole process | under 25 ms | 4 ms |
+| Open a 48 KB TypeScript file | under 60 ms; keys never wait for colour | first frame in 6 ms, fully coloured in 134 ms |
+| Draw the first new diagram (not cached) | under 300 ms | 59 ms |
+| Scroll one line in a 4 MB markdown file | under 2 ms | 0.4 ms typically; **58 ms** at worst while code blocks colour in |
+| Show an append to the file on disk | under 30 ms | **32 ms** |
+| Open a 64 MB code file | under 1.5 s, scroll under 5 ms, memory under 4× the file | opens in 1.3 s, but scrolling takes up to 1 s while it colours, and memory peaks at **2.3 GB** (36×) |
+| Release binary (macOS arm64) | under 15 MB | 9.6 MB |
+
+The bold numbers miss their goal; each has an item in [BACKLOG.md](BACKLOG.md). Above about 1 MB of markdown or 8 MB of code, the first frame takes more than 200 ms or scrolling stutters (over 16 ms).
+
 ## Develop
 
 ```
@@ -132,4 +149,4 @@ python3 bench/bench.py --target rust=target/release/scribe
 scribe tests/visual-check.md       # every rendering case, with what to expect
 ```
 
-How the code is laid out is in [ARCHITECTURE.md](ARCHITECTURE.md); how it works, with diagrams, in [HOW-IT-WORKS.md](HOW-IT-WORKS.md); why each choice was made in [PLAN.md](PLAN.md).
+How the code is laid out is in [ARCHITECTURE.md](ARCHITECTURE.md), with why each choice was made and the security checklist; how it works, with diagrams, in [HOW-IT-WORKS.md](HOW-IT-WORKS.md).

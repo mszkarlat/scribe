@@ -120,7 +120,7 @@ def bench_startup(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_piped(target: Target, ctx: Context) -> list[Measurement]:
-    """Piped render (PLAN.md S2): the whole process, read + parse + layout + write, for a small and a large file."""
+    """Piped render: the whole process, read + parse + layout + write, for a small and a large file."""
     large_size = 1 * MB if ctx.quick else 8 * MB
     cases = [("architecture.md", ARCHITECTURE), (f"markdown {human_size(large_size)}", ctx.generated(MARKDOWN_FILLER, large_size))]
     rows = []
@@ -136,7 +136,7 @@ def bench_piped(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_first_paint(target: Target, ctx: Context) -> list[Measurement]:
-    """Launch to first frame in a terminal (PLAN.md S1), and to the last frame of startup work."""
+    """Launch to first frame in a terminal, and to the last frame of startup work."""
     paints, settles, rss = [], [], []
     for _ in range(ctx.runs):
         with interactive(target, ctx, str(ARCHITECTURE)) as session:
@@ -151,7 +151,7 @@ def bench_first_paint(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_highlight(target: Target, ctx: Context) -> list[Measurement]:
-    """A code file: first frame, and the highlighted frame (PLAN.md S3). The large one is coloured in chunks on the highlight thread."""
+    """A code file: first frame, and the highlighted frame. The large one is coloured in chunks on the highlight thread."""
     cases = [("sample.ts 48 KB", CODE_SAMPLE), ("code 512 KB", ctx.generated(CODE_SAMPLE, 512 * KB))]
     rows = []
     for label, path in cases:
@@ -167,7 +167,7 @@ def bench_highlight(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_scroll(target: Target, ctx: Context) -> list[Measurement]:
-    """Key to frame on a large markdown file (PLAN.md S6): j, then G and g across the whole file."""
+    """Key to frame on a large markdown file: j, then G and g across the whole file."""
     size = 1 * MB if ctx.quick else 4 * MB
     label = f"markdown {human_size(size)}"
     path = ctx.generated(MARKDOWN_FILLER, size)
@@ -200,7 +200,7 @@ def bench_search(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_reload(target: Target, ctx: Context) -> list[Measurement]:
-    """Live reload (PLAN.md S8): an append on disk to the frame showing it, in follow mode. Includes the watcher's debounce."""
+    """Live reload: an append on disk to the frame showing it, in follow mode. Includes the watcher's debounce."""
     path = ctx.work / "reload.md"
     shutil.copy(ARCHITECTURE, path)
     times = []
@@ -244,7 +244,7 @@ def bench_explorer(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_diagram(target: Target, ctx: Context) -> list[Measurement]:
-    """Uncached diagram (PLAN.md S7): the probe answered as a Kitty terminal to the first image sent."""
+    """Uncached diagram: the probe answered as a Kitty terminal to the first image sent."""
     times = []
     for _ in range(ctx.runs):
         with interactive(target, ctx, str(ARCHITECTURE), "--no-cache", graphics=True) as session:

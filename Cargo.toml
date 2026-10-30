@@ -39,6 +39,6 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
-# The profile release archives are built with (dist): the release profile as measured (PLAN.md S9)
+# The profile release archives are built with (dist): the release profile as measured (README.md, Performance)
 [profile.dist]
 inherits = "release"
