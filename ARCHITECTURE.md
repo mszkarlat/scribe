@@ -63,7 +63,7 @@ A listing carries a `Ticket` from the explorer pane (or, for the HEAD copy, a ge
 
 ## Security checklist
 
-Checked by `tests/security.rs`. From the security reviews of 2026-10-16 and 2026-10-30; lower findings are in `BACKLOG.md`.
+Checked by `tests/security.rs`. From the security reviews of 2026-10-16 and 2026-10-30.
 
 - Controls, C1, bidi overrides and U+10EEEE stripped from the document, file names, git and command output, and the status bar.
 - Links: web and mail rebuilt from parsed parts; local files resolved through symlinks, limited to documents and images; the opener run from `/` with `open -u`.
@@ -71,7 +71,7 @@ Checked by `tests/security.rs`. From the security reviews of 2026-10-16 and 2026
 - Files read: stat, then a non-blocking open and fstat, so a FIFO or device is never read blindly (except the file named on the command line, so `scribe <(cmd)` works).
 - Git: no optional locks, no fsmonitor, no lazy fetch, filter drivers blanked, repo-redirecting variables removed, output capped, killed on cancel; paths git prints used only when inside the browsed folder.
 - Bounds: diagram input (50 KB) and pixels, 4 KB held sequences, 64 KB pastes, `--width` at most 10,000, the highlighter's 2,000-character line cap.
-- Terminal replies are never keys, whole or split (except a reply split by more than 50 ms: `BACKLOG.md`).
+- Terminal replies are never keys, whole or split (except a reply split by more than 50 ms).
 
 ## Choices
 
