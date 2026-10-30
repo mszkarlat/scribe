@@ -129,7 +129,7 @@ fn terminal_theme(bg: &str, fg: &str, family: &str) -> Theme {
     t
 }
 
-/// The layout settings that passed the M7 visual check (PLAN.md): a wide target aspect, labels up
+/// Layout settings checked by eye on the state diagram in tests/fixtures/architecture.md: a wide target aspect, labels up
 /// to 40 characters before wrapping, and room between nodes, so state diagram labels stay apart.
 fn layout() -> LayoutConfig {
     LayoutConfig {

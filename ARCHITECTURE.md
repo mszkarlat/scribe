@@ -1,6 +1,6 @@
 # Architecture
 
-scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `HOW-IT-WORKS.md` walks through each process with diagrams. `PLAN.md` says why each choice was made and records the port from TypeScript; the TypeScript implementation is kept at the `archive/ts-reference` tag.
+scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `HOW-IT-WORKS.md` walks through each process with diagrams. `PLAN.md` says why each choice was made.
 
 ## The pipeline
 
@@ -66,7 +66,7 @@ A listing carries a `Ticket` from the explorer pane (or, for the HEAD copy, a ge
 | Where | What |
 |---|---|
 | unit tests in each module | the pure rules |
-| `tests/snapshots.rs` | parity: the plain renders must equal the TS snapshots (`tests/snapshots/reference`), except the cases in `tests/snapshots/accepted` (`DIVERGENCES.md` says why each differs) |
+| `tests/snapshots.rs` | recorded renders of every fixture in `tests/snapshots` (re-record with `SCRIBE_UPDATE_SNAPSHOTS=1`) |
 | `tests/invariants.rs` | every CommonMark and GFM example: no text dropped, no line wider than the width |
 | `tests/explorer.rs`, `tests/cli.rs` | the explorer's tree and listings; the binary with a config file |
 | `tests/security.rs` | the security checklist (PLAN.md §7) |

@@ -1,0 +1,497 @@
+
+  [2m# [0m[1;95mharbor architecture[0m
+  [2;95m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[0m
+
+  harbor is a fictional backup service for small teams, written for scribe's
+  tests. It follows a common architecture-document shape: a C4 context and
+  container view, component responsibilities, the data and protocol contracts,
+  a state machine, and an ADR log. Change the system by adding an ADR, not by
+  editing an old one.
+
+  Status: v0.3. Sections 3 to 8 describe running code; where the
+  implementation moved away from an earlier decision, a later ADR says so and
+  the section text matches it.
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m1. System context (C4 level 1)[0m
+
+  [90m╭─ [0m[3;90mmermaid[0m[90m ────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0mC4Context                                                               [90m │[0m
+  [90m│ [0m  title harbor system context                                           [90m │[0m
+  [90m│ [0m  Person(admin, "Team admin", "Configures sources, schedules and retenti[90m │[0m
+  [90m│ ↳ [0mon; restores files")                                                  [90m │[0m
+  [90m│ [0m  Person(member, "Team member", "Browses snapshots and restores their ow[90m │[0m
+  [90m│ ↳ [0mn files")                                                             [90m │[0m
+  [90m│ [0m  System(harbor, "harbor", "Schedules backups, stores deduplicated chunk[90m │[0m
+  [90m│ ↳ [0ms, serves restores")                                                  [90m │[0m
+  [90m│ [0m  System_Ext(store, "Object store", "S3-compatible bucket holding encryp[90m │[0m
+  [90m│ ↳ [0mted chunks")                                                          [90m │[0m
+  [90m│ [0m  System_Ext(idp, "Identity provider", "OpenID Connect sign-in for the w[90m │[0m
+  [90m│ ↳ [0meb console")                                                          [90m │[0m
+  [90m│ [0m  System_Ext(mail, "Mail relay", "SMTP for failure and summary notices")[90m │[0m
+  [90m│ [0m  System_Ext(hosts, "Source hosts", "Laptops and servers running the har[90m │[0m
+  [90m│ ↳ [0mbor agent")                                                           [90m │[0m
+  [90m│ [0m                                                                        [90m │[0m
+  [90m│ [0m  Rel(admin, harbor, "configures, restores", "HTTPS")                   [90m │[0m
+  [90m│ [0m  Rel(member, harbor, "browses, restores", "HTTPS")                     [90m │[0m
+  [90m│ [0m  Rel(harbor, store, "puts and gets chunks", "S3 API")                  [90m │[0m
+  [90m│ [0m  Rel(harbor, idp, "verifies sign-ins", "OIDC")                         [90m │[0m
+  [90m│ [0m  Rel(harbor, mail, "sends notices", "SMTP")                            [90m │[0m
+  [90m│ [0m  Rel(hosts, harbor, "uploads chunk lists and new chunks", "HTTPS, mTLS"[90m │[0m
+  [90m│ ↳ [0m)                                                                     [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m2. Containers (C4 level 2)[0m
+
+  [90m╭─ [0m[3;90mmermaid[0m[90m ────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0mC4Container                                                             [90m │[0m
+  [90m│ [0m  title harbor containers                                               [90m │[0m
+  [90m│ [0m  Person(admin, "Team admin")                                           [90m │[0m
+  [90m│ [0m  Container_Boundary(core, "harbor (one Go module, three binaries)") {  [90m │[0m
+  [90m│ [0m    Container(api, "harbor-api", "Go, HTTP", "Console API, agent API, si[90m │[0m
+  [90m│ ↳ [0mgn-in, restores")                                                     [90m │[0m
+  [90m│ [0m    Container(sched, "harbor-scheduler", "Go, long-lived", "Turns schedu[90m │[0m
+  [90m│ ↳ [0mles into jobs, retries, retention sweeps")                            [90m │[0m
+  [90m│ [0m    Container(web, "Console", "TypeScript, static", "Sources, schedules,[90m │[0m
+  [90m│ ↳ [0m snapshots, restores")                                                [90m │[0m
+  [90m│ [0m    ContainerDb(meta, "Metadata DB", "PostgreSQL 16", "Sources, snapshot[90m │[0m
+  [90m│ ↳ [0ms, chunk index, jobs, audit log")                                     [90m │[0m
+  [90m│ [0m    ContainerQueue(queue, "Job queue", "PostgreSQL table, SKIP LOCKED", [90m │[0m
+  [90m│ ↳ [0m"Pending and running jobs")                                           [90m │[0m
+  [90m│ [0m  }                                                                     [90m │[0m
+  [90m│ [0m  Container(agent, "harbor-agent", "Go, per host", "Walks files, chunks,[90m │[0m
+  [90m│ ↳ [0m encrypts, uploads")                                                  [90m │[0m
+  [90m│ [0m  System_Ext(store, "Object store")                                     [90m │[0m
+  [90m│ [0m  Lay_R(api, sched)                                                     [90m │[0m
+  [90m│ [0m                                                                        [90m │[0m
+  [90m│ [0m  Rel(admin, web, "uses", "HTTPS")                                      [90m │[0m
+  [90m│ [0m  Rel(web, api, "JSON over HTTPS")                                      [90m │[0m
+  [90m│ [0m  Rel(agent, api, "chunk lists, uploads", "HTTPS, mTLS")                [90m │[0m
+  [90m│ [0m  Rel(api, meta, "reads and writes", "SQL")                             [90m │[0m
+  [90m│ [0m  Rel(sched, queue, "enqueues, claims", "SQL")                          [90m │[0m
+  [90m│ [0m  Rel(api, store, "presigned URLs", "S3 API")                           [90m │[0m
+  [90m│ [0m  Rel(agent, store, "puts chunks", "S3 API, presigned")                 [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m3. Components[0m
+
+  [2m### [0m[1;96m3.1 harbor-api[0m
+
+  The only process that accepts traffic from outside. It is stateless: every
+  request reads and writes the metadata database, so any number of copies can
+  run behind a load balancer.
+
+  Responsibilities:
+
+  [90m• [0mConsole API: sources, schedules, retention policies, snapshots, restores,
+    users.
+  [90m• [0mAgent API: registration, chunk-list negotiation, upload URLs, job status.
+  [90m• [0mSign-in: OpenID Connect code flow; sessions are signed cookies with a
+    12-hour lifetime.
+  [90m• [0mRestores: builds a restore plan, hands out presigned download URLs, never
+    streams chunk bytes itself.
+  [90m• [0mAudit: every change to a source, schedule, policy or user is appended to
+    the audit log.
+
+  [90m╭─ [0m[3;90mts[0m[90m ─────────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0m[35mexport[0m [35minterface[0m [36mSource[0m {                                               [90m │[0m
+  [90m│ [0m  id: [36mstring[0m;                 [2m// ULID[0m                                   [90m │[0m
+  [90m│ [0m  name: [36mstring[0m;               [2m// unique per team[0m                        [90m │[0m
+  [90m│ [0m  host: [36mstring[0m;               [2m// the agent's registered host name[0m       [90m │[0m
+  [90m│ [0m  paths: [36mstring[0m[];            [2m// absolute paths to back up[0m              [90m │[0m
+  [90m│ [0m  exclude: [36mstring[0m[];          [2m// glob patterns, matched against the path[0m[90m │[0m
+  [90m│ ↳ [0m[2m below each root[0m                                                      [90m │[0m
+  [90m│ [0m  schedule: [36mstring[0m;           [2m// cron expression in the team's time zone[0m[90m │[0m
+  [90m│ [0m  retention: [36mRetentionPolicy[0m;                                           [90m │[0m
+  [90m│ [0m  paused: [36mboolean[0m;                                                      [90m │[0m
+  [90m│ [0m}                                                                       [90m │[0m
+  [90m│ [0m                                                                        [90m │[0m
+  [90m│ [0m[35mexport[0m [35minterface[0m [36mRetentionPolicy[0m {                                      [90m │[0m
+  [90m│ [0m  hourly: [36mnumber[0m;             [2m// keep the last N hourly snapshots[0m       [90m │[0m
+  [90m│ [0m  daily: [36mnumber[0m;                                                        [90m │[0m
+  [90m│ [0m  weekly: [36mnumber[0m;                                                       [90m │[0m
+  [90m│ [0m  monthly: [36mnumber[0m;                                                      [90m │[0m
+  [90m│ [0m  minimumDays: [36mnumber[0m;        [2m// never delete a snapshot younger than th[0m[90m │[0m
+  [90m│ ↳ [0m[2mis[0m                                                                    [90m │[0m
+  [90m│ [0m}                                                                       [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [2m### [0m[1;96m3.2 harbor-scheduler[0m
+
+  One active scheduler per deployment, elected with a PostgreSQL advisory
+  lock; a second copy waits on the lock and takes over within five seconds of
+  the first one stopping.
+
+  Responsibilities:
+
+  [90m• [0mTurns each source's cron expression into a [33mbackup[0m job at the right time,
+    skipping a run when the previous one for that source is still going.
+  [90m• [0mRetries a failed job three times with exponential backoff (1, 4 and 16
+    minutes), then marks it failed and sends a notice.
+  [90m• [0mRuns the retention sweep nightly: marks snapshots outside the policy for
+    deletion, then deletes chunks no snapshot references (section 6).
+  [90m• [0mSends a weekly summary per team: snapshots taken, bytes added, failures,
+    the oldest restorable point per source.
+
+  [2m### [0m[1;96m3.3 harbor-agent[0m
+
+  A single static binary per host. It never holds the team's credentials for
+  the object store: it asks the API for presigned URLs per chunk.
+
+  [90m1. [0mWalk the configured paths, skipping excluded patterns, and compare each
+     file's size and modification time with the last snapshot's manifest.
+  [90m2. [0mSplit changed files into content-defined chunks (FastCDC, 512 KB to 8 MB,
+     average 2 MB).
+  [90m3. [0mHash each chunk (BLAKE3) and send the list of hashes to the API, which
+     answers with the hashes it does not have.
+  [90m4. [0mEncrypt only the missing chunks (XChaCha20-Poly1305, a per-team key) and
+     upload them to the presigned URLs.
+  [90m5. [0mSend the snapshot manifest: every file, its metadata, and its ordered
+     chunk hashes.
+
+  [90m┌────────────────────┬────────────────────────────┬───────────────┬────────┐[0m
+  [90m│[0m [1mStep[0m               [90m│[0m [1mNetwork[0m                    [90m│[0m [1mDisk read[0m     [90m│[0m [1mCPU[0m    [90m│[0m
+  [90m├────────────────────┼────────────────────────────┼───────────────┼────────┤[0m
+  [90m│[0m Walk               [90m│[0m none                       [90m│[0m metadata only [90m│[0m low    [90m│[0m
+  [90m│[0m Chunk and hash     [90m│[0m none                       [90m│[0m changed files [90m│[0m high   [90m│[0m
+  [90m│[0m Negotiate          [90m│[0m one request per 10,000     [90m│[0m none          [90m│[0m low    [90m│[0m
+  [90m│[0m                    [90m│[0m chunks                     [90m│[0m               [90m│[0m        [90m│[0m
+  [90m│[0m Encrypt and upload [90m│[0m new chunks only            [90m│[0m new chunks    [90m│[0m medium [90m│[0m
+  [90m│[0m Manifest           [90m│[0m one request                [90m│[0m none          [90m│[0m low    [90m│[0m
+  [90m└────────────────────┴────────────────────────────┴───────────────┴────────┘[0m
+
+  [2m### [0m[1;96m3.4 Console[0m
+
+  A static single-page application served by the API. It holds no secrets and
+  talks only to the console API.
+
+  [90m• [0mSources: list, create, pause, edit paths and exclusions.
+  [90m• [0mSnapshots: a calendar per source, a file browser per snapshot, a diff
+    between two snapshots.
+  [90m• [0mRestores: pick files or folders, choose "download as archive" or "restore
+    to host", follow progress.
+  [90m• [0mSettings: users and roles, notification addresses, retention defaults.
+
+  [2m### [0m[1;96m3.5 Metadata database[0m
+
+  PostgreSQL 16. Every table carries [33mteam_id[0m, and every query filters on it;
+  row-level security enforces the same rule as a second line.
+
+  [90m┌───────────┬─────────────────────┬────────────────────────────────────────┐[0m
+  [90m│[0m [1mTable[0m     [90m│[0m [1mRows (typical team)[0m [90m│[0m [1mNotes[0m                                  [90m│[0m
+  [90m├───────────┼─────────────────────┼────────────────────────────────────────┤[0m
+  [90m│[0m [33msources[0m   [90m│[0m 10–50               [90m│[0m one per backed-up host and path set    [90m│[0m
+  [90m│[0m [33msnapshots[0m [90m│[0m 10,000              [90m│[0m one per completed backup               [90m│[0m
+  [90m│[0m [33mfiles[0m     [90m│[0m 50 million          [90m│[0m one row per file per snapshot,         [90m│[0m
+  [90m│[0m           [90m│[0m                     [90m│[0m partitioned by month                   [90m│[0m
+  [90m│[0m [33mchunks[0m    [90m│[0m 5 million           [90m│[0m hash, size, reference count, stored-at [90m│[0m
+  [90m│[0m [33mjobs[0m      [90m│[0m 100,000             [90m│[0m the queue and its history; finished    [90m│[0m
+  [90m│[0m           [90m│[0m                     [90m│[0m jobs pruned after 90 days              [90m│[0m
+  [90m│[0m [33maudit[0m     [90m│[0m 20,000              [90m│[0m append-only                            [90m│[0m
+  [90m└───────────┴─────────────────────┴────────────────────────────────────────┘[0m
+
+  [2m### [0m[1;96m3.6 Job queue[0m
+
+  A table in the same database, claimed with [33mSELECT … FOR UPDATE SKIP LOCKED[0m,
+  so no extra service is needed. A job has a kind ([33mbackup[0m, [33mrestore[0m, [33msweep[0m,
+  [33mverify[0m), a payload, and the state machine in section 5.
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m4. Contracts[0m
+
+  [2m### [0m[1;96m4.1 Agent API[0m
+
+  All agent calls use mutual TLS; the client certificate is issued at
+  registration and names the host.
+
+  [90m┌────────┬────────────────────────────┬─────────────────┬──────────────────┐[0m
+  [90m│[0m [1mMethod[0m [90m│[0m [1mPath[0m                       [90m│[0m [1mBody[0m            [90m│[0m [1mAnswer[0m           [90m│[0m
+  [90m├────────┼────────────────────────────┼─────────────────┼──────────────────┤[0m
+  [90m│[0m [33mPOST[0m   [90m│[0m [33m/agent/v1/register[0m         [90m│[0m one-time token, [90m│[0m client           [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m host name       [90m│[0m certificate      [90m│[0m
+  [90m│[0m [33mGET[0m    [90m│[0m [33m/agent/v1/jobs[0m             [90m│[0m none            [90m│[0m the next job for [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m                 [90m│[0m this host, or    [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m                 [90m│[0m 204              [90m│[0m
+  [90m│[0m [33mPOST[0m   [90m│[0m [33m/agent/v1/chunks/missing[0m   [90m│[0m up to 10,000    [90m│[0m the hashes not   [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m hashes          [90m│[0m stored           [90m│[0m
+  [90m│[0m [33mPOST[0m   [90m│[0m [33m/agent/v1/chunks/urls[0m      [90m│[0m hashes          [90m│[0m a presigned PUT  [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m                 [90m│[0m URL per hash     [90m│[0m
+  [90m│[0m [33mPOST[0m   [90m│[0m [33m/agent/v1/snapshots[0m        [90m│[0m the manifest    [90m│[0m snapshot id      [90m│[0m
+  [90m│[0m [33mPOST[0m   [90m│[0m [33m/agent/v1/jobs/{id}/status[0m [90m│[0m progress or     [90m│[0m 204              [90m│[0m
+  [90m│[0m        [90m│[0m                            [90m│[0m failure         [90m│[0m                  [90m│[0m
+  [90m└────────┴────────────────────────────┴─────────────────┴──────────────────┘[0m
+
+  [2m### [0m[1;96m4.2 Manifest[0m
+
+  [90m╭─ [0m[3;90mjson[0m[90m ───────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0m{                                                                       [90m │[0m
+  [90m│ [0m  [32m"source"[0m: [32m"01HZX3K8Q4M7V2N9P6R5T1W0YB"[0m,                               [90m │[0m
+  [90m│ [0m  [32m"startedAt"[0m: [32m"2026-10-12T02:00:00Z"[0m,                                  [90m │[0m
+  [90m│ [0m  [32m"finishedAt"[0m: [32m"2026-10-12T02:07:41Z"[0m,                                 [90m │[0m
+  [90m│ [0m  [32m"files"[0m: [                                                            [90m │[0m
+  [90m│ [0m    {                                                                   [90m │[0m
+  [90m│ [0m      [32m"path"[0m: [32m"/srv/projects/notes/todo.md"[0m,                            [90m │[0m
+  [90m│ [0m      [32m"size"[0m: [33m2048[0m,                                                     [90m │[0m
+  [90m│ [0m      [32m"mode"[0m: [33m420[0m,                                                      [90m │[0m
+  [90m│ [0m      [32m"modified"[0m: [32m"2026-10-11T18:22:05Z"[0m,                               [90m │[0m
+  [90m│ [0m      [32m"chunks"[0m: [[32m"b3:7f4c…"[0m, [32m"b3:09aa…"[0m]                                [90m │[0m
+  [90m│ [0m    }                                                                   [90m │[0m
+  [90m│ [0m  ]                                                                     [90m │[0m
+  [90m│ [0m}                                                                       [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [2m### [0m[1;96m4.3 Configuration[0m
+
+  The API and scheduler read one file; every value can be overridden by an
+  environment variable of the same name in upper case with [33mHARBOR_[0m in front.
+
+  [90m╭─ [0m[3;90myaml[0m[90m ───────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0m[94mlisten[0m: [32m":8443"[0m                                                         [90m │[0m
+  [90m│ [0m[94mdatabase[0m:                                                               [90m │[0m
+  [90m│ [0m  [94murl[0m: [32m"postgres://harbor@db.internal/harbor"[0m                           [90m │[0m
+  [90m│ [0m  [94mmax-connections[0m: [33m20[0m                                                   [90m │[0m
+  [90m│ [0m[94mstore[0m:                                                                  [90m │[0m
+  [90m│ [0m  [94mendpoint[0m: [32m"https://s3.example.com"[0m                                    [90m │[0m
+  [90m│ [0m  [94mbucket[0m: [32m"harbor-chunks"[0m                                               [90m │[0m
+  [90m│ [0m  [94mregion[0m: [32m"eu-west-1"[0m                                                   [90m │[0m
+  [90m│ [0m[94moidc[0m:                                                                   [90m │[0m
+  [90m│ [0m  [94missuer[0m: [32m"https://login.example.com"[0m                                   [90m │[0m
+  [90m│ [0m  [94mclient-id[0m: [32m"harbor-console"[0m                                           [90m │[0m
+  [90m│ [0m[94mnotices[0m:                                                                [90m │[0m
+  [90m│ [0m  [94msmtp[0m: [32m"smtp.example.com:587"[0m                                          [90m │[0m
+  [90m│ [0m  [94mfrom[0m: [32m"harbor@example.com"[0m                                            [90m │[0m
+  [90m│ [0m[94mlimits[0m:                                                                 [90m │[0m
+  [90m│ [0m  [94mupload-mb-per-second[0m: [33m50[0m                                              [90m │[0m
+  [90m│ [0m  [94mrestore-parallel[0m: [33m4[0m                                                   [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m5. Job state machine[0m
+
+  [90m╭─ [0m[3;90mmermaid[0m[90m ────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0mstateDiagram-v2                                                         [90m │[0m
+  [90m│ [0m  [*] --> queued                                                        [90m │[0m
+  [90m│ [0m  queued --> claimed: a worker takes it                                 [90m │[0m
+  [90m│ [0m  claimed --> running: agent reports start                              [90m │[0m
+  [90m│ [0m  claimed --> queued: claim expires after 2 minutes                     [90m │[0m
+  [90m│ [0m  running --> uploading: chunks negotiated                              [90m │[0m
+  [90m│ [0m  uploading --> committing: every chunk stored                          [90m │[0m
+  [90m│ [0m  uploading --> retrying: upload fails                                  [90m │[0m
+  [90m│ [0m  running --> retrying: agent reports an error                          [90m │[0m
+  [90m│ [0m  retrying --> queued: backoff elapsed, attempts < 3                    [90m │[0m
+  [90m│ [0m  retrying --> failed: attempts == 3                                    [90m │[0m
+  [90m│ [0m  committing --> done: manifest written                                 [90m │[0m
+  [90m│ [0m  committing --> failed: manifest rejected                              [90m │[0m
+  [90m│ [0m  running --> cancelled: admin cancels                                  [90m │[0m
+  [90m│ [0m  uploading --> cancelled: admin cancels                                [90m │[0m
+  [90m│ [0m  failed --> [*]                                                        [90m │[0m
+  [90m│ [0m  cancelled --> [*]                                                     [90m │[0m
+  [90m│ [0m  done --> [*]                                                          [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  Jobs for different sources run in parallel; two jobs for the same source
+  never do. The cap is [33mlimits.parallel[0m per team (default 3).
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m6. Retention and deletion[0m
+
+  Deletion is two-phase so that a snapshot being written can never lose a
+  chunk it just referenced.
+
+  [90m1. [0m[1mMark.[0m The nightly sweep evaluates each source's policy and marks the
+     snapshots it no longer keeps. Marked snapshots disappear from the console
+     at once but stay restorable by an admin for seven days.
+  [90m2. [0m[1mRelease.[0m After seven days the snapshot's rows are deleted and the
+     reference count of each of its chunks is decremented in the same
+     transaction.
+  [90m3. [0m[1mCollect.[0m Chunks with a zero reference count and a [33mstored_at[0m older than 24
+     hours are deleted from the object store, then from the [33mchunks[0m table. The
+     24-hour margin covers a backup that negotiated a chunk as present just
+     before its count reached zero.
+
+  [90m▌ [0mA chunk is only ever deleted when no snapshot references it [1mand[0m no upload
+  [90m▌ [0mcould have been told it exists. Both conditions are checked in the same
+  [90m▌ [0mtransaction that deletes the row.
+
+  Policy evaluation keeps, for each bucket, the newest snapshot in it:
+
+  [90m╭─ [0m[3;90mbash[0m[90m ───────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0m[2m# Dry-run the sweep for one source and print what it would mark.[0m        [90m │[0m
+  [90m│ [0mharbor-scheduler sweep --source 01HZX3K8Q4M7V2N9P6R5T1W0YB --dry-run \  [90m │[0m
+  [90m│ [0m  | jq -r [32m'.marked[] | [.id, .takenAt, .reason] | @tsv'[0m \               [90m │[0m
+  [90m│ [0m  | column -t                                                           [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m7. Security[0m
+
+  [90m• [0m[1mEncryption.[0m Chunks are encrypted on the host before upload with a per-team
+    key. The key is wrapped by a key derived from the team's recovery
+    passphrase and stored wrapped; the service cannot read chunk contents.
+  [90m• [0m[1mCredentials.[0m Agents never see object-store credentials; presigned URLs
+    expire after 15 minutes and are scoped to one object.
+  [90m• [0m[1mIsolation.[0m Every row carries [33mteam_id[0m; row-level security policies reject a
+    query without the session's team set.
+  [90m• [0m[1mSign-in.[0m OIDC only; no local passwords. Sessions are bound to the user
+    agent and expire after 12 hours.
+  [90m• [0m[1mAudit.[0m Changes to sources, schedules, policies, users and keys are
+    appended to [33maudit[0m, which the application role can insert into but not
+    update or delete.
+
+  Threats considered, and the answer to each:
+
+  [90m┌────────────────────────────┬─────────────────────────────────────────────┐[0m
+  [90m│[0m [1mThreat[0m                     [90m│[0m [1mAnswer[0m                                      [90m│[0m
+  [90m├────────────────────────────┼─────────────────────────────────────────────┤[0m
+  [90m│[0m A stolen agent certificate [90m│[0m Revocable per host; it can only upload      [90m│[0m
+  [90m│[0m                            [90m│[0m chunks and manifests for its own sources    [90m│[0m
+  [90m│[0m A compromised object store [90m│[0m Chunks are encrypted; names are hashes of   [90m│[0m
+  [90m│[0m                            [90m│[0m ciphertext, not plaintext                   [90m│[0m
+  [90m│[0m A malicious team member    [90m│[0m Roles: members restore their own files      [90m│[0m
+  [90m│[0m                            [90m│[0m only; admins are audited                    [90m│[0m
+  [90m│[0m A replayed upload URL      [90m│[0m Single object, 15-minute expiry, content    [90m│[0m
+  [90m│[0m                            [90m│[0m hash checked on commit                      [90m│[0m
+  [90m│[0m Lost recovery passphrase   [90m│[0m Unrecoverable by design; the console says   [90m│[0m
+  [90m│[0m                            [90m│[0m so at setup and asks for a second           [90m│[0m
+  [90m│[0m                            [90m│[0m confirmation                                [90m│[0m
+  [90m└────────────────────────────┴─────────────────────────────────────────────┘[0m
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m8. Performance budgets[0m
+
+  [90m┌─────────────────────────────────────────────┬──────────┬─────────────────┐[0m
+  [90m│[0m [1mMeasure[0m                                     [90m│[0m [1mBudget[0m   [90m│[0m [1mMeasured (v0.3)[0m [90m│[0m
+  [90m├─────────────────────────────────────────────┼──────────┼─────────────────┤[0m
+  [90m│[0m Incremental backup, 200,000 files, 1%       [90m│[0m < 2 min  [90m│[0m 48 s            [90m│[0m
+  [90m│[0m changed                                     [90m│[0m          [90m│[0m                 [90m│[0m
+  [90m│[0m Chunk negotiation, 10,000 hashes            [90m│[0m < 300 ms [90m│[0m 120 ms          [90m│[0m
+  [90m│[0m Restore plan, 50,000 files                  [90m│[0m < 2 s    [90m│[0m 0.9 s           [90m│[0m
+  [90m│[0m Console snapshot list, 10,000 snapshots     [90m│[0m < 200 ms [90m│[0m 85 ms           [90m│[0m
+  [90m│[0m Retention sweep, 50 sources                 [90m│[0m < 5 min  [90m│[0m 1 min 40 s      [90m│[0m
+  [90m└─────────────────────────────────────────────┴──────────┴─────────────────┘[0m
+
+  Budgets are checked by [33mmake bench[0m against a fixture team of 50 sources; a
+  regression of more than 20% fails CI.
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m9. Operations[0m
+
+  Deploying is a container image per binary and one database migration step:
+
+  [90m╭─ [0m[3;90mbash[0m[90m ───────────────────────────────────────────────────────────────────╮[0m
+  [90m│ [0m[94mset[0m -euo pipefail                                                       [90m │[0m
+  [90m│ [0mimage=[32m"registry.example.com/harbor"[0m                                     [90m │[0m
+  [90m│ [0mversion=[32m"$([0mgit[32m describe[0m --tags[32m)"[0m                                        [90m │[0m
+  [90m│ [0mdocker build -t [32m"$[0mimage[32m-api:$[0mversion[32m"[0m -f deploy/api.Dockerfile .        [90m │[0m
+  [90m│ [0mdocker build -t [32m"$[0mimage[32m-scheduler:$[0mversion[32m"[0m -f deploy/scheduler.Dockerfi[90m │[0m
+  [90m│ ↳ [0mle .                                                                  [90m │[0m
+  [90m│ [0mharbor-api migrate --database [32m"$[0mHARBOR_DATABASE_URL[32m"[0m                    [90m │[0m
+  [90m│ [0mkubectl set image deploy/harbor-api api=[32m"$[0mimage[32m-api:$[0mversion[32m"[0m           [90m │[0m
+  [90m│ [0mkubectl set image deploy/harbor-scheduler scheduler=[32m"$[0mimage[32m-scheduler:$[0mv[90m │[0m
+  [90m│ ↳ [0mersion[32m"[0m                                                               [90m │[0m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[0m
+
+  Health checks:
+
+  [90m• [0m[33mGET /healthz[0m answers 200 when the process is up.
+  [90m• [0m[33mGET /readyz[0m answers 200 when the database is reachable and migrations are
+    current.
+  [90m• [0mThe scheduler reports [33mharbor_scheduler_leader 1[0m on its metrics endpoint
+    while it holds the lock.
+
+  Alerts page the on-call admin when a source has had no successful backup for
+  twice its schedule interval, when the queue holds a job older than an hour,
+  or when the object store answers errors for more than five minutes.
+
+  [90m────────────────────────────────────────────────────────────────────────────[0m
+
+  [2m## [0m[1;94m10. Decisions (ADR log)[0m
+
+  Format: short ADRs. Status is one of proposed, accepted, superseded.
+
+  [2m### [0m[1;96mADR-0001: One database for metadata and the queue[0m
+
+  Status: accepted. A separate queue service would be one more thing to run
+  for teams of a few people. [33mSKIP LOCKED[0m handles the load we expect (thousands
+  of jobs a day) with room to spare.
+
+  [2m### [0m[1;96mADR-0002: Content-defined chunking[0m
+
+  Status: accepted. Fixed-size chunks re-upload everything after an insertion
+  near the start of a file. FastCDC keeps chunk boundaries stable across
+  edits.
+
+  [2m### [0m[1;96mADR-0003: Encrypt on the host[0m
+
+  Status: accepted. The service should not be able to read backups. The cost
+  is that a lost passphrase loses the data; the console makes that explicit.
+
+  [2m### [0m[1;96mADR-0004: Presigned URLs instead of proxying uploads[0m
+
+  Status: accepted. Proxying every byte through the API would make it the
+  bottleneck and the most expensive part to run. Presigned URLs keep the API
+  small.
+
+  [2m### [0m[1;96mADR-0005: BLAKE3 for chunk hashes[0m
+
+  Status: accepted. Fast on every platform the agent runs on, with no known
+  weaknesses; SHA-256 was measured three times slower on the reference laptop.
+
+  [2m### [0m[1;96mADR-0006: Advisory lock for scheduler leadership[0m
+
+  Status: accepted. No extra coordination service; failover within five
+  seconds is enough for schedules measured in hours.
+
+  [2m### [0m[1;96mADR-0007: Two-phase deletion[0m
+
+  Status: accepted. Deleting chunks in the same pass that marks snapshots
+  raced with uploads that had just been told a chunk exists (section 6).
+
+  [2m### [0m[1;96mADR-0008: Partition [0m[1;33mfiles[0m[1;96m by month[0m
+
+  Status: accepted. The table grows by tens of millions of rows a year per
+  team. Monthly partitions make retention a partition drop instead of a long
+  delete.
+
+  [2m### [0m[1;96mADR-0009: Static console[0m
+
+  Status: accepted. Server-side rendering would add a runtime for a handful of
+  pages. The console is built once and served by the API.
+
+  [2m### [0m[1;96mADR-0010: OIDC only[0m
+
+  Status: accepted. Local passwords mean password resets, lockouts and breach
+  checks. Every team we target already has an identity provider.
+
+  [2m### [0m[1;96mADR-0011: Mutual TLS for agents[0m
+
+  Status: accepted. Bearer tokens on hosts end up in shell history and support
+  tickets. A certificate per host is revocable and never typed.
+
+  [2m### [0m[1;96mADR-0012: Retry three times, then notify[0m
+
+  Status: accepted. Supersedes the unlimited retries of v0.1. Unlimited
+  retries hid broken hosts for weeks. Three attempts cover transient network
+  failures; anything longer needs a person.
+
+  [2m### [0m[1;96mADR-0013: Weekly summary instead of per-job mail[0m
+
+  Status: accepted. Per-job mail was filtered away within a week by every
+  pilot team. Failures still mail at once; successes are summarised.
+
+  [2m### [0m[1;96mADR-0014: Restore plans before bytes[0m
+
+  Status: proposed. Computing the full plan (files, chunks, sizes) before the
+  first download lets the console show an accurate size and time, and lets a
+  restore resume after an interruption.

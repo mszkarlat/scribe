@@ -1,7 +1,7 @@
 """A scribe process timed from the outside: in a pseudo-terminal, or piped to /dev/null.
 
-Nothing here knows which implementation runs. A frame ends with the synchronised-output
-close (CSI ?2026l), which both the TypeScript and the Rust viewer emit around every paint.
+Nothing here knows which build runs. A frame ends with the synchronised-output
+close (CSI ?2026l), which the viewer emits around every paint.
 """
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 // The explorer without the viewer: the file tree, the pane's keys and rows, what git ignores,
-// and the file list for `p`. Ported from the pure parts of ts/test/explorer.test.ts.
+// and the file list for `p`.
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;

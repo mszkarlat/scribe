@@ -1,0 +1,36 @@
+[*]
+   → queued    
+
+queued
+   → claimed     a worker takes it
+
+claimed
+   → running     agent reports start
+   → queued      claim expires after 2 minutes
+
+running
+   → uploading   chunks negotiated
+   → retrying    agent reports an error
+   → cancelled   admin cancels
+
+uploading
+   → committing  every chunk stored
+   → retrying    upload fails
+   → cancelled   admin cancels
+
+committing
+   → done        manifest written
+   → failed      manifest rejected
+
+retrying
+   → queued      backoff elapsed, attempts < 3
+   → failed      attempts == 3
+
+failed
+   → [*]       
+
+done
+   → [*]       
+
+cancelled
+   → [*]       

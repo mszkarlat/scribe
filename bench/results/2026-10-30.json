@@ -1,718 +1,795 @@
 {
-  "date": "2026-10-29 16:58",
+  "date": "2026-10-30 09:54",
   "machine": "Darwin arm64 arm",
   "quick": false,
-  "runs": 3,
+  "runs": 5,
   "targets": {
-    "ts": "node ts/bin/scribe.js"
+    "scribe": "target/release/scribe"
   },
   "results": {
-    "ts": [
+    "scribe": [
       {
         "bench": "startup",
         "metric": "--version",
         "unit": "ms",
-        "value": 130.89866600057576,
+        "value": 1.6975409962469712,
         "note": ""
       },
       {
         "bench": "piped",
         "metric": "architecture.md: render",
         "unit": "ms",
-        "value": 255.06945899905986,
+        "value": 3.9060000053723343,
         "note": ""
       },
       {
         "bench": "piped",
         "metric": "architecture.md: peak RSS",
         "unit": "MB",
-        "value": 174.03125,
+        "value": 6.09375,
         "note": ""
       },
       {
         "bench": "piped",
         "metric": "markdown 8 MB: render",
         "unit": "ms",
-        "value": 12997.959457999968,
+        "value": 973.3739170042099,
         "note": ""
       },
       {
         "bench": "piped",
         "metric": "markdown 8 MB: peak RSS",
         "unit": "MB",
-        "value": 1705.84375,
+        "value": 748.5625,
         "note": ""
       },
       {
         "bench": "first-paint",
         "metric": "architecture.md: first frame",
         "unit": "ms",
-        "value": 196.89908399959677,
+        "value": 6.26370900135953,
         "note": ""
       },
       {
         "bench": "first-paint",
         "metric": "architecture.md: settled",
         "unit": "ms",
-        "value": 282.5644590011507,
+        "value": 114.2203330018674,
         "note": ""
       },
       {
         "bench": "first-paint",
         "metric": "architecture.md: peak RSS",
         "unit": "MB",
-        "value": 177.171875,
+        "value": 16.703125,
         "note": ""
       },
       {
         "bench": "highlight",
         "metric": "sample.ts 48 KB: first frame",
         "unit": "ms",
-        "value": 173.15354099991964,
+        "value": 5.508291003934573,
         "note": ""
       },
       {
         "bench": "highlight",
         "metric": "sample.ts 48 KB: settled",
         "unit": "ms",
-        "value": 441.1057500001334,
+        "value": 133.58987500396324,
         "note": ""
       },
       {
         "bench": "highlight",
         "metric": "code 512 KB: first frame",
         "unit": "ms",
-        "value": 212.3835419988609,
+        "value": 15.091499997652136,
         "note": ""
       },
       {
         "bench": "highlight",
         "metric": "code 512 KB: settled",
         "unit": "ms",
-        "value": 287.12329200061504,
+        "value": 47.29454200423788,
         "note": ""
       },
       {
         "bench": "scroll",
         "metric": "markdown 4 MB: j median",
         "unit": "ms",
-        "value": 0.08618749961897265,
+        "value": 0.35645849857246503,
         "note": ""
       },
       {
         "bench": "scroll",
         "metric": "markdown 4 MB: j p95",
         "unit": "ms",
-        "value": 367.0830830014893,
+        "value": 57.670583002618514,
         "note": ""
       },
       {
         "bench": "scroll",
         "metric": "markdown 4 MB: G then g, slower",
         "unit": "ms",
-        "value": 0.11041700054192916,
+        "value": 0.3668330027721822,
         "note": ""
       },
       {
         "bench": "search",
         "metric": "markdown 4 MB: / to results",
         "unit": "ms",
-        "value": 148.79383299921756,
+        "value": 196.55049999710172,
         "note": ""
       },
       {
         "bench": "reload",
         "metric": "architecture.md: append to frame",
         "unit": "ms",
-        "value": 89.36691700000665,
+        "value": 32.08900000026915,
         "note": ""
       },
       {
         "bench": "explorer",
         "metric": "repo of 5000 files: first frame",
         "unit": "ms",
-        "value": 212.79745900028502,
+        "value": 18.568917002994567,
         "note": ""
       },
       {
         "bench": "explorer",
         "metric": "repo of 5000 files: settled",
         "unit": "ms",
-        "value": 261.4819169975817,
+        "value": 129.97720899875276,
         "note": ""
       },
       {
         "bench": "explorer",
         "metric": "repo of 5000 files: content search",
         "unit": "ms",
-        "value": 128.11920799867949,
+        "value": 69.22924999526003,
         "note": ""
       },
       {
         "bench": "explorer",
         "metric": "repo of 5000 files: peak RSS",
         "unit": "MB",
-        "value": 207.375,
+        "value": 17.09375,
         "note": ""
       },
       {
         "bench": "diagram",
         "metric": "architecture.md: probe answer to first image",
         "unit": "ms",
-        "value": 300.95170899949153,
+        "value": 59.212042004219256,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 64 KB: first frame",
         "unit": "ms",
-        "value": 234.2530829992029,
+        "value": 11.323750004521571,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 64 KB: settled",
         "unit": "ms",
-        "value": 269.327207999595,
+        "value": 134.82204100000672,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 64 KB: j p95",
         "unit": "ms",
-        "value": 2.3728749984002206,
+        "value": 0.40366699977312237,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 64 KB: peak RSS",
         "unit": "MB",
-        "value": 191.625,
+        "value": 20.015625,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 128 KB: first frame",
         "unit": "ms",
-        "value": 272.54791599989403,
+        "value": 18.116792001819704,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 128 KB: settled",
         "unit": "ms",
-        "value": 320.1008329997421,
+        "value": 149.93916700041154,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 128 KB: j p95",
         "unit": "ms",
-        "value": 2.308499999344349,
+        "value": 0.4345420020399615,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 128 KB: peak RSS",
         "unit": "MB",
-        "value": 218.40625,
+        "value": 30.734375,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 256 KB: first frame",
         "unit": "ms",
-        "value": 365.5004579995875,
+        "value": 31.66800000326475,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 256 KB: settled",
         "unit": "ms",
-        "value": 438.2948749989737,
+        "value": 191.4156670027296,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 256 KB: j p95",
         "unit": "ms",
-        "value": 0.9345830003439914,
+        "value": 0.4072919982718304,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 256 KB: peak RSS",
         "unit": "MB",
-        "value": 304.75,
+        "value": 53.359375,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 512 KB: first frame",
         "unit": "ms",
-        "value": 505.79983300121967,
+        "value": 58.30008300108602,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 512 KB: settled",
         "unit": "ms",
-        "value": 623.4741250009392,
+        "value": 261.82312500168337,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 512 KB: j p95",
         "unit": "ms",
-        "value": 0.8692500014149118,
+        "value": 0.43695800559362397,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 512 KB: peak RSS",
         "unit": "MB",
-        "value": 390.390625,
+        "value": 77.0,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 1 MB: first frame",
         "unit": "ms",
-        "value": 837.3160830014967,
+        "value": 113.15074999583885,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 1 MB: settled",
         "unit": "ms",
-        "value": 1050.2322499996808,
+        "value": 517.8407919956953,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 1 MB: j p95",
         "unit": "ms",
-        "value": 2.408542000921443,
+        "value": 0.4369999951450154,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 1 MB: peak RSS",
         "unit": "MB",
-        "value": 420.46875,
+        "value": 150.4375,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 2 MB: first frame",
         "unit": "ms",
-        "value": 1685.403708001104,
+        "value": 221.141499998339,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 2 MB: settled",
         "unit": "ms",
-        "value": 2085.714208002173,
+        "value": 421.7207499968936,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 2 MB: j p95",
         "unit": "ms",
-        "value": 2.5063339999178424,
+        "value": 0.41537500510457903,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 2 MB: peak RSS",
         "unit": "MB",
-        "value": 740.703125,
+        "value": 288.75,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 4 MB: first frame",
         "unit": "ms",
-        "value": 4272.513374999107,
+        "value": 445.1820829999633,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 4 MB: settled",
         "unit": "ms",
-        "value": 4272.855292001623,
+        "value": 447.1318750001956,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 4 MB: j p95",
         "unit": "ms",
-        "value": 363.13754100046935,
+        "value": 93.1955830019433,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 4 MB: peak RSS",
         "unit": "MB",
-        "value": 1121.328125,
+        "value": 567.46875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 8 MB: first frame",
         "unit": "ms",
-        "value": 12808.736416998727,
+        "value": 892.3851670042495,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 8 MB: settled",
         "unit": "ms",
-        "value": 12809.27016699934,
+        "value": 896.9626250036526,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 8 MB: j p95",
         "unit": "ms",
-        "value": 799.8542079985782,
+        "value": 492.9336670029443,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 8 MB: peak RSS",
         "unit": "MB",
-        "value": 1868.859375,
+        "value": 1108.875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown 16 MB: first frame",
         "unit": "ms",
-        "value": null,
-        "note": "stopped: no b'\\x1b[?2026l' within 30 s"
+        "value": 1777.836916000524,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 16 MB: settled",
+        "unit": "ms",
+        "value": 1777.8976660047192,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 16 MB: j p95",
+        "unit": "ms",
+        "value": 1311.1064999975497,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 16 MB: peak RSS",
+        "unit": "MB",
+        "value": 2049.734375,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 32 MB: first frame",
+        "unit": "ms",
+        "value": 3544.6998749976046,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 32 MB: settled",
+        "unit": "ms",
+        "value": 3544.748415995855,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 32 MB: j p95",
+        "unit": "ms",
+        "value": 3417.980500002159,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 32 MB: peak RSS",
+        "unit": "MB",
+        "value": 3539.34375,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 64 MB: first frame",
+        "unit": "ms",
+        "value": 7403.010166999593,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 64 MB: settled",
+        "unit": "ms",
+        "value": 7403.063875004591,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 64 MB: j p95",
+        "unit": "ms",
+        "value": 7644.9268750002375,
+        "note": ""
+      },
+      {
+        "bench": "sweep",
+        "metric": "markdown 64 MB: peak RSS",
+        "unit": "MB",
+        "value": 5419.46875,
+        "note": ""
       },
       {
         "bench": "sweep",
         "metric": "markdown: largest within budget",
         "unit": "KB",
-        "value": null,
-        "note": "none of the sizes"
+        "value": 1024.0,
+        "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 KB: first frame",
         "unit": "ms",
-        "value": 221.57191700171097,
+        "value": 8.255500004452188,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 KB: settled",
         "unit": "ms",
-        "value": 221.854750001512,
+        "value": 228.95816700474825,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 KB: j p95",
         "unit": "ms",
-        "value": 88.11875000174041,
+        "value": 0.36558399733621627,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 KB: peak RSS",
         "unit": "MB",
-        "value": 244.046875,
+        "value": 33.46875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 128 KB: first frame",
         "unit": "ms",
-        "value": 160.68770899801166,
+        "value": 9.034999995492399,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 128 KB: settled",
         "unit": "ms",
-        "value": 211.9724589974794,
+        "value": 336.3277499956894,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 128 KB: j p95",
         "unit": "ms",
-        "value": 1.4081250010349322,
+        "value": 0.38308300281642005,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 128 KB: peak RSS",
         "unit": "MB",
-        "value": 166.75,
+        "value": 45.765625,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 256 KB: first frame",
         "unit": "ms",
-        "value": 201.7368750020978,
+        "value": 10.199750002357177,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 256 KB: settled",
         "unit": "ms",
-        "value": 263.41958299963153,
+        "value": 37.44229100266239,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 256 KB: j p95",
         "unit": "ms",
-        "value": 1.0420420003356412,
+        "value": 0.34137500188080594,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 256 KB: peak RSS",
         "unit": "MB",
-        "value": 188.53125,
+        "value": 34.75,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 512 KB: first frame",
         "unit": "ms",
-        "value": 211.4360419982404,
+        "value": 14.956749997509178,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 512 KB: settled",
         "unit": "ms",
-        "value": 287.68249999848194,
+        "value": 47.24479099968448,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 512 KB: j p95",
         "unit": "ms",
-        "value": 1.5707080019637942,
+        "value": 0.33333399915136397,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 512 KB: peak RSS",
         "unit": "MB",
-        "value": 234.078125,
+        "value": 46.6875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 1 MB: first frame",
         "unit": "ms",
-        "value": 232.8194590008934,
+        "value": 25.489250001555774,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 1 MB: settled",
         "unit": "ms",
-        "value": 345.91466699930606,
+        "value": 67.66595800581854,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 1 MB: j p95",
         "unit": "ms",
-        "value": 1.3211660007073078,
+        "value": 0.3311670006951317,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 1 MB: peak RSS",
         "unit": "MB",
-        "value": 298.21875,
+        "value": 74.78125,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 2 MB: first frame",
         "unit": "ms",
-        "value": 246.82066700188443,
+        "value": 44.92062499775784,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 2 MB: settled",
         "unit": "ms",
-        "value": 432.85566700069467,
+        "value": 107.25299999467097,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 2 MB: j p95",
         "unit": "ms",
-        "value": 2.348040998185752,
+        "value": 0.34229099401272833,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 2 MB: peak RSS",
         "unit": "MB",
-        "value": 367.484375,
+        "value": 116.53125,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 4 MB: first frame",
         "unit": "ms",
-        "value": 320.73037499867496,
+        "value": 85.5481249964214,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 4 MB: settled",
         "unit": "ms",
-        "value": 620.4183329973603,
+        "value": 188.7662500012084,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 4 MB: j p95",
         "unit": "ms",
-        "value": 0.6134590003057383,
+        "value": 0.320167004247196,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 4 MB: peak RSS",
         "unit": "MB",
-        "value": 437.171875,
+        "value": 192.5625,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 8 MB: first frame",
         "unit": "ms",
-        "value": 463.12570800000685,
+        "value": 165.90912499668775,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 8 MB: settled",
         "unit": "ms",
-        "value": 1035.8024159977504,
+        "value": 350.6262919981964,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 8 MB: j p95",
         "unit": "ms",
-        "value": 0.9551660004945006,
+        "value": 0.3263750040787272,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 8 MB: peak RSS",
         "unit": "MB",
-        "value": 711.46875,
+        "value": 372.5,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 16 MB: first frame",
         "unit": "ms",
-        "value": 724.6810830001778,
+        "value": 332.24725000036415,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 16 MB: settled",
         "unit": "ms",
-        "value": 724.9904999989667,
+        "value": 335.6582909982535,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 16 MB: j p95",
         "unit": "ms",
-        "value": 494.74129200098105,
+        "value": 39.11487499863142,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 16 MB: peak RSS",
         "unit": "MB",
-        "value": 931.75,
+        "value": 703.96875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 32 MB: first frame",
         "unit": "ms",
-        "value": 1315.56512500174,
+        "value": 661.0135410010116,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 32 MB: settled",
         "unit": "ms",
-        "value": 1315.8788330001698,
+        "value": 667.797125002835,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 32 MB: j p95",
         "unit": "ms",
-        "value": 1060.5314579988772,
+        "value": 369.96587500470923,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 32 MB: peak RSS",
         "unit": "MB",
-        "value": 2133.171875,
+        "value": 1221.53125,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 MB: first frame",
         "unit": "ms",
-        "value": 2415.970166999614,
+        "value": 1326.3486659998307,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 MB: settled",
         "unit": "ms",
-        "value": 2416.333749999467,
+        "value": 1339.4470409984933,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 MB: j p95",
         "unit": "ms",
-        "value": 2582.2479579983337,
+        "value": 1034.599332997459,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code 64 MB: peak RSS",
         "unit": "MB",
-        "value": 2576.453125,
+        "value": 2312.1875,
         "note": ""
       },
       {
         "bench": "sweep",
         "metric": "code: largest within budget",
         "unit": "KB",
-        "value": 128.0,
+        "value": 8192.0,
         "note": ""
       }
     ]

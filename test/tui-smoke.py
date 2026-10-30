@@ -464,7 +464,7 @@ if section('navigation'):
     checks['search: n steps to 2/3'] = '/needle 2/3' in screen_rows()[-1]
     key(b'n', 0.2); key(b'n', 0.2)
     checks['search: wraps around to 1/3'] = '/needle 1/3' in screen_rows()[-1] and 'wrapped to the top' in screen_rows()[-1]
-    # black on bright green, bold (TS writes SGR 30;102;1; 38;5;0;48;5;10;1 passes too)
+    # black on bright green, bold (SGR 30;102;1 or 38;5;0;48;5;10;1)
     checks['search: current match highlighted'] = screen_has_style(('black', '000000'), ('brightgreen', '00ff00'), True)
     for k in [b'/', b'N', b'E', b'E', b'D', b'L', b'E', b'\r']: key(k, 0.05)
     drain(0.2)

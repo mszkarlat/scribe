@@ -1,5 +1,5 @@
-// The C4 model of a C4Context / C4Container / C4Component fence, for the text listing. (mmdr
-// draws C4 natively, so the TypeScript translator to a flowchart is not ported.)
+// The C4 model of a C4Context / C4Container / C4Component fence, for the text listing. Images are
+// drawn by mmdr, which reads C4 natively.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum C4Kind {

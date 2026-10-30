@@ -1,4 +1,4 @@
-// The security checklist (PLAN.md §7), a port of the TS `security.test.ts`: what a document, a
+// The security checklist (PLAN.md §7): what a document, a
 // file name or a paste must not be able to do to the terminal, the process or the machine. Each
 // test names the rule; most rules also have unit tests in their own module.
 use std::os::unix::fs::PermissionsExt;

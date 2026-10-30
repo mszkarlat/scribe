@@ -1,4 +1,4 @@
-"""Benchmark inputs: the fixed fixtures in bench/fixtures and files generated to a size.
+"""Benchmark inputs: the test fixtures, a TypeScript sample, and files generated to a size.
 
 Generated files repeat flat content (whole copies of a README or a TypeScript file), so a
 large file measures reading and rendering at scale, not a parser's worst case on deep nesting.
@@ -8,10 +8,10 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures"
-ARCHITECTURE = FIXTURES / "architecture.md"  # 28 KB, three mermaid diagrams: the §6 first-paint file
-MARKDOWN_FILLER = FIXTURES / "filler.md"  # 15 KB README: headings, lists, tables, code fences
-CODE_SAMPLE = FIXTURES / "sample.ts"  # 48 KB TypeScript: the 45 KB highlight case in PLAN.md S3
+TEST_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+ARCHITECTURE = TEST_FIXTURES / "architecture.md"  # three mermaid diagrams: the first-paint file (PLAN.md S1)
+MARKDOWN_FILLER = TEST_FIXTURES / "readme-sample.md"  # a README: headings, lists, tables, code fences
+CODE_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "sample.ts"  # 48 KB TypeScript (PLAN.md S3)
 
 # The word every search looks for; planted once per repeated copy, and in some repo files.
 NEEDLE = "scribeneedle"

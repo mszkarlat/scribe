@@ -8,9 +8,7 @@ usage (from the repo root):
 
 Each --target is NAME=COMMAND, run from the repo root; build first (`cargo build --release`).
 Every benchmark drives the binary as a user would (a pseudo-terminal, keys, files on disk), so
-the same run measures any two builds. The TypeScript implementation it was first compared with
-is at the `archive/ts-reference` tag (`npm run build` in its ts/, then `node ts/bin/scribe.js`);
-its numbers are in bench/results.
+the same run measures any two builds. Results are kept in bench/results.
 
 Benchmarks (see BENCHMARKS for what each measures):
   startup piped first-paint highlight scroll search reload explorer diagram sweep
@@ -153,7 +151,7 @@ def bench_first_paint(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_highlight(target: Target, ctx: Context) -> list[Measurement]:
-    """A code file: first frame, and the highlighted frame (PLAN.md S3). The large one is past the TS 128 KB highlight cap."""
+    """A code file: first frame, and the highlighted frame (PLAN.md S3). The large one is coloured in chunks on the highlight thread."""
     cases = [("sample.ts 48 KB", CODE_SAMPLE), ("code 512 KB", ctx.generated(CODE_SAMPLE, 512 * KB))]
     rows = []
     for label, path in cases:

@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-First release: a terminal markdown reader, one Rust binary with nothing to install. It was first written in TypeScript (kept at the `archive/ts-reference` tag); the Rust port behaves the same and is much faster: start-up 2 ms instead of 115, first screen 6 ms instead of 185, a save on disk shown in 3 ms instead of 67, and markdown files of 16 to 64 MB open in 1 to 4 s where TypeScript could not. Benchmarks are in `bench/results/`.
+First release: a terminal markdown reader, one Rust binary with nothing to install.
 
 - **Reading:** framed code blocks; mermaid diagrams as Kitty images, text listings elsewhere; search with numbered results, outline, link hints, no-wrap mode, mouse selection and copy, `c` to copy the whole file; remembered positions; `e` hands off to `$EDITOR`.
 - **Any file:** non-markdown files are shown whole as code, highlighted in some 200 languages, however large, on a thread of their own.

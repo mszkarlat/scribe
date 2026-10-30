@@ -124,7 +124,7 @@ A flag can only turn a preference off. In `[keys]` a key is one character, `spac
 
 ```
 cargo build --release              # target/release/scribe
-cargo test                         # unit tests, CommonMark/GFM invariants, parity with the TS snapshots, security checklist
+cargo test                         # unit tests, CommonMark/GFM invariants, recorded renders, security checklist
 cargo clippy --all-targets -- -D warnings
 cargo fmt
 test/smoke.sh                      # the viewer in a pseudo-terminal (python3 with pyte)

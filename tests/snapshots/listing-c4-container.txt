@@ -1,0 +1,29 @@
+harbor containers
+
+Team admin  (person)
+harbor-agent  (container, Go, per host)
+  Walks files, chunks, encrypts, uploads
+Object store  (system, external)
+harbor (one Go module, three binaries)  [boundary]
+  harbor-api  (container, Go, HTTP)
+    Console API, agent API, sign-in, restores
+  harbor-scheduler  (container, Go, long-lived)
+    Turns schedules into jobs, retries, retention sweeps
+  Console  (container, TypeScript, static)
+    Sources, schedules, snapshots, restores
+  Metadata DB  (container, db, PostgreSQL 16)
+    Sources, snapshots, chunk index, jobs, audit log
+  Job queue  (container, queue, PostgreSQL table, SKIP LOCKED)
+    Pending and running jobs
+
+Relationships
+  Team admin       → Console  uses [HTTPS]
+  Console          → harbor-api  JSON over HTTPS
+  harbor-agent     → harbor-api  chunk lists, uploads [HTTPS, mTLS]
+  harbor-api       → Metadata DB  reads and writes [SQL]
+  harbor-scheduler → Job queue  enqueues, claims [SQL]
+  harbor-api       → Object store  presigned URLs [S3 API]
+  harbor-agent     → Object store  puts chunks [S3 API, presigned]
+
+Not understood
+  Lay_R(api, sched)

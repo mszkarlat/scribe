@@ -1,5 +1,5 @@
 // Parse a file into a document tree: markdown (through comrak), or source code shown whole as one
-// code block. The tree mirrors the mdast shapes the layout was written against.
+// code block. The tree holds only what the layout needs.
 pub mod read;
 
 use std::path::Path;
@@ -43,7 +43,7 @@ impl FrontMatterKind {
 pub struct ListItem {
     /// A task list item's box: `Some(true)` ticked, `Some(false)` open, `None` for a plain item.
     pub checked: Option<bool>,
-    /// A blank line between two of the item's own blocks (mdast's `spread`).
+    /// A blank line between two of the item's own blocks.
     pub spread: bool,
     pub children: Vec<Block>,
     pub lines: Lines,
@@ -67,8 +67,8 @@ pub enum Block {
         children: Vec<Block>,
         lines: Lines,
     },
-    /// `tight`: no blank line between two items (mdast's `spread`, negated). A blank line inside
-    /// an item spreads only that item, as remark reads it, where CommonMark loosens the whole list.
+    /// `tight`: no blank line between two items. A blank line inside an item spreads only that
+    /// item, where CommonMark loosens the whole list.
     List {
         ordered: bool,
         start: usize,
@@ -178,7 +178,7 @@ pub fn parse_markdown(source: &str) -> Doc {
     Doc { blocks }
 }
 
-/// YAML (`---`) or TOML (`+++`) front matter at the very start, as remark-frontmatter reads it:
+/// YAML (`---`) or TOML (`+++`) front matter at the very start:
 /// an opening fence line, a closing one, the lines between as its value. The body keeps the
 /// front matter's lines as blank ones, so every later line keeps its number.
 fn split_front_matter(source: &str) -> (Option<Block>, String) {
@@ -338,7 +338,7 @@ fn convert_item<'a>(item: &'a AstNode<'a>, depth: usize) -> ListItem {
     }
 }
 
-/// Phrasing content. Adjacent text and soft breaks become one `Text`, as mdast holds them.
+/// Phrasing content. Adjacent text and soft breaks become one `Text`.
 fn convert_inlines<'a>(node: &'a AstNode<'a>, depth: usize) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     for child in node.children() {

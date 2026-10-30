@@ -1,87 +1,55 @@
-// Parity with the TypeScript renderer: every plain snapshot it recorded (tests/snapshots/reference,
-// copied from the TS tests at the archive/ts-reference tag) must come out
-// byte for byte, except the cases in tests/snapshots/accepted/, where the Rust output is the
-// expectation and DIVERGENCES.md says why.
+// Recorded renders: every markdown fixture at three widths, one colour render, a code file and
+// two diagram listings must come out byte for byte as stored in tests/snapshots/.
+// After an intended change, record them again with `SCRIBE_UPDATE_SNAPSHOTS=1 cargo test --test snapshots`
+// and review the diff.
 mod common;
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use common::{fixture_files, read_fixture, render};
 
-/// `exports[`snapshots > NAME @W 1`] = `…`;` entries of a vitest snapshot file, unescaped.
-fn read_vitest_snapshots(path: &str) -> BTreeMap<String, String> {
-    let text = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(path))
-        .expect("snapshot file");
-    let mut out = BTreeMap::new();
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find("exports[`") {
-        rest = &rest[start + "exports[`".len()..];
-        let key_end = rest.find("`] = `").expect("snapshot key");
-        let key = rest[..key_end].to_string();
-        rest = &rest[key_end + "`] = `".len()..];
-        // The value runs to the first backtick not escaped by a backslash.
-        let mut value = String::new();
-        let mut chars = rest.char_indices();
-        let mut end = rest.len();
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' => {
-                    if let Some((_, escaped)) = chars.next() {
-                        value.push(escaped);
-                    }
-                }
-                '`' => {
-                    end = i;
-                    break;
-                }
-                _ => value.push(c),
-            }
-        }
-        rest = &rest[end..];
-        out.insert(key, value);
+fn snapshot_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots")
+}
+
+fn updating() -> bool {
+    std::env::var_os("SCRIBE_UPDATE_SNAPSHOTS").is_some()
+}
+
+/// Compare `actual` with the stored snapshot `name`, or store it when updating.
+/// Returns a description of the mismatch, if any.
+fn check(name: &str, actual: &str) -> Option<String> {
+    let path = snapshot_dir().join(format!("{name}.txt"));
+    if updating() {
+        std::fs::create_dir_all(snapshot_dir()).expect("snapshot dir");
+        std::fs::write(&path, actual).expect("write snapshot");
+        return None;
     }
-    out
-}
-
-/// A string snapshot is stored as `\n"VALUE"\n`.
-fn snapshot_string(stored: &str) -> &str {
-    stored
-        .strip_prefix("\n\"")
-        .and_then(|s| s.strip_suffix("\"\n"))
-        .expect("a string snapshot")
-}
-
-fn accepted_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/accepted")
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "no snapshot {} ({e}); record it with SCRIBE_UPDATE_SNAPSHOTS=1",
+            path.display()
+        )
+    });
+    if actual == expected {
+        return None;
+    }
+    Some(name.to_string())
 }
 
 #[test]
-fn plain_renders_match_the_typescript_snapshots() {
-    let snapshots = read_vitest_snapshots("tests/snapshots/reference/snapshots.snap");
+fn plain_renders_match_the_snapshots() {
     let mut failures = Vec::new();
     let mut checked = 0;
     for name in fixture_files() {
         for width in [40, 80, 120] {
-            let key = format!("snapshots > {name} @{width} 1");
-            let stored = snapshots
-                .get(&key)
-                .unwrap_or_else(|| panic!("no TS snapshot {key}"));
-            let lines = render(&read_fixture(&name), width);
-            let actual: String = lines
+            let actual = render(&read_fixture(&name), width)
                 .iter()
                 .map(|l| l.render(false))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let accepted = accepted_dir().join(format!("{name}@{width}.txt"));
-            let expected = match std::fs::read_to_string(&accepted) {
-                Ok(text) => text,
-                Err(_) => snapshot_string(stored).to_string(),
-            };
             checked += 1;
-            if actual != expected {
-                failures.push(key);
-            }
+            failures.extend(check(&format!("{name}@{width}"), &actual));
         }
     }
     assert!(checked > 0, "no fixtures found");
@@ -92,15 +60,10 @@ fn plain_renders_match_the_typescript_snapshots() {
 }
 
 #[test]
-fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
+fn a_shell_script_is_shown_whole_as_code() {
     use scribe::document::parse_file;
     use scribe::layout::{LayoutOptions, layout};
 
-    let snapshots = read_vitest_snapshots("tests/snapshots/reference/files.snap");
-    let expected = snapshot_string(
-        &snapshots["shell script > keeps comments as comments and lines as they are 1"],
-    )
-    .to_string();
     let source = read_fixture("code/script.sh");
     let doc = parse_file(std::path::Path::new("script.sh"), &source, |ext| {
         ext == "sh"
@@ -109,7 +72,7 @@ fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
         .iter()
         .map(|l| l.render(false))
         .collect();
-    assert_eq!(rows.join("\n"), expected);
+    assert_eq!(check("script.sh@80", &rows.join("\n")), None);
     assert!(!rows.iter().any(|r| r.contains('━')), "no heading rules");
     assert!(
         !rows.iter().any(|r| r.contains(['╭', '╰', '│'])),
@@ -118,30 +81,13 @@ fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
     assert_eq!(rows.iter().filter(|r| r.contains("    git")).count(), 1);
 }
 
-/// Remove SGR sequences.
-fn plain(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(i) = rest.find("\x1b[") {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 2..];
-        let end = after.find('m').map(|m| m + 1).unwrap_or(after.len());
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
 #[test]
-fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
+fn the_colour_render_matches_the_snapshot() {
     use scribe::document::parse_markdown;
     use scribe::highlight::Highlighter;
     use scribe::layout::{Highlighted, LayoutOptions, layout};
     use std::sync::Arc;
 
-    let snapshots = read_vitest_snapshots("tests/snapshots/reference/snapshots.snap");
-    let expected =
-        snapshot_string(&snapshots["snapshots > architecture.md @80 with colour 1"]).to_string();
     let highlighter = Highlighter::new();
     let highlight = |code: &str, lang: &str| -> Option<Highlighted> {
         highlighter.highlight(code, lang)?.ok().map(Arc::new)
@@ -152,26 +98,10 @@ fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
     };
     let lines = layout(&parse_markdown(&read_fixture("architecture.md")), &options);
     let actual: Vec<String> = lines.iter().map(|l| l.render(true)).collect();
-    let expected: Vec<&str> = expected.split('\n').collect();
-    assert_eq!(actual.len(), expected.len());
-    // two-face has no mermaid grammar, so mermaid fences are plain (DIVERGENCES.md): compared as text.
-    let mut in_mermaid = false;
-    for (a, e) in actual.iter().zip(&expected) {
-        if plain(e).contains("╭─ mermaid") {
-            in_mermaid = true;
-        }
-        if in_mermaid {
-            assert_eq!(plain(a), plain(e));
-        } else {
-            assert_eq!(a, e);
-        }
-        if in_mermaid && plain(e).contains('╰') {
-            in_mermaid = false;
-        }
-    }
+    assert_eq!(check("architecture.md@80.colour", &actual.join("\n")), None);
 }
 
-/// The architecture fixture's mermaid fences, in order.
+/// The architecture fixture's mermaid fences, in order: C4 context, C4 container, state.
 fn architecture_fences() -> Vec<String> {
     let text = read_fixture("architecture.md");
     let mut out = Vec::new();
@@ -196,17 +126,17 @@ fn listing_text(source: &str) -> String {
 }
 
 #[test]
-fn diagram_listings_match_the_typescript_snapshots() {
-    let snapshots = read_vitest_snapshots("tests/snapshots/reference/diagram.snap");
+fn diagram_listings_match_the_snapshots() {
     let fences = architecture_fences();
-    let state = snapshot_string(
-        &snapshots["text listings > lists every state transition grouped by source state 1"],
+    assert_eq!(fences.len(), 3, "the fixture has three diagrams");
+    let state = listing_text(&fences[2]);
+    assert_eq!(check("listing-state", &state), None);
+    let c4 = listing_text(&fences[1]);
+    assert_eq!(check("listing-c4-container", &c4), None);
+    assert!(
+        c4.contains("Lay_R(api, sched)"),
+        "unknown macros listed: {c4}"
     );
-    assert_eq!(listing_text(&fences[2]), state);
-    let c4 = snapshot_string(
-        &snapshots["text listings > lists C4 elements by boundary, then relationships, then unknown macros 1"],
-    );
-    assert_eq!(listing_text(&fences[1]), c4);
     let flow = listing_text(
         "graph LR\n  a[Start] --> b{Choice}\n  b -->|yes| c\n  subgraph g[Group]\n    c\n  end",
     );

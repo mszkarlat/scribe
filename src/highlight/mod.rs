@@ -1,7 +1,7 @@
 // Syntax highlighting through syntect (TextMate grammars, from two-face), mapped onto the
 // terminal's 16-colour palette.
 //
-// The trick, as the TypeScript version played it on shiki: a theme whose "colours" are sentinels
+// The trick: a theme whose "colours" are sentinels
 // #01FFCC, where FF is a flag byte (bit 0 = dim) and CC a palette index (0xFF = default colour).
 // syntect does the scope matching; we decode the sentinel into a Style.
 pub mod worker;
@@ -17,8 +17,8 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use crate::style::text::{Segment, Style, seg};
 use crate::style::theme::code;
 
-/// Lines longer than this are shown plain: TextMate grammars are super-linear on crafted input
-/// (one 100 KB java line took 85 s in shiki), so the line cap bounds the work per line.
+/// Lines longer than this are shown plain: TextMate grammars are super-linear on crafted input,
+/// so the line cap bounds the work per line.
 pub const MAX_LINE_CHARS: usize = 2000;
 
 fn sentinel(style: &Style) -> Color {
@@ -45,7 +45,7 @@ fn decode(color: Color, font: FontStyle) -> Style {
     s
 }
 
-/// The scope rules, in the order the TypeScript theme listed them.
+/// The scope rules; the first matching selector wins.
 fn rules() -> Vec<(&'static str, Style, FontStyle)> {
     let none = FontStyle::empty();
     vec![

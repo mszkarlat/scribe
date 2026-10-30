@@ -1,7 +1,4 @@
-// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`shell script > keeps comments as comments and lines as they are 1`] = `
-"
   #!/usr/bin/env bash
   set -euo pipefail
 
@@ -18,8 +15,7 @@ exports[`shell script > keeps comments as comments and lines as they are 1`] = `
 
   install() {
       local name="$1"   # a tab before this line
-      echo "installing \${name}..." && sudo apt-get install -y "$name"
+      echo "installing ${name}..." && sudo apt-get install -y "$name"
   }
 
-  for p in "\${PACKAGES[@]}"; do install "$p"; done"
-`;
+  for p in "${PACKAGES[@]}"; do install "$p"; done
