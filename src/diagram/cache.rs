@@ -52,6 +52,9 @@ fn valid_cells(n: usize) -> bool {
 impl DiagramCache {
     /// `disk` off (`--no-cache`): memory only.
     pub fn new(dir: PathBuf, disk: bool) -> DiagramCache {
+        // A cache folder others can write to (shared, or a symlink planted for it) is not used:
+        // its images go to the terminal as they are.
+        let disk = disk && private_dir(&dir);
         DiagramCache {
             dir,
             disk,
@@ -68,9 +71,8 @@ impl DiagramCache {
         if !self.disk {
             return None;
         }
-        let meta = fs::read(self.dir.join(format!("{key}.json"))).ok()?;
-        let png_path = self.dir.join(format!("{key}.png"));
-        let png = fs::read(&png_path).ok()?;
+        let (meta, _) = read_capped(&self.dir.join(format!("{key}.json")), MAX_META_BYTES)?;
+        let (png, png_file) = read_capped(&self.dir.join(format!("{key}.png")), MAX_PNG_BYTES)?;
         let mut r: Rendered = serde_json::from_slice(&meta).ok()?;
         if !valid_cells(r.cols)
             || !valid_cells(r.rows)
@@ -81,10 +83,9 @@ impl DiagramCache {
             return None;
         }
         r.png = png;
-        // Mark it used, for pruning; a read-only cache is pruned by write time instead.
-        if let Ok(file) = fs::File::options().write(true).open(&png_path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
+        // Mark it used, for pruning, through the file already open (never reopened by name).
+        // Best effort: a cache that cannot be touched is pruned by write time instead.
+        let _ = png_file.set_modified(SystemTime::now());
         self.remember(key, r.clone());
         Some(r)
     }
@@ -112,6 +113,42 @@ impl DiagramCache {
             }
         }
     }
+}
+
+/// The largest metadata file read: a few numbers.
+const MAX_META_BYTES: usize = 4096;
+
+/// The cache folder is this user's alone: a real folder (not a symlink), owned by this user, not
+/// writable by others. A folder not made yet is (it is made 0700).
+fn private_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            // SAFETY: geteuid has no preconditions.
+            let me = unsafe { libc::geteuid() };
+            meta.is_dir() && meta.uid() == me && meta.mode() & 0o022 == 0
+        }
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// A cache file's bytes, if it is a regular file (never a symlink, FIFO or device) of at most
+/// `max` bytes; the open file too.
+fn read_capped(path: &Path, max: usize) -> Option<(Vec<u8>, fs::File)> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    (&file).take(max as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= max).then_some((bytes, file))
 }
 
 /// Keep the disk cache bounded: every width, theme and edit of a diagram adds an image. Leftovers

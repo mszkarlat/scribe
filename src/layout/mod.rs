@@ -524,12 +524,25 @@ fn diagram(value: &str, width: usize, ctx: &Ctx<'_>) -> Vec<CodeRow> {
     };
     if ctx.diagram_text == DiagramText::Listing || failure.is_some() {
         if let Some(listing) = diagram_listing(&source) {
-            let mut lines = listing.lines;
+            // Labels can hold line breaks and tabs (`<br/>`): never sent to the terminal raw.
+            let mut lines: Vec<Vec<Segment>> = listing
+                .lines
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|s| seg(sanitise(&s.text).replace(['\t', '\n', '\r'], " "), &s.style))
+                        .collect()
+                })
+                .collect();
             if let Some(f) = &failure {
                 lines.insert(0, Vec::new());
                 lines.insert(0, vec![seg(f.clone(), &theme::URL)]);
             }
-            return frame_lines(&lines, &format!("{} · text", listing.title), width, true);
+            let title = format!(
+                "{} · text",
+                sanitise(&listing.title).replace(['\t', '\n', '\r'], " ")
+            );
+            return frame_lines(&lines, &title, width, true);
         }
         if let Some(f) = failure {
             // No listing for this type: the (highlighted) source, the error on top so it is not lost.

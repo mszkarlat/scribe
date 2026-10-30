@@ -5,7 +5,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
-use super::files::{FILE_LIMIT, ListError, REPO_VARIABLES, run_git};
+use super::files::{
+    FILE_LIMIT, ListError, MAX_GIT_STDERR, REPO_VARIABLES, is_inside, read_capped_text, reap,
+    run_git,
+};
 
 /// How a file differs from HEAD: modified, added, deleted, renamed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,9 +67,9 @@ pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeLi
     // own config must not run a program, so every filter it names is set to nothing.
     let mut args: Vec<String> = Vec::new();
     for name in filter_names(root, cancel)? {
-        for part in ["clean", "smudge", "process"] {
+        for part in ["clean=", "smudge=", "process=", "required=false"] {
             args.push("-c".into());
-            args.push(format!("filter.{name}.{part}="));
+            args.push(format!("filter.{name}.{part}"));
         }
     }
     args.extend(
@@ -143,23 +146,33 @@ pub fn head_source(root: &Path, head_path: &str) -> Result<String, String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    let stdout = child.stdout.take().ok_or("git has no stdout")?;
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        reap(&mut child);
+        return Err("git has no output pipes".into());
+    };
+    let errors = std::thread::spawn(move || read_capped_text(stderr, MAX_GIT_STDERR));
     // One byte past the cap tells a file over it from one exactly at it, without reading it all.
     let mut bytes = Vec::new();
     let read = stdout
         .take(HEAD_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes);
-    if bytes.len() > HEAD_MAX_BYTES {
-        child.kill().map_err(|e| format!("cannot stop git: {e}"))?;
-        child.wait().map_err(|e| format!("cannot stop git: {e}"))?;
-        return Err("the file in HEAD is over 16 MB".into());
+    if bytes.len() > HEAD_MAX_BYTES || read.is_err() {
+        reap(&mut child);
+        // Its stderr ends with it.
+        let _ = errors.join();
+        return match read {
+            Err(e) => Err(format!("cannot read from git: {e}")),
+            Ok(_) => Err("the file in HEAD is over 16 MB".into()),
+        };
     }
-    read.map_err(|e| format!("cannot read from git: {e}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    let status = child.wait().map_err(|e| format!("cannot run git: {e}"))?;
+    let stderr_text = match errors.join() {
+        Ok(Ok(text)) => text,
+        Ok(Err(e)) => format!("cannot read git's errors: {e}"),
+        Err(_) => "reading git's errors failed".to_string(),
+    };
+    if !status.success() {
+        return Err(stderr_text.trim().to_string());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -194,6 +207,9 @@ pub fn parse_status(entries: &[String], prefix: &str) -> Vec<ChangedFile> {
         let Some(path) = change_path.strip_prefix(prefix) else {
             continue;
         };
+        if !path.ends_with('/') && !is_inside(path) {
+            continue;
+        }
         // A nested repo is listed as its folder, with a trailing slash: not a file.
         if path.is_empty() || path.ends_with('/') {
             continue;

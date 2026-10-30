@@ -398,23 +398,25 @@ fn delivers_a_paste_that_stalled_and_still_discards_the_rest_of_it() {
 }
 
 #[test]
-fn leaves_discard_mode_after_a_quiet_moment_so_keys_are_never_swallowed_for_good() {
+fn a_ctrl_c_ends_discard_mode_so_keys_are_never_swallowed_for_good() {
     let mut d = KeyDecoder::default();
     d.feed(&format!("\x1b[200~{}", "x".repeat(70_000)), 0);
     assert!(d.feed("abc", 100).is_empty());
-    assert_eq!(d.next_expiry(100), Some(2000));
-    assert!(d.expire(2200).is_empty());
-    assert_eq!(kinds(&d.feed("\x03", 2300)), ["c"]);
+    assert_eq!(d.next_expiry(100), None);
+    assert!(d.expire(60_000).is_empty());
+    assert!(d.feed("\x03", 60_100).is_empty());
+    assert_eq!(kinds(&d.feed("j", 60_200)), ["j"]);
 }
 
 #[test]
 fn never_types_the_tail_of_a_paste_that_stalled_twice() {
     let mut d = KeyDecoder::default();
     d.feed(&format!("\x1b[200~{}", "x".repeat(70_000)), 0);
-    // Discard mode times out, then the tail of the paste arrives, ending in its end marker.
-    assert!(d.expire(2100).is_empty());
-    assert!(d.feed("q!rm -rf x\r\x1b[201~", 2200).is_empty());
-    assert_eq!(kinds(&d.feed("j", 2300)), ["j"]);
+    // A long pause, then the tail of the paste arrives in pieces, ending in its end marker.
+    assert!(d.expire(5000).is_empty());
+    assert!(d.feed("q!rm -r", 5100).is_empty());
+    assert!(d.feed("f x\r\x1b[201~", 5200).is_empty());
+    assert_eq!(kinds(&d.feed("j", 5300)), ["j"]);
 }
 
 #[test]
@@ -460,6 +462,27 @@ fn drops_a_runaway_control_sequence_instead_of_holding_it_forever() {
     let mut d = KeyDecoder::default();
     d.feed(&format!("\x1b[{}", "1;".repeat(3000)), 0);
     assert_eq!(d.next_expiry(0), None);
+    // Its rest is skipped up to its final byte, never typed.
+    assert!(d.feed("2;3", 10).is_empty());
+    assert_eq!(kinds(&d.feed("Rj", 20)), ["j"]);
+}
+
+#[test]
+fn never_types_the_rest_of_a_runaway_terminal_string() {
+    let mut d = KeyDecoder::default();
+    d.feed(&format!("\x1b]11;{}", "x".repeat(5000)), 0);
+    assert!(d.feed("!rm -rf x\r", 10).is_empty());
+    assert_eq!(kinds(&d.feed("\x1b\\j", 20)), ["j"]);
+}
+
+#[test]
+fn never_types_the_rest_of_a_reply_whose_wait_ran_out() {
+    let mut d = KeyDecoder::default();
+    assert!(d.feed("\x1b]11;rgb:1e", 0).is_empty());
+    // The main thread was busy: the wait ran out before the rest was read.
+    assert!(d.expire(600).is_empty());
+    assert!(d.feed("1e/1e1e/2e2e\x07", 700).is_empty());
+    assert_eq!(kinds(&d.feed("j", 800)), ["j"]);
 }
 
 // ---- diagram rendering ----
@@ -486,4 +509,75 @@ fn keeps_a_tall_thin_drawing_inside_the_pixel_budget() {
     let w = raster_width(36.0, 36.0, 1_260_000.0);
     assert!(w * (w * 1_260_000.0 / 36.0) <= 16_000_001.0);
     assert_eq!(raster_width(800.0, 800.0, 600.0), 1600.0);
+}
+
+// ---- git output from a hostile repository ----
+
+#[test]
+fn paths_git_prints_never_leave_the_browsed_folder() {
+    use scribe_md::explorer::files::is_inside;
+    use scribe_md::explorer::grep::parse_grep_counts;
+    use scribe_md::explorer::status::parse_status;
+    for bad in ["../../.ssh/config", "/etc/hosts", "a/../../b", "./x", ""] {
+        assert!(!is_inside(bad), "{bad}");
+    }
+    assert!(is_inside("docs/a.md"));
+    let entries = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(parse_status(&entries(&["?? ../../.ssh/config", " M /etc/hosts"]), "").is_empty());
+    let hits = parse_grep_counts(&entries(&["../x.md", "1\nok.md", "2\n"]));
+    let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["ok.md"]);
+}
+
+// ---- the diagram cache ----
+
+#[test]
+fn reads_neither_a_fifo_nor_a_symlink_from_the_cache() {
+    let dir = temp_dir("cache-planted");
+    std::fs::write(
+        dir.join("k.json"),
+        r#"{"cols":1,"rows":1,"width":1,"height":1}"#,
+    )
+    .unwrap();
+    let fifo = std::ffi::CString::new(dir.join("k.png").to_str().unwrap()).unwrap();
+    // SAFETY: a valid path; mkfifo only creates the node.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let started = Instant::now();
+    assert!(DiagramCache::new(dir.clone(), true).get("k").is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "blocked on the FIFO"
+    );
+    std::fs::remove_file(dir.join("k.png")).unwrap();
+    let real = dir.join("real.png");
+    std::fs::write(&real, png(16)).unwrap();
+    std::os::unix::fs::symlink(&real, dir.join("k.png")).unwrap();
+    assert!(DiagramCache::new(dir.clone(), true).get("k").is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn does_not_use_a_cache_folder_others_can_write_to() {
+    let dir = temp_dir("cache-shared");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let entry = Rendered {
+        png: png(16),
+        cols: 1,
+        rows: 1,
+        width: 1,
+        height: 1,
+    };
+    DiagramCache::new(dir.clone(), true)
+        .set("k", &entry)
+        .unwrap();
+    assert!(names(&dir).is_empty(), "wrote into a shared folder");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- the `!` command ----
+
+#[test]
+fn the_output_panel_title_is_one_line() {
+    let title = scribe_md::nav::command::output_title("ls\tx\ny", "cannot follow\nthe cd");
+    assert!(!title.contains(['\t', '\n', '\r']), "{title:?}");
 }

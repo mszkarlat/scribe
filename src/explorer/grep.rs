@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::files::{FILE_LIMIT, ListError, run_git};
+use super::files::{FILE_LIMIT, ListError, is_inside, run_git};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrepHit {
@@ -66,7 +66,7 @@ pub fn parse_grep_counts(entries: &[String]) -> Vec<GrepHit> {
             Some(newline) => (&entry[..newline], Some(entry[newline + 1..].to_string())),
             None => (entry.as_str(), None),
         };
-        if let Some(p) = path.filter(|p| !p.is_empty()) {
+        if let Some(p) = path.filter(|p| is_inside(p)) {
             hits.push(GrepHit {
                 path: p,
                 count: count.parse().unwrap_or(0),

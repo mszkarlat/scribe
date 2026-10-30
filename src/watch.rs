@@ -14,6 +14,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::document::read::{Regular, read_regular};
+
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 const SETTLE: Duration = Duration::from_millis(25);
@@ -185,8 +187,13 @@ pub fn watch_file(
             // The quiet time is over: read.
             due = None;
             settling = false;
-            let source = match std::fs::read(&path) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            // Never read blindly: the file may have been swapped for a FIFO or a device.
+            let read = read_regular(&path, u64::MAX).and_then(|r| match r {
+                Regular::Text { source, .. } => Ok(source),
+                _ => Err(io::Error::other("not a regular file any more")),
+            });
+            let source = match read {
+                Ok(source) => source,
                 // Gone mid-save (renamed away before the new file is written): look once more
                 // before saying it is missing.
                 Err(e) if e.kind() == io::ErrorKind::NotFound && !missing_retried => {

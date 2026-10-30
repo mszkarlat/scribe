@@ -5,8 +5,9 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListedFrom {
@@ -86,6 +87,15 @@ pub fn list_files(root: &Path, cancel: &AtomicBool, limit: usize) -> Result<File
     walk_files(root, limit, cancel)
 }
 
+/// A path git printed, relative to the browsed folder, made only of plain names: a crafted index
+/// can list `../../.ssh/config` or `/etc/hosts`, which must never be joined to the root.
+pub fn is_inside(path: &str) -> bool {
+    !path.is_empty()
+        && std::path::Path::new(path)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Tracked files still on disk and untracked files that are not ignored, as git lists them; None
 /// when `root` is not in a git work tree (or git is not installed). Submodules and nested repos
 /// are left out: they are folders.
@@ -120,7 +130,7 @@ pub fn git_files(
             .map(|(_, p)| p)
             .unwrap_or(entry)
             .to_string();
-        if entry.starts_with(GITLINK_MODE) || gone.contains(&path) {
+        if entry.starts_with(GITLINK_MODE) || gone.contains(&path) || !is_inside(&path) {
             continue;
         }
         // A file in a merge conflict is listed once per stage, one after another.
@@ -130,7 +140,12 @@ pub fn git_files(
         paths.push(path);
     }
     // A nested repo is listed as its folder, with a trailing slash.
-    paths.extend(others.entries.into_iter().filter(|p| !p.ends_with('/')));
+    paths.extend(
+        others
+            .entries
+            .into_iter()
+            .filter(|p| !p.ends_with('/') && is_inside(p)),
+    );
     let partial = staged.partial || others.partial || paths.len() > limit;
     paths.truncate(limit);
     Ok(Some(FileList {
@@ -170,11 +185,71 @@ pub fn ignored_paths(
     for entry in run.entries {
         let path = entry.strip_suffix('/').unwrap_or(&entry).to_string();
         // `./`: the browsed folder (not itself ignored) holds only ignored files, listed too.
-        if path != "." {
+        if path != "." && is_inside(&path) {
             paths.insert(path);
         }
     }
     Ok(Some(paths))
+}
+
+/// The most of git's output read: past it the listing counts as cut short.
+const MAX_GIT_STDOUT: usize = 64 * 1024 * 1024;
+/// The most of git's error output kept (the rest is read and dropped, so git never blocks).
+pub(super) const MAX_GIT_STDERR: usize = 64 * 1024;
+
+/// Kill and wait for a child whose output is no longer wanted: never left a zombie.
+pub(super) fn reap(child: &mut Child) {
+    // Best effort: it may have exited already, and there is nothing to report either way.
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// All of `pipe` read, keeping the first `max` bytes as text.
+pub(super) fn read_capped_text(mut pipe: impl Read, max: usize) -> io::Result<String> {
+    let mut kept = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match pipe.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let room = max.saturating_sub(kept.len());
+        kept.extend_from_slice(&buf[..n.min(room)]);
+    }
+    Ok(String::from_utf8_lossy(&kept).into_owned())
+}
+
+/// NUL-separated entries from `pipe`, at most `limit` of them and `MAX_GIT_STDOUT` bytes: the
+/// entries, what followed the last NUL, and whether the output was cut short.
+fn read_entries(mut pipe: impl Read, limit: usize) -> io::Result<(Vec<String>, Vec<u8>, bool)> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut rest: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    let mut total = 0;
+    loop {
+        let n = match pipe.read(&mut buf) {
+            Ok(0) => return Ok((entries, rest, false)),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total += n;
+        rest.extend_from_slice(&buf[..n]);
+        let mut start = 0;
+        while let Some(nul) = rest[start..].iter().position(|&b| b == 0) {
+            if entries.len() >= limit {
+                return Ok((entries, Vec::new(), true));
+            }
+            entries.push(String::from_utf8_lossy(&rest[start..start + nul]).into_owned());
+            start += nul + 1;
+        }
+        rest.drain(..start);
+        if total > MAX_GIT_STDOUT {
+            return Ok((entries, Vec::new(), true));
+        }
+    }
 }
 
 /// One `git` run's NUL-separated output.
@@ -217,57 +292,57 @@ pub fn run_git(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(ListError::Io(e)),
     };
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| ListError::Git("git has no stderr".into()))?;
-    let errors = std::thread::spawn(move || {
-        let mut text = String::new();
-        stderr.read_to_string(&mut text).map(|_| text)
-    });
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ListError::Git("git has no stdout".into()))?;
-    let mut entries: Vec<String> = Vec::new();
-    let mut rest: Vec<u8> = Vec::new();
-    let mut buf = vec![0u8; 65536];
-    let mut partial = false;
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            child.kill()?;
-            child.wait()?;
-            return Err(ListError::Cancelled);
-        }
-        let n = stdout.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        rest.extend_from_slice(&buf[..n]);
-        while let Some(nul) = rest.iter().position(|&b| b == 0) {
-            if entries.len() >= limit {
-                partial = true;
-                break;
+    let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
+        reap(&mut child);
+        return Err(ListError::Git("git has no output pipes".into()));
+    };
+    let errors = std::thread::spawn(move || read_capped_text(stderr, MAX_GIT_STDERR));
+    // A git working silently (a large repo, or a config pointing at a FIFO) is stopped as soon as
+    // the listing is cancelled, not when it next writes.
+    let done = AtomicBool::new(false);
+    let pid = child.id() as libc::pid_t;
+    let read = std::thread::scope(|scope| {
+        let watchdog = scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) {
+                    // SAFETY: the child is reaped only after this scope ends, so the pid is
+                    // still this child's.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    return;
+                }
+                std::thread::park_timeout(Duration::from_millis(50));
             }
-            entries.push(String::from_utf8_lossy(&rest[..nul]).into_owned());
-            rest.drain(..=nul);
-        }
-        if partial {
-            child.kill()?;
-            break;
-        }
+        });
+        let read = read_entries(stdout, limit);
+        done.store(true, Ordering::SeqCst);
+        watchdog.thread().unpark();
+        read
+    });
+    if cancel.load(Ordering::SeqCst) {
+        reap(&mut child);
+        return Err(ListError::Cancelled);
     }
-    let status = child.wait()?;
-    let stderr_text = errors
-        .join()
-        .map_err(|_| ListError::Git("reading git's errors failed".into()))??;
+    let (mut entries, rest, partial) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            reap(&mut child);
+            return Err(ListError::Io(e));
+        }
+    };
     if partial {
+        reap(&mut child);
+        // stderr ends with the process.
+        let _ = errors.join();
         return Ok(Some(GitRun {
             entries,
             partial: true,
             code: 0,
         }));
     }
+    let status = child.wait()?;
+    let stderr_text = errors
+        .join()
+        .map_err(|_| ListError::Git("reading git's errors failed".into()))??;
     // Output that is not NUL-separated (`check-ignore`'s nothing) arrives as one unterminated entry.
     if !rest.is_empty() && entries.len() < limit {
         entries.push(String::from_utf8_lossy(&rest).into_owned());

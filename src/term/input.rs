@@ -112,9 +112,16 @@ const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 /// A paste still arriving is given this long after its last chunk; then what has arrived is the paste.
 const PASTE_WAIT_MS: u64 = 2000;
-/// Discard mode (the rest of a paste that was cut short) ends after this long with nothing
-/// arriving, so keys are never swallowed for good.
-const DISCARD_QUIET_MS: u64 = 2000;
+
+/// The rest of a control sequence that was dropped (too long, or its wait ran out), skipped up
+/// to its terminator so it is never typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    /// A terminal string (APC, OSC, DCS, PM, SOS): up to BEL or ST; any other ESC ends it too.
+    String,
+    /// A CSI or SS3 sequence: up to its final byte, or an ESC.
+    Csi,
+}
 
 fn ends_with_chars(s: &[char], tail: &[char]) -> bool {
     s.len() >= tail.len() && &s[s.len() - tail.len()..] == tail
@@ -152,13 +159,13 @@ pub struct KeyDecoder {
     utf8_carry: Vec<u8>,
     /// When the sequence now held began.
     since: u64,
-    /// Inside a paste longer than MAX_PASTE: the rest is dropped up to its end marker.
+    /// Inside a paste longer than MAX_PASTE (or one that stalled): the rest is dropped up to its
+    /// end marker, or a Ctrl-C should the terminal never send one.
     discarding: bool,
+    /// The rest of a dropped control sequence, still to skip.
+    skip: Option<Skip>,
     /// When the last chunk arrived: a paste in progress, and discard mode, are timed from here.
     last_feed: u64,
-    /// Discard mode ended on its timer: a paste end marker arriving before any new paste still
-    /// ends that paste, and everything before it is dropped, not typed.
-    late_tail: bool,
 }
 
 impl KeyDecoder {
@@ -201,18 +208,6 @@ impl KeyDecoder {
         let s = std::mem::take(&mut self.buf);
         let mut keys = Vec::new();
         let mut i = 0;
-        if self.late_tail {
-            let end = find_chars(&s, PASTE_END, 0);
-            let start = find_chars(&s, PASTE_START, 0);
-            match (end, start) {
-                (Some(end), start) if start.is_none_or(|start| end < start) => {
-                    self.late_tail = false;
-                    i = end + PASTE_END.chars().count();
-                }
-                (_, Some(_)) => self.late_tail = false,
-                _ => {}
-            }
-        }
         if self.discarding {
             match self.skip_paste(&s, 0) {
                 Some(next) => i = next,
@@ -220,6 +215,21 @@ impl KeyDecoder {
                     self.since = now;
                     return keys;
                 }
+            }
+        }
+        if let Some(kind) = self.skip {
+            match skip_end(&s, 0, kind) {
+                SkipEnd::At(next) => {
+                    self.skip = None;
+                    i = next;
+                }
+                // An ESC at the very end may start the terminator: hold it.
+                SkipEnd::Held(at) => {
+                    self.buf = s[at..].to_vec();
+                    self.since = now;
+                    return keys;
+                }
+                SkipEnd::NotYet => return keys,
             }
         }
         while i < s.len() {
@@ -270,7 +280,8 @@ impl KeyDecoder {
                 }
                 let Some(end) = end else {
                     if s.len() - i > MAX_HELD {
-                        // Runaway: drop it.
+                        // Runaway: drop it, and skip the rest of it as it arrives.
+                        self.skip = Some(Skip::String);
                         i = s.len();
                     }
                     break;
@@ -285,8 +296,9 @@ impl KeyDecoder {
                     j += 1;
                 }
                 if j >= s.len() {
-                    // Incomplete: wait, unless it is runaway.
+                    // Incomplete: wait, unless it is runaway (then the rest of it is skipped).
                     if s.len() - i > MAX_HELD {
+                        self.skip = Some(Skip::Csi);
                         i = s.len();
                     }
                     break;
@@ -349,9 +361,22 @@ impl KeyDecoder {
     /// Skip the rest of an oversized paste. The index after its end marker, or None when the
     /// marker has not arrived: then only a possible start of it is held, and the rest is dropped.
     fn skip_paste(&mut self, s: &[char], from: usize) -> Option<usize> {
-        if let Some(end) = find_chars(s, PASTE_END, from) {
-            self.discarding = false;
-            return Some(end + PASTE_END.chars().count());
+        let end = find_chars(s, PASTE_END, from);
+        // Ctrl-C ends it too, in case the terminal never sends the end marker.
+        let cancel = s[from.min(s.len())..]
+            .iter()
+            .position(|&c| c == '\x03')
+            .map(|p| from + p);
+        match (end, cancel) {
+            (Some(end), cancel) if cancel.is_none_or(|c| end < c) => {
+                self.discarding = false;
+                return Some(end + PASTE_END.chars().count());
+            }
+            (_, Some(cancel)) => {
+                self.discarding = false;
+                return Some(cancel + 1);
+            }
+            _ => {}
         }
         self.discarding = true;
         self.buf = s[s.len() - partial_end(s)..].to_vec();
@@ -365,9 +390,10 @@ impl KeyDecoder {
 
     /// Milliseconds from `now` until `expire` would act on what is held; None when nothing is.
     pub fn next_expiry(&self, now: u64) -> Option<u64> {
-        // A partial end marker held in discard mode is never resolved as a key on its own timer.
-        if self.discarding {
-            return Some((self.last_feed + DISCARD_QUIET_MS).saturating_sub(now));
+        // Discard and skip modes end only on their terminator: a partial one held meanwhile is
+        // never resolved as a key on a timer.
+        if self.discarding || self.skip.is_some() {
+            return None;
         }
         if self.buf.is_empty() {
             return None;
@@ -390,12 +416,6 @@ impl KeyDecoder {
             Some(0) => {}
             _ => return Vec::new(),
         }
-        if self.discarding {
-            self.buf.clear();
-            self.discarding = false;
-            self.late_tail = true;
-            return Vec::new();
-        }
         if self.holds_paste() {
             let start = PASTE_START.chars().count();
             let end = self.buf.len().min(start + MAX_PASTE);
@@ -405,20 +425,64 @@ impl KeyDecoder {
             self.last_feed = now;
             return vec![Key::Paste(pasted)];
         }
-        self.flush()
+        // A sequence whose wait ran out: its rest, arriving later, is skipped, never typed.
+        self.skip = match self.buf.get(1) {
+            Some('_' | ']' | 'P' | '^' | 'X') => Some(Skip::String),
+            Some('[' | 'O') => Some(Skip::Csi),
+            _ => None,
+        };
+        let skip = self.skip;
+        let keys = self.flush();
+        self.skip = skip;
+        keys
     }
 
     /// Resolve what is held now: a lone ESC becomes Escape; anything else is dropped.
     pub fn flush(&mut self) -> Vec<Key> {
         let was = std::mem::take(&mut self.buf);
         let discarding = std::mem::take(&mut self.discarding);
-        self.late_tail = false;
+        self.skip = None;
         if was == ['\x1b'] && !discarding {
             vec![Key::named("escape")]
         } else {
             Vec::new()
         }
     }
+}
+
+/// Where skipping the rest of a dropped sequence ends.
+enum SkipEnd {
+    /// Its terminator ends just before this index.
+    At(usize),
+    /// An ESC at the end of the input, maybe the start of ST: hold from here.
+    Held(usize),
+    /// Not in this input: all of it is skipped.
+    NotYet,
+}
+
+fn skip_end(s: &[char], from: usize, kind: Skip) -> SkipEnd {
+    let mut j = from;
+    while j < s.len() {
+        let c = s[j];
+        if c == '\x1b' {
+            if kind == Skip::String {
+                match s.get(j + 1) {
+                    None => return SkipEnd::Held(j),
+                    Some('\\') => return SkipEnd::At(j + 2),
+                    Some(_) => {}
+                }
+            }
+            // Any other ESC starts something new: decode from there.
+            return SkipEnd::At(j);
+        }
+        match kind {
+            Skip::String if c == '\x07' => return SkipEnd::At(j + 1),
+            Skip::Csi if ('\u{40}'..='\u{7e}').contains(&c) => return SkipEnd::At(j + 1),
+            _ => {}
+        }
+        j += 1;
+    }
+    SkipEnd::NotYet
 }
 
 /// An SGR mouse report body (`<b;x;yM` or `…m`): `Some(None)` for a report that is not used,
@@ -586,7 +650,9 @@ mod tests {
         let mut d = KeyDecoder::default();
         assert!(d.feed("\x1b[1;", 0).is_empty());
         assert!(d.expire(SEQ_WAIT_MS).is_empty());
-        assert_eq!(d.feed("q", SEQ_WAIT_MS + 1), [Key::named("q")]);
+        // Its rest is skipped up to a final byte (here `R`, a late cursor report's end).
+        assert!(d.feed("2R", SEQ_WAIT_MS + 1).is_empty());
+        assert_eq!(d.feed("q", SEQ_WAIT_MS + 2), [Key::named("q")]);
     }
 
     #[test]

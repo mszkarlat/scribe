@@ -80,6 +80,15 @@ enum Event {
     CopyProblem(String),
 }
 
+/// OSC 52 copies up to this size when a clipboard tool takes the copy too, and up to the larger
+/// one when it is the only way.
+const OSC52_WITH_TOOL_MAX_BYTES: usize = 100 * 1024;
+const OSC52_MAX_BYTES: usize = 1024 * 1024;
+
+/// `e` compares the file before and after the editor up to this size; a larger one is edited
+/// without the comparison (and without reading it whole twice).
+const EDIT_COMPARE_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Highlight progress re-lays out the document at most this often, or less often when a layout
 /// is slow (twice its cost), so a big file colouring in never starves the keys.
 const HIGHLIGHT_LAYOUT_EVERY: Duration = Duration::from_millis(100);
@@ -123,6 +132,9 @@ struct InputGate {
     paused: AtomicBool,
     /// The input thread is between a check of `paused` and the end of its read.
     reading: AtomicBool,
+    /// Chunks read and sent, not yet decoded: while any wait, nothing held is expired (the rest
+    /// of a sequence may be among them, behind other events).
+    unread: AtomicUsize,
 }
 
 impl InputGate {
@@ -204,6 +216,7 @@ fn spawn_input(first: File, gate: Arc<InputGate>, events: Sender<Event>) {
                     return;
                 }
                 Ok(n) => {
+                    gate.unread.fetch_add(1, Ordering::SeqCst);
                     if events.send(Event::Input(buf[..n].to_vec())).is_err() {
                         return;
                     }
@@ -513,6 +526,7 @@ impl Session {
             let mut paint = false;
             match rx.recv_timeout(wait) {
                 Ok(Event::Input(bytes)) => {
+                    self.gate.unread.fetch_sub(1, Ordering::SeqCst);
                     let now = Instant::now();
                     let keys = self.decoder.feed_bytes(&bytes, self.ms(now));
                     for key in keys {
@@ -613,7 +627,11 @@ impl Session {
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             let now = Instant::now();
-            let expired = self.decoder.expire(self.ms(now));
+            let expired = if self.gate.unread.load(Ordering::SeqCst) == 0 {
+                self.decoder.expire(self.ms(now))
+            } else {
+                Vec::new()
+            };
             for key in expired {
                 let outcome = self.viewer.handle(&key, now);
                 match self.act(outcome)? {
@@ -1037,10 +1055,10 @@ impl Session {
             let loaded = load_file(&path, u64::MAX, |ext| highlighter.knows_extension(ext));
             loaded.text.then_some(loaded.source)
         } else {
-            let Ok(bytes) = std::fs::read(&path) else {
-                return Ok(());
-            };
-            Some(String::from_utf8_lossy(&bytes).into_owned())
+            match read_regular(&path, u64::MAX) {
+                Ok(Regular::Text { source, .. }) => Some(source),
+                _ => return Ok(()),
+            }
         };
         if source.as_deref() == Some(self.viewer.source()) {
             return Ok(());
@@ -1051,21 +1069,41 @@ impl Session {
     /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
     /// because multiplexers often drop OSC 52.
     fn copy(&mut self, text: &str) -> io::Result<()> {
-        let backend = self.terminal.backend_mut();
-        backend.write_all(osc52(text).as_bytes())?;
-        backend.flush()?;
-        let Some(tool) = clipboard_tool(|key| std::env::var(key).ok()) else {
+        let tool = clipboard_tool(|key| std::env::var(key).ok());
+        // A huge OSC 52 write stalls or cuts off terminals and multiplexers: past a size it is
+        // left to the clipboard tool, and with none the copy is refused.
+        let osc52_max = if tool.is_some() {
+            OSC52_WITH_TOOL_MAX_BYTES
+        } else {
+            OSC52_MAX_BYTES
+        };
+        if text.len() <= osc52_max {
+            let backend = self.terminal.backend_mut();
+            backend.write_all(osc52(text).as_bytes())?;
+            backend.flush()?;
+        }
+        let Some(tool) = tool else {
+            if text.len() > osc52_max {
+                self.viewer.notify(
+                    "too large to copy through the terminal, and no clipboard tool (pbcopy, wl-copy, xclip)",
+                    4000,
+                    Instant::now(),
+                );
+            }
             return Ok(());
         };
         let text = text.to_string();
+        let sent_osc52 = text.len() <= osc52_max;
         let problems = self.events.clone();
         thread::spawn(move || {
             if let Err(problem) = copy_with_tool(&text, &tool) {
+                let note = if sent_osc52 {
+                    format!("{} by OSC 52 only: {problem}", copied_message(&text))
+                } else {
+                    format!("not copied: {problem}")
+                };
                 // Gone only when the viewer has quit, and then there is no one to tell.
-                let _ = problems.send(Event::CopyProblem(format!(
-                    "{} by OSC 52 only: {problem}",
-                    copied_message(&text)
-                )));
+                let _ = problems.send(Event::CopyProblem(note));
             }
         });
         Ok(())
@@ -1086,9 +1124,13 @@ impl Session {
         if self.viewer.browsing() {
             return self.reload_browsed(path, now);
         }
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let source = String::from_utf8_lossy(&bytes).into_owned();
+        // Never read blindly: the path may have been swapped for a FIFO or a device.
+        let read = read_regular(&path, u64::MAX).and_then(|r| match r {
+            Regular::Text { source, .. } => Ok(source),
+            _ => Err(io::Error::other("not a regular file")),
+        });
+        match read {
+            Ok(source) => {
                 let doc = self.parse(&path, &source);
                 if let Some(w) = &self.watcher {
                     w.prime(&source);
@@ -1136,9 +1178,11 @@ impl Session {
             self.viewer.notify(why, NOTE_MS, now);
             return Ok(Flow::Go { paint: true });
         };
-        // Never read blindly: browse mode can show a FIFO or a device as a notice.
-        let before = match read_regular(&path, u64::MAX) {
+        // Never read blindly: browse mode can show a FIFO or a device as a notice. A huge file is
+        // edited without comparing it before and after.
+        let before = match read_regular(&path, EDIT_COMPARE_MAX_BYTES) {
             Ok(Regular::Text { source, .. }) => Some(source),
+            Ok(Regular::Large { .. }) => None,
             Ok(_) => {
                 self.viewer
                     .notify("not a regular file: nothing to edit", NOTE_MS, now);
@@ -1160,7 +1204,7 @@ impl Session {
 
         self.hand_over()?;
         let exit = run_in_terminal("sh", &cmd.argv, None);
-        let after = match read_regular(&path, u64::MAX) {
+        let after = match read_regular(&path, EDIT_COMPARE_MAX_BYTES) {
             Ok(Regular::Text { source, .. }) => Some(source),
             _ => None,
         };

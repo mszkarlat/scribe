@@ -3,6 +3,7 @@
 // command, so a file named `x; rm -rf ~` is only ever a value.
 use std::collections::VecDeque;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -93,19 +94,30 @@ impl RunningCommand {
     }
 }
 
-/// A file name for the shell's folder report that no other run picks.
-fn report_path() -> PathBuf {
+/// The file the shell reports its last folder in: made here, exclusively and readable by this
+/// user only, so nothing planted at its name (a symlink, a FIFO, another user's file) is used,
+/// and the shell only writes into it.
+fn create_report() -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!(
+    let path = std::env::temp_dir().join(format!(
         "scribe-folder-{}-{nanos:x}-{n}",
         std::process::id()
-    ))
+    ));
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    Ok(path)
 }
+
+/// The most a folder report is read: a path.
+const MAX_REPORT_BYTES: u64 = 64 * 1024;
 
 /// The last `MAX_OUTPUT_BYTES` of what both pipes wrote, in arrival order.
 #[derive(Default)]
@@ -153,15 +165,22 @@ fn drain(
     })
 }
 
-/// The folder the shell wrote on exit, and the file removed; None when it wrote none.
+/// The folder the shell wrote on exit, and the file removed; None when it wrote none. Read as
+/// bytes, never through a symlink: a folder name need not be UTF-8.
 fn take_report(path: &Path) -> io::Result<Option<PathBuf>> {
-    let folder = match std::fs::read_to_string(path) {
-        Ok(folder) => folder,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
+    use std::os::unix::ffi::OsStrExt;
+    let opened = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path);
+    let mut bytes = Vec::new();
+    let read = opened.and_then(|f| f.take(MAX_REPORT_BYTES).read_to_end(&mut bytes));
     std::fs::remove_file(path)?;
-    Ok((!folder.is_empty()).then(|| PathBuf::from(folder)))
+    read?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes))))
 }
 
 /// Wait for the shell and its pipes, then gather the result.
@@ -218,7 +237,7 @@ pub fn run_command(
     oldpwd: Option<&Path>,
     deliver: impl FnOnce(Result<CommandResult, String>) + Send + 'static,
 ) -> io::Result<RunningCommand> {
-    let report = report_path();
+    let report = create_report()?;
     // bash as sh drops an OLDPWD it inherits, so it is set by the script, from a variable of its own.
     let set_old = if oldpwd.is_some() {
         "OLDPWD=$scribe_oldpwd; "
@@ -228,7 +247,7 @@ pub fn run_command(
     // Kept in shell variables and the exported ones unset: the command's programs never see them.
     // All on one line with the command, so the shell's error messages keep saying "line 1".
     let prelude = format!(
-        "scribe_r=$scribe_report; {set_old}unset scribe_report scribe_oldpwd; trap 'printf %s \"$PWD\" > \"$scribe_r\"' EXIT; "
+        "scribe_r=$scribe_report; {set_old}unset scribe_report scribe_oldpwd; trap 'printf %s \"$PWD\" >| \"$scribe_r\"' EXIT; "
     );
     let mut shell = Command::new("sh");
     shell
@@ -254,7 +273,14 @@ pub fn run_command(
             Ok(())
         });
     }
-    let mut child = shell.spawn()?;
+    let mut child = match shell.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            // Best effort: the error to report is the spawn's.
+            let _ = std::fs::remove_file(&report);
+            return Err(e);
+        }
+    };
     let group = child.id() as i32;
     let captured = Arc::new(Mutex::new(Captured::default()));
     let mut readers = Vec::new();
@@ -332,7 +358,11 @@ pub fn prompt_status(text: &str, matches: &[String], running: bool, cols: usize)
 
 /// The output panel's title: the command and how it ended.
 pub fn output_title(command: &str, status: &str) -> String {
-    format!("$ {}  ({status}; any key closes)", sanitise(command))
+    format!(
+        "$ {}  ({}; any key closes)",
+        one_line(command),
+        one_line(status)
+    )
 }
 
 /// The output panel's rows, for a box over the whole window: the title, then the last lines that
