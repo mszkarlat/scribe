@@ -6,6 +6,8 @@ jobs:
   rust:
     runs-on: ${{ matrix.os }}
     strategy:
+      # Both systems report, even when one fails.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:

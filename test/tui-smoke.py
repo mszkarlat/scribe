@@ -452,6 +452,7 @@ if section('navigation'):
     r = row_of('Alpha line')
     time.sleep(0.45)
     mouse(0, col + 1, r + 1); mouse(0, col + 1, r + 1, True); mouse(0, col + 1, r + 1); mouse(0, col + 1, r + 1, True)
+    drain(0.3)                                         # a slow machine: let the copy arrive
     checks['selection: double click copies the word'] = copies()[-1:] == ['Alpha']
     key(b'\x1b', 0.2)                                # Esc clears the selection, does not quit
 
