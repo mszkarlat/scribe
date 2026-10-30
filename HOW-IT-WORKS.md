@@ -1,0 +1,313 @@
+# How scribe works
+
+A guided tour of how scribe runs, one diagram at a time, in the order things happen. `ARCHITECTURE.md` maps the modules and cross-cutting invariants; this document traces the control and data flow between them. Every diagram is a mermaid fence, so `scribe HOW-IT-WORKS.md` renders them directly.
+
+Names in `code` refer to Rust items in `src/`: `ui::run` is `src/ui/run.rs`, `Viewer::handle` is a method in `src/ui/viewer/mod.rs`, and so on.
+
+## 1. From the command line to a mode
+
+`main.rs` parses command-line arguments first, right after checking for the internal `--render-diagram` worker flag. One-shot flags return before the normal startup path loads `config.toml`. On a normal run, `config.toml` is loaded before any document is read or the viewer touches the terminal; any syntax error or unknown setting stops scribe with exit status 2 rather than being ignored.
+
+```mermaid
+flowchart TD
+    A[scribe args] --> B{parse_args}
+    B -->|help, version, config, health| Z[run command and exit]
+    B -->|normal run| E[load config.toml]
+    E -->|invalid config| X[exit 2, naming the file]
+    E -->|valid or absent| F{what to show}
+    F -->|folder| G[browse mode]
+    F -->|file or stdin| H[read and parse]
+    H -->|stdout is not a tty| I[lay out, print, exit]
+    H -->|stdout is a tty| J[viewer]
+    G --> J
+```
+
+`--config` creates `config.toml` from the commented template if the file does not exist, skips loading it so a broken config can still be repaired, and opens it in `$VISUAL` or `$EDITOR` (`vi` by default). `--health` validates `config.toml`, checks external tools and diagram fonts, briefly enters raw mode to probe terminal capabilities, and exits with status 1 if `config.toml` is invalid. Neither flag starts the viewer.
+
+Preference flags only turn settings off: `--no-mouse` overrides `mouse = true` in `config.toml`, while `mouse = false` in `config.toml` keeps mouse support off (`watch`, `restore`, and `images` merge the same way).
+
+## 2. The rendering pipeline
+
+In the viewer, a document crosses four stages from raw bytes to terminal output. The first three stages build plain data values with no terminal I/O, so each is unit-tested on its own; `ui::paint` writes the resulting `Frame` to stdout through `ratatui` in one synchronised update.
+
+```mermaid
+flowchart LR
+    A[raw bytes] --> B[sanitise]
+    B --> C[parse: comrak or bare code]
+    C --> D[Doc tree]
+    D --> E[layout at target width]
+    E --> F[Line rows]
+    F --> G[Viewer state]
+    G --> H[Frame]
+    H --> I[ratatui, one sync update]
+```
+
+- **sanitise** (`style::text::sanitise`) strips ASCII control characters (except `\n` and `\t`), DEL, C1 control codes, bidirectional overrides and isolates, and the Kitty image placeholder character, so document text can never inject terminal escape sequences.
+- **parse** (`document`) splits off front matter and parses markdown into a `Doc` tree with comrak, recording each block's 1-based source line range. Non-markdown files become a `Doc` with one bare code block: one `Line` per source line before soft-wrapping (when `wrap` is on, long lines wrap onto `↳ ` continuation rows).
+- **layout** (`layout`) turns a `Doc` into `Vec<Line>` for a target column width. It wraps paragraphs, frames code blocks, fits tables, places footnotes at the end, and queries two injected callbacks: syntax-highlighted rows for code blocks, and image status for mermaid fences.
+- A **Line** holds styled text segments plus navigation metadata: source line range, block id, line kind, heading level and text, link cell ranges, code cell range, and no-wrap horizontal scroll offset.
+- A **Frame** holds the visible body rows and the status bar row produced by `Viewer`; `ui::paint` converts them into `ratatui` buffer cells and flushes them inside a synchronised update (`CSI ?2026h` ... `?2026l`).
+
+Piped output (stdout not a terminal) stops after `layout` and writes the rendered lines directly to stdout.
+
+## 3. One thread owns everything
+
+The main thread in `ui::run` owns the terminal and `Viewer`. Background threads (and a thread supervising the diagram worker process) run blocking or CPU-heavy work and send results back as `Event` values over one `mpsc` channel. Because only the main thread mutates `Viewer`, viewer state needs no locks.
+
+```mermaid
+flowchart LR
+    T[input thread: Input] --> Q((event channel))
+    S[signal thread: Resize, Terminate] --> Q
+    W[watcher thread: Watch] --> Q
+    H[highlight thread: Highlight] --> Q
+    G[listings: Files, Changes, Grep, Base] --> Q
+    D[diagram worker thread: Diagram] --> Q
+    C[command thread: CommandDone] --> Q
+    Q --> M[main thread event loop]
+    M --> V[Viewer]
+    M --> P[paint]
+```
+
+Listing threads also emit `Ignored` (paths ignored by git, dimmed in the explorer), and clipboard copies spawn a short-lived thread that emits `CopyProblem` if the platform clipboard tool fails.
+
+The event loop waits on the channel with a timeout set to the earliest upcoming deadline: a held sequence or stalled paste in `KeyDecoder`, a `Viewer` timer (status note expiry, change-flash expiry, edge-drag scroll tick, or debounced `git grep`), a throttled highlight re-layout, or the terminal probe deadline. After handling an event and any due timers, it starts any background jobs `Viewer` queued and paints at most once.
+
+## 4. The life of a key press
+
+Input bytes are read from scribe's own non-blocking `/dev/tty` descriptor rather than stdin, so piped markdown on stdin and interactive input never mix. `KeyDecoder` decodes that stream on the main thread because terminal replies (colours, cell size, graphics support, device attributes) arrive on the same descriptor and must never become key presses.
+
+```mermaid
+sequenceDiagram
+    participant TTY as /dev/tty
+    participant IN as input thread
+    participant LOOP as event loop
+    participant DEC as KeyDecoder
+    participant V as Viewer
+    TTY->>IN: raw bytes
+    IN->>LOOP: Event Input
+    LOOP->>DEC: feed bytes
+    DEC-->>LOOP: Key variants or Reply
+    LOOP->>V: handle input Key
+    V-->>LOOP: Outcome
+    LOOP->>LOOP: act on Outcome
+    LOOP->>LOOP: start queued jobs, paint once
+```
+
+- A **Reply** goes only to the capability probe, never to `Viewer`. All other `Key` variants—key presses, mouse clicks and drags, scroll-wheel ticks, and bracketed pastes—go to `Viewer::handle`.
+- An **Outcome** tells the event loop what `Viewer` needs from outside: paint, ignore, quit, reload the file, open the editor, copy text to the clipboard, open an external link, select a browsed file, list files for the finder, run a `!` command, or open a shell.
+- Escape sequences split across reads are held until the remaining bytes arrive (and never expired while unread input chunks wait in the channel). A lone `ESC` becomes `Escape` after 50 ms. Any other unfinished sequence held past 500 ms—or exceeding 4 KB—is dropped, and its trailing bytes are skipped up to its terminator (or a new `ESC`), never typed.
+
+`KeyDecoder` state transitions for bracketed pastes and dropped sequences:
+
+```mermaid
+flowchart TD
+    N[Normal: decode keys and replies] -->|paste start| P[Pasting: buffer up to 64 KB]
+    P -->|paste end: emit Paste| N
+    P -->|over 64 KB or 2 s stall: emit prefix| D[Discarding rest of paste]
+    D -->|paste end or Ctrl-C| N
+    N -->|over 4 KB or 500 ms timeout| S[Skipping rest of sequence]
+    S -->|terminator or new ESC| N
+```
+
+## 5. Starting the viewer
+
+`run_viewer` paints the first frame before querying terminal capabilities, so a slow terminal or SSH link never delays startup. On that first frame, mermaid fences are laid out as framed source code.
+
+```mermaid
+sequenceDiagram
+    participant R as run_viewer
+    participant V as Viewer
+    participant T as terminal
+    R->>T: raw mode, alternate screen
+    R->>V: build initial layout
+    R->>T: paint first frame
+    R->>T: probe graphics, cell size, colours, DA1
+    T-->>R: replies ending with DA1
+    R->>V: apply background and diagram mode
+    R->>T: repaint with tint, listings or images
+```
+
+The probe ends with Primary Device Attributes (DA1) as a sentinel. If DA1 does not arrive within 400 ms, the probe finishes with what it has: without Kitty graphics confirmed, mermaid fences switch from framed source to structured text listings. Late replies that arrive afterward are settled after a brief quiet spell (or a late DA1) and still turn images and the explorer's darker background tint on.
+
+## 6. Live reload
+
+When an editor or external tool saves the watched file, scribe reloads it in place, keeps the reader on the same content, and marks changed rows in the gutter.
+
+```mermaid
+sequenceDiagram
+    participant E as editor
+    participant FS as file system
+    participant W as watcher thread
+    participant L as event loop
+    participant V as Viewer
+    E->>FS: save
+    FS-->>W: notify event
+    W->>W: debounce 25 to 200 ms
+    W->>FS: read_regular
+    W->>L: Event Watch with generation and text
+    L->>L: drop stale watcher generation
+    L->>V: apply_content
+    V->>V: diff lines against shown text
+    V->>V: re-layout and restore reading anchor
+    V->>V: mark and flash changed rows
+```
+
+- The **reading anchor** (`nav::anchor`) records the 1-based source line and row offset at the top of the viewport. After a re-layout, `Viewer` restores the top row to the same content (or jumps to the bottom in follow mode `F`, or to the change in jump mode `z`).
+- Atomic rename saves (such as `vim`'s) briefly remove or replace the file. Watching both the file and its parent folder catches the replacement, and if `read_regular` sees `NotFound` mid-save, the watcher retries once after 200 ms before reporting the file missing.
+- Writes whose content matches what is already on screen are ignored. An empty read of a non-empty file is retried once after 150 ms so truncate-then-write editors do not flash blank.
+
+## 7. Syntax highlighting
+
+Syntax highlighting runs on a dedicated thread so grammars never block key handling. Layout never waits for it: uncached lines of a code block are drawn plain first and recoloured as highlighted chunks arrive.
+
+```mermaid
+sequenceDiagram
+    participant V as Viewer layout
+    participant HL as Highlights cache
+    participant TH as highlight thread
+    participant L as event loop
+    V->>HL: lookup block
+    HL-->>V: miss, draw plain
+    V->>HL: request_missing
+    HL->>TH: missed blocks from this layout
+    TH->>TH: highlight in chunks
+    TH->>L: Event Highlight chunk
+    L->>V: take_highlight
+    alt visible, markdown, or final chunk
+        V-->>L: request re-layout
+        L->>V: throttled refresh
+    else off-screen chunk in bare code
+        V->>V: record skipped line range
+    end
+```
+
+Each `request_missing` batch replaces any older queue on the highlight thread, so fast scrolling never finishes blocks from views already left behind. The highlight thread sends the first 64 lines early and streams subsequent chunks roughly every 100 ms. Highlight re-layouts are throttled to at most once every 100 ms (or twice the last layout's duration when layout is slower). In a bare code file, intermediate chunks wholly off screen are recorded without re-laying out until the reader scrolls onto those lines.
+
+## 8. Mermaid diagrams
+
+Mermaid fences are rendered to PNG in a long-lived child process, `scribe --render-diagram`, supervised by a background thread. Because rendering runs in a separate process, a slow or runaway diagram can be killed without killing scribe.
+
+```mermaid
+sequenceDiagram
+    participant LAY as layout
+    participant SVC as DiagramService
+    participant C as disk cache
+    participant WK as worker process
+    participant T as terminal
+    LAY->>SVC: status of fence at width
+    SVC->>C: look up by request hash
+    alt hit in memory or disk cache
+        C-->>SVC: PNG and cell size
+        SVC-->>LAY: Ready, image id and cell size
+        LAY->>LAY: build Unicode placeholder rows
+        SVC->>T: Kitty transmit once before paint
+    else cache miss
+        SVC-->>LAY: Pending, draw framed source
+        SVC->>WK: length-prefixed request
+        WK->>WK: mermaid to SVG to PNG
+        WK-->>SVC: PNG and cell size
+        SVC->>C: store atomically, trigger re-layout
+    end
+```
+
+- Cache keys hash the renderer version and the full render request: mermaid source, terminal foreground and background colours, available column width, and cell pixel size.
+- A render past 20 s is killed (and the worker respawned on the next job) so only that fence fails. A successful render resets the timeout counter, but once three renders time out, the remaining render queue is dropped and other uncached fences in the document are immediately marked failed rather than tried; the budget resets once a layout no longer asks for any timed-out fence.
+- Images are placed in the text grid with Kitty Unicode placeholder cells, while `DiagramService::pending_sequences` supplies the one-time Kitty transmissions (and deletions) written by `ui::paint` before the frame. Placeholders scroll and clip with surrounding text like any other row.
+- Without Kitty graphics, with `--no-images`, or when a render fails, flowcharts, state diagrams, sequence diagrams, and C4 diagrams fall back to structured text listings (other diagram types stay framed source).
+
+## 9. Browse mode and git
+
+`scribe DIR` (or `scribe` with no arguments in a terminal) opens browse mode with the explorer tree on the left. Git queries (`Job::Ignored`, `Job::Changes`, `Job::Grep`, `Job::Base`) and full-tree file listings for the fuzzy finder (`Outcome::ListFiles`) run on background threads. Each explorer listing carries a `Ticket` (with a cancellation flag), and each `HEAD` blob read carries a generation counter; when an event returns, `Viewer` drops it if a newer request, folder, or file has superseded it.
+
+```mermaid
+sequenceDiagram
+    participant U as reader
+    participant V as Viewer
+    participant L as event loop
+    participant G as git thread
+    U->>V: press d
+    V->>V: explorer.request_changes, ticket
+    V-->>L: queue Job Changes
+    L->>G: git status with filters cleared
+    G-->>L: Event Changes with ticket
+    L->>V: take_changes
+    V->>V: check ticket is still current
+    V->>V: list changed files, select one
+    V-->>L: queue Job Base for shown file
+    L->>G: git cat-file HEAD copy
+    G-->>L: Event Base with generation
+    L->>V: take_base
+    V->>V: diff against HEAD, removed lines in red
+```
+
+In `d`, markdown files are laid out as raw source lines rather than rendered prose so every changed line can be marked and every removed line inserted in red.
+
+The explorer's listing modes:
+
+```mermaid
+flowchart TD
+    A[every file] -->|D| C[changed files, rendered whole]
+    A -->|d or diff flag| V[changed files, diffed against HEAD]
+    C -->|d| V
+    V -->|D| C
+    C -->|D or Esc| A
+    V -->|d or Esc| A
+```
+
+Content search (`s`, or `/` in the explorer) narrows whichever file list is active to files containing the query, using `git grep`.
+
+## 10. Handing the terminal to the editor
+
+Pressing `e` hands the terminal to `$VISUAL` (or `$EDITOR`, defaulting to `vi`) at the source line being read, then takes the terminal back and marks whatever changed.
+
+```mermaid
+sequenceDiagram
+    participant V as viewer
+    participant R as run loop
+    participant T as terminal
+    participant E as editor
+    V->>R: Outcome Edit
+    R->>R: snapshot regular file up to 256 MB
+    R->>R: pause input thread, flush decoder
+    R->>T: clear images, leave alt screen, cooked
+    R->>E: run editor at current source line
+    E-->>R: exit
+    R->>T: reclaim foreground, raw, alt screen
+    R->>R: reset frame buffer, resume input
+    R->>V: take_content, mark changes, keep anchor
+    R->>T: repaint every cell
+```
+
+Non-regular files (FIFOs, devices) are refused before leaving the viewer; regular files larger than 256 MB are still opened in the editor, skipping only the before-and-after snapshot diff.
+
+A `Ctrl-C` typed in the editor sends `SIGINT` to the whole foreground process group, scribe included. Scribe counts `SIGINT`s synchronously inside the low-level signal handler and records that count when reclaiming the terminal, so any `SIGINT` generated while the child owned the terminal—even if delivered late to the signal thread—is ignored.
+
+## 11. Trust boundaries
+
+What can be hostile, and where scribe stops it.
+
+| What can be hostile | Where scribe stops it | Read |
+|---|---|---|
+| document text, file and folder names, git and command output | C0 controls (except `\n` and `\t`), DEL, C1 codes, bidi overrides and isolates, and the Kitty placeholder character removed before layout or status rendering | `style::text::sanitise` |
+| paths git prints (a crafted index) | accepted only when non-empty and every path component is a plain name (rejecting `..`, `.`, and a leading `/`) | `explorer::files::is_inside` |
+| the browsed repository's git config | `--no-optional-locks`, `core.fsmonitor=false`, `GIT_NO_LAZY_FETCH=1`, and repo-redirecting variables cleared; every configured filter driver blanked for `git status` | `explorer::files::safe_git`, `explorer::status` |
+| bytes from the terminal | terminal replies separated from keys; pastes capped at 64 KB and held sequences at 4 KB or 500 ms, with trailing bytes skipped to their terminator | `term::input::KeyDecoder` |
+| links in a document | web and mailto links rebuilt from parsed parts (mailto fields allowlisted); local paths resolved through symlinks and restricted to document and image extensions | `nav::links` |
+| FIFOs, devices and huge files | in the viewer, checked by `stat`, opened with `O_NONBLOCK`, re-checked with `fstat`, and capped (2 MB for browse previews; CLI file arguments still allow `<(cmd)` pipes) | `document::read::read_regular` |
+| diagram source | rendered in a separate process killed after 20 s; source length, raster pixels, and PNG bytes capped, with SVG `<image>` and `<feImage>` tags stripped | `diagram::worker`, `diagram::service` |
+| a shared cache folder | used only when it is a real directory owned by the current user and not writable by group or others; cache files opened with `O_NOFOLLOW` and `O_NONBLOCK` | `diagram::cache` |
+
+## Where to read next
+
+| To understand | Start at |
+|---|---|
+| startup and modes | `src/main.rs` |
+| the event loop and threads | `ui::run::Session::event_loop` |
+| keys and replies | `term::input::KeyDecoder::feed` |
+| what a key does | `ui::viewer::Viewer::key` |
+| parsing | `document::parse_markdown` |
+| layout | `layout::layout` |
+| keeping the reader's place | `nav::anchor` |
+| change markers | `nav::diff`, `nav::changes` |
+| browse mode and git | `ui::viewer::git`, `explorer::status` |
+| diagrams | `diagram::service`, `diagram::worker` |

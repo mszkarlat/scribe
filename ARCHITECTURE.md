@@ -1,6 +1,6 @@
 # Architecture
 
-scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `PLAN.md` says why each choice was made and records the port from TypeScript; the TypeScript implementation is kept at the `archive/ts-reference` tag.
+scribe is one Rust crate, `scribe`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `HOW-IT-WORKS.md` walks through each process with diagrams. `PLAN.md` says why each choice was made and records the port from TypeScript; the TypeScript implementation is kept at the `archive/ts-reference` tag.
 
 ## The pipeline
 
