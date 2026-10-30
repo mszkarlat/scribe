@@ -37,8 +37,3 @@ Each quote level takes two columns for its bar. TS kept drawing bars past the wi
 nested deeper than about half the width lost its text to the right edge. Rust stops drawing bars once
 fewer than 10 columns would be left, and the text shows (`layout::blockquote`, found by the
 invariants test over `visual-check.md`). No fixture snapshot nests that deep.
-
-## Unreferenced footnote definitions
-
-Not a divergence any more: comrak dropped footnote definitions nothing references, which TS lists
-last. The parser now keeps them (`leave_footnote_definitions`), as `tests/security.rs` checks.
