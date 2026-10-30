@@ -2360,10 +2360,23 @@ fn draw_box(body: &mut Vec<Vec<Segment>>, rows: &[Vec<Segment>], cols: usize, he
         while body.len() <= r {
             body.push(Vec::new());
         }
-        let mut row = vec![seg(" ".repeat(left), &Style::PLAIN)];
-        row.extend(line);
-        body[r] = row;
+        body[r] = overlay_row(&body[r], &line, left, w);
     }
+}
+
+/// `under` with `over` (`width` cells) laid on it from cell `left`: what is either side stays.
+fn overlay_row(under: &[Segment], over: &[Segment], left: usize, width: usize) -> Vec<Segment> {
+    use crate::style::cells::{slice_cells, to_cells, to_segments};
+    let mut cells = to_cells(under);
+    // A short row is padded, so the box lands at `left`.
+    if cells.len() < left + width {
+        let pad = " ".repeat(left + width - cells.len());
+        cells.extend(to_cells(&[seg(pad, &Style::PLAIN)]));
+    }
+    let mut out = slice_cells(&cells, 0, left);
+    out.extend(to_cells(over));
+    out.extend(slice_cells(&cells, left + width, cells.len()));
+    to_segments(&out)
 }
 
 #[cfg(test)]
@@ -2386,6 +2399,13 @@ mod tests {
 
     fn row_text(row: &[Segment]) -> String {
         row.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_box_keeps_what_is_either_side_of_it() {
+        let mut body = vec![vec![seg("tree│document text", &Style::PLAIN)]; 3];
+        draw_box(&mut body, &[vec![seg("ab", &Style::PLAIN)]], 18, 3);
+        assert_eq!(row_text(&body[1]), "tree│do│ab│nt text");
     }
 
     #[test]

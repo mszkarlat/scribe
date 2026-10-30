@@ -287,6 +287,11 @@ fn is_current(held: &mut Option<Ticket>, got: &Ticket) -> bool {
 }
 
 impl Explorer {
+    /// Whether rows get a Nerd Font icon (the `icons` setting).
+    pub fn icons(&self) -> bool {
+        self.icons
+    }
+
     pub fn new(root: PathBuf, icons: bool) -> Explorer {
         Explorer {
             tree: FileTree::new(root, Box::new(DiskFs)),

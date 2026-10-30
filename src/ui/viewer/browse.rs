@@ -5,13 +5,17 @@ use std::time::{Instant, SystemTime};
 
 use crate::explorer::files::FileList;
 use crate::explorer::finder::{Finder, FinderKind, folder_list};
+use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
 use crate::explorer::watch::Folder;
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
-use crate::style::text::{Segment, Style, fit_tail, fit_text, seg, text_width};
+use crate::style::text::{
+    Segment, Style, fit_tail, fit_text, pad_right, seg, segments_width, text_width,
+    truncate_segments,
+};
 use crate::style::theme;
 
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
@@ -763,6 +767,7 @@ impl Viewer {
             seg(" ", &Style::PLAIN),
             seg(format!("{}{count} ", " ".repeat(gap)), &theme::HELP_BOX),
         ]];
+        let icons = self.explorer.as_ref().is_some_and(|e| e.icons());
         let (scroll, sel) = (finder.scroll, finder.sel);
         for k in 0..visible {
             if k == 0
@@ -773,12 +778,8 @@ impl Viewer {
             }
             match (&finder.list, finder.matches.get(scroll + k)) {
                 (Some(list), Some(&m)) => {
-                    let style = if scroll + k == sel {
-                        theme::OUTLINE_SELECTED
-                    } else {
-                        theme::HELP_BOX
-                    };
-                    rows.push(line(&format!(" {}", one_line(&list.paths[m])), &style));
+                    let segs = found_row(&list.paths[m], folders, icons, scroll + k == sel);
+                    rows.push(fit_row(segs, inner));
                 }
                 _ => rows.push(line("", &theme::HELP_BOX)),
             }
@@ -790,5 +791,79 @@ impl Viewer {
         };
         rows.push(line(footer, &theme::HELP_BOX));
         rows
+    }
+}
+
+/// One match in the finder: its icon (in its colour), the folder it is in (dim) and its name
+/// (plain; in blue for a folder, as the tree draws it). The selected row is inverted whole, its
+/// icon included: a colour inverted would paint the cell, not the glyph.
+fn found_row(path: &str, folder: bool, icons: bool, selected: bool) -> Vec<Segment> {
+    let (parent, name) = match path.rfind('/') {
+        Some(at) => (&path[..at + 1], &path[at + 1..]),
+        None => ("", path),
+    };
+    let name_style = if folder {
+        theme::EXPLORER_DIR
+    } else {
+        theme::FINDER_NAME
+    };
+    let mut segs = vec![seg(" ", &Style::PLAIN)];
+    if icons {
+        let icon = if folder {
+            folder_icon_for(name, false)
+        } else {
+            file_icon(name)
+        };
+        let style = match icon.color {
+            Some(color) => Style {
+                fg: Some(color),
+                ..Style::PLAIN
+            },
+            None => Style::PLAIN,
+        };
+        segs.push(seg(format!("{} ", icon.glyph), &style));
+    }
+    segs.push(seg(one_line(parent), &theme::FINDER_PATH));
+    segs.push(seg(one_line(name), &name_style));
+    if !selected {
+        return segs;
+    }
+    segs.into_iter()
+        .map(|s| seg(s.text, &theme::OUTLINE_SELECTED))
+        .collect()
+}
+
+/// A row cut with '…' or padded to exactly `width` cells, the padding in the last segment's style
+/// so a selected row's bar spans the box.
+fn fit_row(segs: Vec<Segment>, width: usize) -> Vec<Segment> {
+    let pad = segs.last().map(|s| s.style.clone()).unwrap_or(Style::PLAIN);
+    if segments_width(&segs) <= width {
+        return pad_right(segs, width, &pad);
+    }
+    let mut cut = truncate_segments(&segs, width.saturating_sub(1));
+    cut.push(seg("…", &pad));
+    pad_right(cut, width, &pad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(segs: &[Segment]) -> String {
+        segs.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_match_shows_its_icon_only_with_icons_on() {
+        let with = found_row("src/main.rs", false, true, false);
+        assert_eq!(
+            text(&with),
+            format!(" {} src/main.rs", file_icon("main.rs").glyph)
+        );
+        assert_eq!(with.last().map(|s| &s.style), Some(&theme::FINDER_NAME));
+        assert_eq!(
+            text(&found_row("src/main.rs", false, false, false)),
+            " src/main.rs"
+        );
     }
 }

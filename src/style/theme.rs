@@ -240,6 +240,9 @@ pub const EXPLORER_CURSOR: Style = Style {
     ..Style::PLAIN
 };
 pub const EXPLORER_BORDER: Style = fg(BRIGHT_BLACK);
+/// The finder's matches: the folder dim, the file name in the text's own colour.
+pub const FINDER_PATH: Style = fg(BRIGHT_BLACK);
+pub const FINDER_NAME: Style = Style::PLAIN;
 /// The divider while the viewer has the keys, so Tab's effect is visible.
 pub const EXPLORER_BORDER_VIEWER: Style = fg(6);
 

@@ -271,25 +271,30 @@ fn extension_icon(name: &str) -> Option<Icon> {
     Some(icon)
 }
 
-/// The icon for a row: a folder's by name or open state, a file's by name, then extension, else a
-/// plain file.
+/// A folder's icon: its own glyph by name, else open or closed. A chain of folders (`a/b`) is
+/// known by its last.
+pub fn folder_icon_for(name: &str, open: bool) -> Icon {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    folder_icon(last).unwrap_or(if open { FOLDER_OPEN } else { FOLDER })
+}
+
+/// A file's icon: by whole name, then extension, else a plain file.
+pub fn file_icon(name: &str) -> Icon {
+    let name = name.to_lowercase();
+    if let Some(icon) = name_icon(&name) {
+        return icon;
+    }
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => extension_icon(&name[dot + 1..]).unwrap_or(FILE),
+        _ => FILE,
+    }
+}
+
+/// The icon for a row in the tree.
 pub fn icon_for(row: &TreeRow) -> Icon {
     match row.kind {
         RowKind::Error => ERROR,
-        // A chain of folders (`a/b`) is known by its last.
-        RowKind::Dir => {
-            let last = row.name.rsplit('/').next().unwrap_or(&row.name);
-            folder_icon(last).unwrap_or(if row.open { FOLDER_OPEN } else { FOLDER })
-        }
-        RowKind::File => {
-            let name = row.name.to_lowercase();
-            if let Some(icon) = name_icon(&name) {
-                return icon;
-            }
-            match name.rfind('.') {
-                Some(dot) if dot > 0 => extension_icon(&name[dot + 1..]).unwrap_or(FILE),
-                _ => FILE,
-            }
-        }
+        RowKind::Dir => folder_icon_for(&row.name, row.open),
+        RowKind::File => file_icon(&row.name),
     }
 }
