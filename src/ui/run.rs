@@ -2,8 +2,9 @@
 // highlight code, and all of them send events down one channel to this thread, which owns the
 // terminal and all state.
 use std::fs::File;
-use std::io::{self, IsTerminal, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,19 +22,28 @@ use crate::diagram::kitty::DELETE_ALL;
 use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::{Doc, parse_file};
+use crate::explorer::files::{FILE_LIMIT, FileList, ignored_paths, list_files};
+use crate::explorer::load::{PREVIEW_MAX_BYTES, load_file, notice};
+use crate::explorer::pane::{Explorer, Ticket};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
 use crate::layout::DiagramText;
 use crate::nav::clipboard::{clipboard_tool, copy_with_tool, osc52};
+use crate::nav::command::{self, CommandResult};
 use crate::nav::editor::{edit_outcome, editor_command, editor_string};
 use crate::nav::links::open_external;
 use crate::nav::select::copied_message;
+use crate::nav::shell::{shell_command, shell_outcome};
+use crate::nav::state::SavedPosition;
 use crate::nav::state::{load_saved_position, save_position, state_dir};
+use crate::style::text::sanitise;
 use crate::term::caps::{LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS};
-use crate::term::child::run_in_terminal;
+use crate::term::child::ChildExit;
+use crate::term::child::{reclaim_foreground, run_in_terminal};
 use crate::term::input::{Key, KeyDecoder};
 use crate::term::screen::{Screen, install_panic_hook};
 use crate::watch::{WatchEvent, Watcher, watch_file};
+use std::collections::HashSet;
 
 use super::highlights::Highlights;
 use super::paint::{Term, draw};
@@ -50,6 +60,12 @@ enum Event {
     Watch(WatchEvent),
     /// A diagram render finished in the worker.
     Diagram(Finished),
+    /// The browsed folder's files, listed for the finder.
+    Files(Ticket, Result<FileList, String>),
+    /// What git ignores in the browsed folder.
+    Ignored(Ticket, Result<Option<HashSet<String>>, String>),
+    /// A `!` command ended.
+    CommandDone(Result<CommandResult, String>),
     /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
     CopyProblem(String),
 }
@@ -60,6 +76,9 @@ const HIGHLIGHT_LAYOUT_EVERY: Duration = Duration::from_millis(100);
 
 pub struct ViewerOptions {
     pub mouse: bool,
+    /// Browse mode: Nerd Font icons in the explorer, and its width at start (None: a quarter).
+    pub icons: bool,
+    pub explorer_width: Option<usize>,
     /// Diagrams as images when the terminal shows them; text listings otherwise.
     pub images: bool,
     /// Read and write the diagram cache on disk.
@@ -70,14 +89,15 @@ pub struct ViewerOptions {
     pub watch: bool,
 }
 
-/// The stream keys come from: stdin when it is the terminal; otherwise (the document was piped
-/// in) the terminal itself, as `less` does.
+/// The terminal keys are read from: always a fresh /dev/tty, as `less` does, also when stdin is
+/// the terminal, so the descriptor is scribe's own. It is non-blocking: a read never waits, so the
+/// input thread can always be paused within one poll. (A copy of stdin would share its flags, and
+/// non-blocking mode would leak into the editor's and the shell's stdin.)
 fn key_input() -> io::Result<File> {
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
-        return Ok(File::from(stdin.as_fd().try_clone_to_owned()?));
-    }
-    File::open("/dev/tty")
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open("/dev/tty")
 }
 
 /// Lets the main thread stop the input thread reading while a child (the editor) has the
@@ -124,11 +144,16 @@ fn readable(fd: i32, ms: i32) -> io::Result<bool> {
     Ok(n > 0)
 }
 
-fn spawn_input(mut input: File, gate: Arc<InputGate>, events: Sender<Event>) {
+/// The thread reading keys. While paused (a child has the terminal) it closes its descriptor and
+/// opens a fresh one on resuming: a /dev/tty descriptor held while a shell takes the terminal
+/// fails with EIO afterwards.
+fn spawn_input(first: File, gate: Arc<InputGate>, events: Sender<Event>) {
     thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
+        let mut input = Some(first);
         loop {
             if gate.paused.load(Ordering::SeqCst) {
+                input = None;
                 gate.reading.store(false, Ordering::SeqCst);
                 thread::sleep(Duration::from_millis(10));
                 continue;
@@ -137,7 +162,17 @@ fn spawn_input(mut input: File, gate: Arc<InputGate>, events: Sender<Event>) {
             if gate.paused.load(Ordering::SeqCst) {
                 continue;
             }
-            let ready = match readable(input.as_raw_fd(), 50) {
+            let file = match input.as_mut() {
+                Some(file) => file,
+                None => match key_input() {
+                    Ok(file) => input.insert(file),
+                    Err(e) => {
+                        let _ = events.send(Event::InputEnded(Some(e)));
+                        return;
+                    }
+                },
+            };
+            let ready = match readable(file.as_raw_fd(), 50) {
                 Ok(ready) => ready,
                 Err(e) => {
                     let _ = events.send(Event::InputEnded(Some(e)));
@@ -147,7 +182,7 @@ fn spawn_input(mut input: File, gate: Arc<InputGate>, events: Sender<Event>) {
             if !ready {
                 continue;
             }
-            match input.read(&mut buf) {
+            match file.read(&mut buf) {
                 Ok(0) => {
                     let _ = events.send(Event::InputEnded(None));
                     return;
@@ -157,7 +192,11 @@ fn spawn_input(mut input: File, gate: Arc<InputGate>, events: Sender<Event>) {
                         return;
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) => {}
                 Err(e) => {
                     let _ = events.send(Event::InputEnded(Some(e)));
                     return;
@@ -223,8 +262,6 @@ struct Session {
     start: Instant,
     gate: Arc<InputGate>,
     suspension: Arc<Suspension>,
-    /// The file shown; None for stdin.
-    path: Option<PathBuf>,
     highlighter: Arc<Highlighter>,
     watcher: Option<Watcher>,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
@@ -233,6 +270,16 @@ struct Session {
     probe_state: ProbeState,
     images: bool,
     cache: bool,
+    restore: bool,
+    watch: bool,
+    state_dir: PathBuf,
+    /// The file shown is text (not a notice): watched, edited, its position remembered.
+    shown_text: bool,
+    /// Where the file shown was opened: browsing past a file writes a position only if it moved.
+    opened_at: Option<SavedPosition>,
+    warnings: Vec<String>,
+    /// The explorer's root when its ignored paths were last asked for.
+    root_seen: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,13 +290,23 @@ enum ProbeState {
     Done { late: Option<Instant> },
 }
 
-/// Show `doc` (parsed from `source`) until the reader quits. `path` is the file (None for stdin):
-/// it is watched, reloaded, edited and its position remembered, as the options say.
+/// What the viewer starts with.
+pub enum Start {
+    /// A document: a file (`path`), or stdin (no path).
+    Document {
+        doc: Doc,
+        source: String,
+        name: String,
+        path: Option<PathBuf>,
+    },
+    /// A folder to browse.
+    Folder(PathBuf),
+}
+
+/// Show the document, or browse the folder, until the reader quits. A file is watched,
+/// reloaded, edited and its position remembered, as the options say.
 pub fn run_viewer(
-    doc: Doc,
-    source: String,
-    name: &str,
-    path: Option<&Path>,
+    start: Start,
     highlighter: Arc<Highlighter>,
     options: &ViewerOptions,
 ) -> io::Result<Leftovers> {
@@ -259,10 +316,6 @@ pub fn run_viewer(
             format!("stdin is not a terminal and /dev/tty cannot be opened ({e}); pipe the output instead (scribe FILE.md | less -R)"),
         )
     })?;
-    let remembered_at: Option<PathBuf> = path.filter(|_| options.restore).map(Path::to_path_buf);
-    let dir = state_dir();
-    let mut warnings = Vec::new();
-
     install_panic_hook();
     let screen = Screen::enter(options.mouse)?;
     let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
@@ -272,86 +325,97 @@ pub fn run_viewer(
     let jobs = worker::spawn(highlighter.clone(), move |progress| {
         to_main.send(Event::Highlight(progress)).is_ok()
     });
-    // Relative links resolve from the file's folder; text from stdin has none: the working folder.
-    let link_base = std::path::absolute(path.unwrap_or(Path::new("stdin")))?;
-    let mut viewer = Viewer::new(
-        doc,
-        source,
-        name,
-        link_base,
-        cols,
-        rows,
-        Some(Highlights::new(jobs)),
-    );
-    let start = Instant::now();
-    if let Some(file) = &remembered_at {
-        match load_saved_position(file, &dir) {
-            Ok(Some(pos)) => {
-                viewer.open_at(pos);
-                viewer.notify(
-                    &format!("back at line {}, where you left off", pos.line),
-                    NOTE_MS,
-                    start,
-                );
-            }
-            Ok(None) => {}
-            Err(e) => viewer.notify(
-                &format!("cannot read remembered positions: {e}"),
-                4000,
-                start,
-            ),
+    let now = Instant::now();
+    let (viewer, path, explorer) = match start {
+        Start::Document {
+            doc,
+            source,
+            name,
+            path,
+        } => {
+            // Relative links resolve from the file's folder; text from stdin has none: the working folder.
+            let link_base = std::path::absolute(path.as_deref().unwrap_or(Path::new("stdin")))?;
+            let viewer = Viewer::new(
+                doc,
+                source,
+                &name,
+                link_base,
+                cols,
+                rows,
+                Some(Highlights::new(jobs)),
+            );
+            (viewer, path, None)
         }
-    }
-    let watcher = match path.filter(|_| options.watch) {
-        Some(file) => {
-            let to_main = tx.clone();
-            match watch_file(file, viewer.source(), move |event| {
-                to_main.send(Event::Watch(event)).is_ok()
-            }) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    viewer.notify(
-                        &format!("watching failed ({e}); r reloads by hand"),
-                        4000,
-                        start,
-                    );
-                    None
-                }
-            }
+        Start::Folder(root) => {
+            let root = std::path::absolute(&root)?;
+            let explorer = Explorer::new(root.clone(), options.icons);
+            let empty = notice("pick a file in the explorer");
+            let viewer = Viewer::new(
+                empty.doc,
+                empty.source,
+                "",
+                root.join("README.md"),
+                cols,
+                rows,
+                Some(Highlights::new(jobs)),
+            );
+            (viewer, None, Some(explorer))
         }
-        None => None,
     };
-
-    let copy_problems = tx.clone();
+    let browsing = explorer.is_some();
+    let from_stdin = path.is_none() && !browsing;
     let gate = Arc::new(InputGate::default());
     let suspension = Arc::new(Suspension::default());
     spawn_input(input, gate.clone(), tx.clone());
-    spawn_signals(suspension.clone(), tx)?;
+    spawn_signals(suspension.clone(), tx.clone())?;
     let mut session = Session {
         terminal,
         screen,
         viewer,
         decoder: KeyDecoder::default(),
-        start,
+        start: now,
         gate,
         suspension,
-        path: path.map(Path::to_path_buf),
         highlighter,
-        watcher,
-        events: copy_problems,
+        watcher: None,
+        events: tx,
         probe: Probe::default(),
         probe_state: ProbeState::Done { late: None },
         images: options.images,
         cache: options.cache,
+        restore: options.restore,
+        watch: options.watch,
+        state_dir: state_dir(),
+        shown_text: !browsing,
+        opened_at: None,
+        warnings: Vec::new(),
+        root_seen: None,
     };
+    session
+        .viewer
+        .set_source_of(path.clone(), from_stdin, explorer, options.explorer_width);
+    if let Some(file) = path {
+        session.restore_position(&file, now);
+        session.watch_shown();
+    }
+    if browsing {
+        session.list_ignored();
+        match session.viewer.initial_file() {
+            Some(first) => session.show(first)?,
+            None => {
+                let empty = notice("this folder is empty");
+                session.viewer.open_notice(empty);
+            }
+        }
+    }
     session.paint(Instant::now())?;
     session.start_probe()?;
     let result = session.event_loop(&rx);
-
-    if let Some(file) = &remembered_at
-        && let Err(e) = save_position(file, session.viewer.top_position(), &dir)
-    {
-        warnings.push(format!("scribe: cannot remember the reading position: {e}"));
+    session.remember_position();
+    if let Err(e) = session.viewer.stop_running_command() {
+        session
+            .warnings
+            .push(format!("scribe: cannot stop the running command: {e}"));
     }
     // Images are deleted before the screen goes, or they would stay on the terminal.
     let extra = if session.viewer.shows_images() {
@@ -361,7 +425,9 @@ pub fn run_viewer(
     };
     session.screen.leave(extra)?;
     result?;
-    Ok(Leftovers { warnings })
+    Ok(Leftovers {
+        warnings: session.warnings,
+    })
 }
 
 impl Session {
@@ -427,6 +493,29 @@ impl Session {
                         paint = true;
                     }
                 }
+                Ok(Event::Files(ticket, result)) => {
+                    self.viewer.take_files(&ticket, result);
+                    paint = true;
+                }
+                Ok(Event::Ignored(ticket, result)) => {
+                    if let Err(e) = self.viewer.take_ignored(&ticket, result) {
+                        self.viewer.notify(
+                            &format!("cannot ask git what it ignores: {e}"),
+                            4000,
+                            Instant::now(),
+                        );
+                    }
+                    paint = true;
+                }
+                Ok(Event::CommandDone(result)) => {
+                    let outcome = self.viewer.command_finished(result, Instant::now());
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { .. } => {}
+                    }
+                    self.reload_if_changed()?;
+                    paint = true;
+                }
                 Ok(Event::CopyProblem(note)) => {
                     self.viewer.notify(&note, 4000, Instant::now());
                     paint = true;
@@ -469,6 +558,23 @@ impl Session {
                 Ok(Flow::Go { paint: true })
             }
             Outcome::Edit => self.edit(),
+            Outcome::Select(path) => {
+                self.show(path)?;
+                Ok(Flow::Go { paint: true })
+            }
+            Outcome::ListFiles => {
+                self.list_files();
+                Ok(Flow::Go { paint: true })
+            }
+            Outcome::RunCommand {
+                line,
+                folder,
+                target,
+            } => {
+                self.run_command(line, folder, &target);
+                Ok(Flow::Go { paint: true })
+            }
+            Outcome::Shell(folder) => self.shell(&folder),
             Outcome::Copy(text) => {
                 self.copy(&text)?;
                 Ok(Flow::Go { paint: true })
@@ -500,7 +606,7 @@ impl Session {
                 if source == self.viewer.source() {
                     return false;
                 }
-                let Some(path) = self.path.clone() else {
+                let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
                     return false;
                 };
                 let doc = self.parse(&path, &source);
@@ -602,6 +708,194 @@ impl Session {
         self.viewer.set_diagrams(Some(service), DiagramText::Source);
     }
 
+    /// Browse mode: show another file. The position in the old one is remembered, the new one
+    /// opens where it was left, and the watcher follows.
+    fn show(&mut self, path: PathBuf) -> io::Result<()> {
+        self.remember_position();
+        let highlighter = self.highlighter.clone();
+        let loaded = load_file(&path, PREVIEW_MAX_BYTES, |ext| {
+            highlighter.knows_extension(ext)
+        });
+        self.shown_text = loaded.text;
+        let initial = if self.restore && loaded.text {
+            self.saved_position(&path, Instant::now())
+        } else {
+            None
+        };
+        self.opened_at = initial;
+        self.viewer.open(path, loaded, initial, Instant::now());
+        self.watch_shown();
+        self.list_ignored();
+        Ok(())
+    }
+
+    fn saved_position(&mut self, file: &Path, now: Instant) -> Option<SavedPosition> {
+        match load_saved_position(file, &self.state_dir) {
+            Ok(pos) => pos,
+            Err(e) => {
+                self.viewer
+                    .notify(&format!("cannot read remembered positions: {e}"), 4000, now);
+                None
+            }
+        }
+    }
+
+    /// Open the file at its remembered position (single-file mode, at start).
+    fn restore_position(&mut self, file: &Path, now: Instant) {
+        if !self.restore {
+            return;
+        }
+        if let Some(pos) = self.saved_position(file, now) {
+            self.opened_at = Some(pos);
+            self.viewer.open_at(pos);
+            self.viewer.notify(
+                &format!("back at line {}, where you left off", pos.line),
+                NOTE_MS,
+                now,
+            );
+        }
+    }
+
+    /// Remember where the reader is in the file shown. Browsing past a file writes nothing.
+    fn remember_position(&mut self) {
+        if !self.restore || !self.shown_text {
+            return;
+        }
+        let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let pos = self.viewer.top_position();
+        if self.viewer.browsing() && pos.is_none() && self.opened_at.is_none() {
+            return;
+        }
+        if let Err(e) = save_position(&path, pos, &self.state_dir) {
+            self.warnings
+                .push(format!("scribe: cannot remember the reading position: {e}"));
+        }
+    }
+
+    /// Watch the file shown (a text file, with watching on); stop watching anything else.
+    fn watch_shown(&mut self) {
+        self.watcher = None;
+        let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
+            return;
+        };
+        if !self.watch || !self.shown_text {
+            return;
+        }
+        let events = self.events.clone();
+        match watch_file(&path, self.viewer.source(), move |event| {
+            events.send(Event::Watch(event)).is_ok()
+        }) {
+            Ok(w) => self.watcher = Some(w),
+            Err(e) => self.viewer.notify(
+                &format!("watching failed ({e}); r reloads by hand"),
+                4000,
+                Instant::now(),
+            ),
+        }
+    }
+
+    /// Ask git, in the background, what it ignores in the browsed folder (greyed in the explorer),
+    /// once per folder browsed.
+    fn list_ignored(&mut self) {
+        let Some(root) = self.viewer.explorer_root_path() else {
+            return;
+        };
+        if self.root_seen.as_ref() == Some(&root) {
+            return;
+        }
+        self.root_seen = Some(root.clone());
+        let Some(ticket) = self.viewer.request_ignored() else {
+            return;
+        };
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let result = ignored_paths(&root, &ticket.cancel).map_err(|e| e.to_string());
+            // Gone only when the viewer has quit.
+            let _ = events.send(Event::Ignored(ticket, result));
+        });
+    }
+
+    /// List the browsed folder's files for the finder, in the background.
+    fn list_files(&mut self) {
+        let Some((ticket, root)) = self.viewer.request_files() else {
+            return;
+        };
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let result = list_files(&root, &ticket.cancel, FILE_LIMIT).map_err(|e| e.to_string());
+            let _ = events.send(Event::Files(ticket, result));
+        });
+    }
+
+    /// Run a `!` command line on a thread; its end comes back as an event.
+    fn run_command(&mut self, line: String, folder: PathBuf, target: &str) {
+        let events = self.events.clone();
+        let previous = self.viewer.previous_root().map(Path::to_path_buf);
+        let started =
+            command::run_command(&line, &folder, target, previous.as_deref(), move |result| {
+                let _ = events.send(Event::CommandDone(result));
+            });
+        match started {
+            Ok(running) => self.viewer.command_started(running, line, folder),
+            Err(e) => self
+                .viewer
+                .command_failed_to_start(&e.to_string(), Instant::now()),
+        }
+    }
+
+    /// Enter on an empty `!` prompt: hand the terminal to $SHELL in `folder`, then take it back,
+    /// read the folders again and reload the file shown if it changed.
+    fn shell(&mut self, folder: &Path) -> io::Result<Flow> {
+        let cmd = shell_command(std::env::var("SHELL").ok().as_deref());
+        let exit = match std::fs::metadata(folder) {
+            Ok(meta) if meta.is_dir() => {
+                self.hand_over()?;
+                println!(
+                    "scribe: {} in {}; type exit to come back",
+                    cmd.name,
+                    sanitise(&folder.display().to_string())
+                );
+                let exit = run_in_terminal(&cmd.file, &[], Some(folder));
+                self.take_back()?;
+                exit
+            }
+            Ok(_) => ChildExit::Failed(format!("not a folder: {}", folder.display())),
+            Err(e) => ChildExit::Failed(e.to_string()),
+        };
+        if self.suspension.quit_when_back.load(Ordering::SeqCst) {
+            return Ok(Flow::Quit);
+        }
+        match shell_outcome(&cmd, &exit) {
+            Some(note) => self.viewer.notify(&note, 4000, Instant::now()),
+            None => {
+                self.viewer.refresh_browsed();
+                self.reload_if_changed()?;
+            }
+        }
+        Ok(Flow::Go { paint: true })
+    }
+
+    /// Read the file shown again and show it if it changed (after a command or a shell).
+    fn reload_if_changed(&mut self) -> io::Result<()> {
+        let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
+            return Ok(());
+        };
+        if !self.shown_text {
+            return Ok(());
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Ok(());
+        };
+        let source = String::from_utf8_lossy(&bytes).into_owned();
+        if source == self.viewer.source() {
+            return Ok(());
+        }
+        self.reload();
+        Ok(())
+    }
+
     /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
     /// because multiplexers often drop OSC 52.
     fn copy(&mut self, text: &str) -> io::Result<()> {
@@ -628,7 +922,7 @@ impl Session {
     /// `r`: read the file again and show it.
     fn reload(&mut self) {
         let now = Instant::now();
-        let Some(path) = self.path.clone() else {
+        let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             self.viewer
                 .notify("nothing to reload: the text came from stdin", NOTE_MS, now);
             return;
@@ -652,7 +946,7 @@ impl Session {
     /// `e`: hand the terminal to the editor at the line being read, take it back, re-read the
     /// file and keep the reading position, the changes marked.
     fn edit(&mut self) -> io::Result<Flow> {
-        let Some(path) = self.path.clone() else {
+        let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             self.viewer.notify(
                 "no file to edit: the text came from stdin",
                 NOTE_MS,
@@ -723,6 +1017,7 @@ impl Session {
 
     /// Take the terminal back and repaint every cell (the child drew over them).
     fn take_back(&mut self) -> io::Result<()> {
+        reclaim_foreground()?;
         self.screen.resume()?;
         self.suspension.active.store(false, Ordering::SeqCst);
         // Not `Terminal::clear`, which asks the terminal for the cursor position (the input thread

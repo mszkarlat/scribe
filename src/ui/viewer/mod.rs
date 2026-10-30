@@ -38,6 +38,13 @@ use crate::style::theme;
 use crate::term::input::{Key, MouseAction, WheelDir};
 
 use super::highlights::Highlights;
+use crate::explorer::finder::Finder;
+use crate::explorer::meta::Meta;
+use crate::explorer::pane::Explorer;
+use crate::nav::command::{output_rows, prompt_status};
+
+mod browse;
+mod command;
 
 /// Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do.
 pub const ESC_HINT: &str = "press q to quit";
@@ -118,6 +125,12 @@ pub enum Mode {
     Outline,
     /// Link numbers on screen, waiting for one to be typed (`f`).
     Hints,
+    /// The find-a-file (or folder) box (`p`, `o` and `l` in the explorer).
+    Finder,
+    /// Typing a `!` command.
+    Command,
+    /// A command's output in a panel; any key closes it.
+    Output,
 }
 
 /// What a key asks of the caller.
@@ -136,6 +149,18 @@ pub enum Outcome {
     Copy(String),
     /// Hand this checked URL or real path to the desktop (the note is already set).
     Open(String),
+    /// Browse mode: show this file (the explorer's cursor landed on it).
+    Select(PathBuf),
+    /// Browse mode: list the browsed folder's files (for the finder) in the background.
+    ListFiles,
+    /// Run a `!` command line in `folder`, `$f` being `target`.
+    RunCommand {
+        line: String,
+        folder: PathBuf,
+        target: String,
+    },
+    /// Enter on an empty `!` prompt: hand the terminal to $SHELL in `folder`.
+    Shell(PathBuf),
 }
 
 /// A frame: the body rows from the top, then the status bar.
@@ -162,6 +187,8 @@ enum NoteText {
 struct Note {
     text: NoteText,
     until: Instant,
+    /// About the folder browsed ("browsing sub/"), not the file: it outlives a file opening.
+    about_folder: bool,
 }
 
 struct Search {
@@ -254,6 +281,24 @@ pub struct Viewer {
     /// No-wrap mode: how far each wide block is scrolled sideways, and how far it can go.
     hoff: HashMap<String, usize>,
     block_overflow: HashMap<Option<u32>, usize>,
+    /// The file shown; None for stdin, or browse mode before a file is picked.
+    path: Option<PathBuf>,
+    /// The text came from stdin.
+    from_stdin: bool,
+    /// Browse mode: the explorer, whether it shows, whether it has the keys, its set width.
+    explorer: Option<Explorer>,
+    explorer_shown: bool,
+    explorer_focused: bool,
+    explorer_width: Option<usize>,
+    /// The info strip under the tree (`m`), and what it has looked up.
+    meta_shown: bool,
+    meta_cache: HashMap<PathBuf, Result<Meta, String>>,
+    finder: Option<Finder>,
+    /// The terminal's background, for the explorer's darker tint.
+    background: Option<String>,
+    /// The folder browsed before the last re-root (`cd -`).
+    previous_root: Option<PathBuf>,
+    command: command::CommandState,
 }
 
 /// A name for the status bar: sanitised, line breaks and tabs shown as `?`.
@@ -329,9 +374,54 @@ impl Viewer {
             edge: None,
             hoff: HashMap::new(),
             block_overflow: HashMap::new(),
+            path: None,
+            from_stdin: false,
+            explorer: None,
+            explorer_shown: true,
+            explorer_focused: false,
+            explorer_width: None,
+            meta_shown: false,
+            meta_cache: HashMap::new(),
+            finder: None,
+            background: None,
+            previous_root: None,
+            command: command::CommandState::default(),
         };
         viewer.relayout(None);
         viewer
+    }
+
+    /// The file shown, its text's origin and the explorer; set once after `new`.
+    pub fn set_source_of(
+        &mut self,
+        path: Option<PathBuf>,
+        from_stdin: bool,
+        explorer: Option<Explorer>,
+        explorer_width: Option<usize>,
+    ) {
+        self.path = path;
+        self.from_stdin = from_stdin;
+        self.explorer_focused = explorer.is_some();
+        self.explorer = explorer;
+        self.explorer_width = explorer_width;
+        self.relayout(None);
+    }
+
+    /// The terminal's background colour, from the probe.
+    pub fn set_background(&mut self, bg: Option<String>) {
+        self.background = bg;
+    }
+
+    /// The document's pane: its first screen column and its width.
+    fn pane_left(&self) -> usize {
+        match self.explorer_cols() {
+            0 => 0,
+            w => w + 1,
+        }
+    }
+
+    fn pane_cols(&self) -> usize {
+        self.cols.saturating_sub(self.pane_left())
     }
 
     fn body_height(&self) -> usize {
@@ -353,7 +443,7 @@ impl Viewer {
             },
             None => a,
         });
-        let before = (self.lines.len(), self.cols);
+        let before = (self.lines.len(), self.pane_cols());
         let highlights = self.highlights.as_ref();
         let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
         let diagrams = self.diagrams.as_ref();
@@ -362,7 +452,7 @@ impl Viewer {
             None => DiagramStatus::Pending,
         };
         let options = LayoutOptions {
-            width: self.cols,
+            width: self.pane_cols(),
             margin: MARGIN,
             wrap: self.wrap,
             highlight: Some(&lookup),
@@ -401,7 +491,7 @@ impl Viewer {
             .map(|h| change_marks(&self.lines, h));
         self.compute_overflow();
         // A selection is held by line index: kept only if the lines it points at did not move.
-        if (self.lines.len(), self.cols) != before {
+        if (self.lines.len(), self.pane_cols()) != before {
             self.clear_selection();
         }
         if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
@@ -561,7 +651,16 @@ impl Viewer {
         self.note = Some(Note {
             text: NoteText::Plain(text.to_string()),
             until: now + Duration::from_millis(ms),
+            about_folder: false,
         });
+    }
+
+    /// A note about the folder browsed, which stays when a file of it opens.
+    pub fn notify_folder(&mut self, text: &str, ms: u64, now: Instant) {
+        self.notify(text, ms, now);
+        if let Some(note) = self.note.as_mut() {
+            note.about_folder = true;
+        }
     }
 
     /// When something on screen changes by itself: the status note, the change flash, or the
@@ -676,6 +775,7 @@ impl Viewer {
         self.note = Some(Note {
             text: NoteText::Change(note),
             until: now + Duration::from_millis(ms),
+            about_folder: false,
         });
     }
 
@@ -795,7 +895,7 @@ impl Viewer {
 
     pub fn handle(&mut self, key: &Key, now: Instant) -> Outcome {
         let outcome = match key {
-            Key::Wheel { dir, y, .. } => self.wheel(*dir, usize::from(*y)),
+            Key::Wheel { dir, x, y, .. } => self.wheel(*dir, usize::from(*x), usize::from(*y)),
             Key::Mouse {
                 action,
                 button,
@@ -811,9 +911,22 @@ impl Viewer {
         outcome
     }
 
-    fn wheel(&mut self, dir: WheelDir, y: usize) -> Outcome {
-        if matches!(self.mode, Mode::Help | Mode::Outline) {
+    fn wheel(&mut self, dir: WheelDir, x: usize, y: usize) -> Outcome {
+        if matches!(
+            self.mode,
+            Mode::Help | Mode::Outline | Mode::Finder | Mode::Output
+        ) {
             return Outcome::Ignore;
+        }
+        if x.saturating_sub(1) < self.pane_left() {
+            // Over the explorer: scroll its list.
+            if matches!(dir, WheelDir::Up | WheelDir::Down) {
+                let height = self.explorer_height();
+                if let Some(e) = self.explorer.as_mut() {
+                    e.wheel(if dir == WheelDir::Down { 3 } else { -3 }, height);
+                }
+            }
+            return Outcome::Paint;
         }
         // The numbered links would scroll away.
         if self.mode == Mode::Hints {
@@ -840,10 +953,24 @@ impl Viewer {
     }
 
     fn key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
+        // While a command runs, Esc and Ctrl-C stop it and nothing else acts.
+        if self.command.running.is_some() {
+            if name == "escape" || (ctrl && name == "c") {
+                return self.stop_command(now);
+            }
+            return Outcome::Ignore;
+        }
         if ctrl && name == "c" {
             return Outcome::Quit;
         }
         match self.mode {
+            Mode::Finder => return self.finder_key(name, ctrl, alt),
+            Mode::Command => return self.command_key(name, ctrl, alt, now),
+            Mode::Output => {
+                self.command.output = None;
+                self.mode = Mode::Normal;
+                return Outcome::Paint;
+            }
             Mode::Help => {
                 self.mode = Mode::Normal;
                 return Outcome::Paint;
@@ -868,6 +995,9 @@ impl Viewer {
         // Alt and Ctrl plus a letter are not the plain letter (Ctrl-Q must not quit).
         if alt || ctrl {
             return Outcome::Ignore;
+        }
+        if let Some(outcome) = self.browse_key(name, now) {
+            return outcome;
         }
         let top = self.top as isize;
         let h = self.body_height() as isize;
@@ -919,6 +1049,8 @@ impl Viewer {
             "w" => self.toggle_wrap(now),
             "h" | "left" => self.hscroll_key(-(HSTEP as isize), now),
             "l" | "right" => self.hscroll_key(HSTEP as isize, now),
+            "m" => self.toggle_meta(now),
+            "!" => self.open_command(),
             "D" => self.say(
                 "D lists changed files when browsing a folder (scribe DIR)",
                 now,
@@ -978,13 +1110,23 @@ impl Viewer {
         if button != 0 {
             return Outcome::Ignore;
         }
-        let (row, col) = (y.saturating_sub(1), x.saturating_sub(1));
+        let (row, screen_col) = (y.saturating_sub(1), x.saturating_sub(1));
         // A release always ends a drag, in any mode.
         if action == MouseAction::Release {
             return self.release(now);
         }
         if self.mode != Mode::Normal {
             return Outcome::Ignore;
+        }
+        // Columns of the document's pane: the explorer (browse mode) is to its left.
+        let Some(col) = screen_col.checked_sub(self.pane_left()) else {
+            if action == MouseAction::Press && !self.dragging {
+                return self.explorer_click(row, screen_col);
+            }
+            return Outcome::Ignore;
+        };
+        if action == MouseAction::Press && self.explorer.is_some() {
+            self.explorer_focused = false;
         }
         self.last_pointer = (row, col);
         if action == MouseAction::Press {
@@ -1308,7 +1450,7 @@ impl Viewer {
         self.reveal_line(m.line);
         if let Some(from) = self.lines[m.line].scroll_from.filter(|_| !self.wrap) {
             let off = self.offset_of(m.line);
-            let avail = scroll_width(from, self.cols, MARGIN);
+            let avail = scroll_width(from, self.pane_cols(), MARGIN);
             if m.start < from + off || m.end > from + off + avail {
                 let max = self
                     .block_overflow
@@ -1564,7 +1706,7 @@ impl Viewer {
             if l.scroll_from.is_none() {
                 continue;
             }
-            let o = row_overflow(l, self.cols, MARGIN);
+            let o = row_overflow(l, self.pane_cols(), MARGIN);
             let entry = self.block_overflow.entry(l.block).or_insert(0);
             *entry = (*entry).max(o);
         }
@@ -1584,10 +1726,10 @@ impl Viewer {
             .scroll_from
             .filter(|&f| !self.wrap && col >= f)
         else {
-            return col < self.cols;
+            return col < self.pane_cols();
         };
         let off = self.offset_of(i);
-        let avail = scroll_width(from, self.cols, MARGIN);
+        let avail = scroll_width(from, self.pane_cols(), MARGIN);
         col >= from + off && col < from + off + avail
     }
 
@@ -1734,7 +1876,7 @@ impl Viewer {
             });
         let hscroll = (!self.wrap && line.scroll_from.is_some()).then(|| HScroll {
             offset: self.offset_of(i),
-            cols: self.cols,
+            cols: self.pane_cols(),
             margin: MARGIN,
         });
         let options = RowOptions {
@@ -1752,7 +1894,7 @@ impl Viewer {
         render_row(line, &options)
     }
 
-    pub fn frame(&self, now: Instant) -> Frame {
+    pub fn frame(&mut self, now: Instant) -> Frame {
         let h = self.body_height();
         let flashing = self.flash_until.is_some_and(|until| until > now);
         let end = (self.top + h).min(self.lines.len());
@@ -1760,10 +1902,33 @@ impl Viewer {
         if self.mode == Mode::Outline
             && let Some(o) = &self.outline
         {
-            draw_box(&mut body, &outline_rows(o, self.cols, h), self.cols, h);
+            draw_box(
+                &mut body,
+                &outline_rows(o, self.pane_cols(), h),
+                self.pane_cols(),
+                h,
+            );
         }
-        if self.mode == Mode::Help {
-            draw_box(&mut body, &help_rows(), self.cols, h);
+        // The help sits in the document's pane, the explorer in view, unless it is too wide for it.
+        let help = (self.mode == Mode::Help).then(help_rows);
+        let help_fits = help.as_ref().is_some_and(|rows| {
+            rows.iter().map(|r| segments_width(r)).max().unwrap_or(0) + 2 <= self.pane_cols()
+        });
+        if let Some(rows) = help.as_ref().filter(|_| help_fits) {
+            draw_box(&mut body, rows, self.pane_cols(), h);
+        }
+        self.prefix_explorer(&mut body, h);
+        if let Some(rows) = help.as_ref().filter(|_| !help_fits) {
+            draw_box(&mut body, rows, self.cols, h);
+        }
+        if self.mode == Mode::Output
+            && let Some((title, lines)) = &self.command.output
+        {
+            draw_box(&mut body, &output_rows(title, lines, h), self.cols, h);
+        }
+        if self.mode == Mode::Finder && self.finder.is_some() {
+            let rows = self.finder_rows();
+            draw_box(&mut body, &rows, self.cols, h);
         }
         Frame {
             body,
@@ -1790,7 +1955,15 @@ impl Viewer {
         } else {
             ((self.top as f64 / max_top as f64) * 100.0).round() as usize
         };
-        let name = format!(" {} ", one_line(&self.name));
+        if self.mode == Mode::Command {
+            return prompt_status(
+                &self.command.text,
+                &self.command.matches,
+                self.command.running.is_some(),
+                cols,
+            );
+        }
+        let name = format!(" {} ", one_line(&self.shown_name()));
         let follow = match self.follow {
             Follow::On => " FOLLOW ",
             Follow::Paused => " follow paused ",

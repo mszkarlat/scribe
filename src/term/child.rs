@@ -57,3 +57,22 @@ pub fn run_in_terminal(program: &str, argv: &[String], cwd: Option<&Path>) -> Ch
         Err(e) => ChildExit::Failed(e.to_string()),
     }
 }
+
+/// Make scribe's process group the terminal's foreground group again. An interactive shell with
+/// job control makes its own group the foreground and may leave it so when it exits; scribe then
+/// reads and writes the terminal from the background, which fails. SIGTTOU (sent to a background
+/// group that changes the foreground) is ignored for the call.
+pub fn reclaim_foreground() -> io::Result<()> {
+    let tty = File::open("/dev/tty")?;
+    // SAFETY: plain libc calls on a descriptor we own; the old SIGTTOU disposition is put back.
+    let result = unsafe {
+        let old = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        let r = libc::tcsetpgrp(std::os::fd::AsRawFd::as_raw_fd(&tty), libc::getpgrp());
+        libc::signal(libc::SIGTTOU, old);
+        r
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

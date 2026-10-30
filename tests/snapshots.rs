@@ -198,13 +198,21 @@ fn listing_text(source: &str) -> String {
 fn diagram_listings_match_the_typescript_snapshots() {
     let snapshots = read_vitest_snapshots("ts/test/__snapshots__/diagram.test.ts.snap");
     let fences = architecture_fences();
-    let state = snapshot_string(&snapshots["text listings > lists every state transition grouped by source state 1"]);
+    let state = snapshot_string(
+        &snapshots["text listings > lists every state transition grouped by source state 1"],
+    );
     assert_eq!(listing_text(&fences[2]), state);
-    let c4 = snapshot_string(&snapshots["text listings > lists C4 elements by boundary, then relationships, then unknown macros 1"]);
+    let c4 = snapshot_string(
+        &snapshots["text listings > lists C4 elements by boundary, then relationships, then unknown macros 1"],
+    );
     assert_eq!(listing_text(&fences[1]), c4);
-    let flow = listing_text("graph LR\n  a[Start] --> b{Choice}\n  b -->|yes| c\n  subgraph g[Group]\n    c\n  end");
+    let flow = listing_text(
+        "graph LR\n  a[Start] --> b{Choice}\n  b -->|yes| c\n  subgraph g[Group]\n    c\n  end",
+    );
     assert!(flow.contains("a → b"), "{flow}");
-    let seq = listing_text("sequenceDiagram\n  participant A as Alice\n  A->>B: hello\n  B-->>A: hi back");
+    let seq = listing_text(
+        "sequenceDiagram\n  participant A as Alice\n  A->>B: hello\n  B-->>A: hi back",
+    );
     for want in ["A  (Alice)", "A → B  hello", "B ⇢ A  hi back"] {
         assert!(seq.contains(want), "{seq}");
     }

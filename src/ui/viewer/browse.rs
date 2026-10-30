@@ -1,0 +1,749 @@
+// Browse mode: the explorer to the left of the document, opening the file under its cursor, the
+// find-a-file and cd boxes, `h` / `l` to browse another folder, and the info strip (`m`).
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use crate::explorer::files::FileList;
+use crate::explorer::finder::{Finder, FinderKind, folder_list};
+use crate::explorer::load::Loaded;
+use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
+use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
+use crate::nav::state::SavedPosition;
+use crate::style::text::{Segment, Style, fit_tail, fit_text, seg, text_width};
+use crate::style::theme;
+
+use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
+
+/// The explorer takes a quarter of the window within these widths until `<` / `>` (or the config)
+/// set its width, within `MIN_WIDTH` and what leaves the document `DOCUMENT_MIN_COLS`. It hides
+/// below `EXPLORER_MIN_COLS`.
+const AUTO_MIN: usize = 18;
+const AUTO_MAX: usize = 36;
+const MIN_WIDTH: usize = 12;
+const WIDTH_STEP: usize = 4;
+const EXPLORER_MIN_COLS: usize = 50;
+const DOCUMENT_MIN_COLS: usize = 30;
+/// The info strip shows only while it leaves the tree at least this many rows.
+const MIN_TREE_ROWS: usize = 8;
+
+impl Viewer {
+    /// Cells the explorer takes (0: none, hidden, or the window is too narrow), border not counted.
+    pub(super) fn explorer_cols(&self) -> usize {
+        if self.explorer.is_none() || !self.explorer_shown || self.cols < EXPLORER_MIN_COLS {
+            return 0;
+        }
+        match self.explorer_width {
+            None => (self.cols / 4).clamp(AUTO_MIN, AUTO_MAX),
+            Some(w) => self.clamp_explorer(w),
+        }
+    }
+
+    fn clamp_explorer(&self, width: usize) -> usize {
+        width
+            .min(self.cols.saturating_sub(1 + DOCUMENT_MIN_COLS))
+            .max(MIN_WIDTH)
+    }
+
+    /// Rows the info strip takes under the tree (its rule and rows): 0 when off or too short.
+    fn strip_rows(&self) -> usize {
+        if !self.meta_shown || self.explorer_cols() == 0 {
+            return 0;
+        }
+        let rows = META_ROWS + 1;
+        if self.body_height().saturating_sub(rows) >= MIN_TREE_ROWS {
+            rows
+        } else {
+            0
+        }
+    }
+
+    /// Rows the explorer's tree takes: the body, less the info strip.
+    pub(super) fn explorer_height(&self) -> usize {
+        self.body_height() - self.strip_rows()
+    }
+
+    fn explorer_has_keys(&self) -> bool {
+        self.explorer_focused && self.explorer_cols() > 0
+    }
+
+    /// What the status bar calls the document: browse mode names it from the folder down.
+    pub(super) fn shown_name(&self) -> String {
+        if self.from_stdin {
+            return "stdin".into();
+        }
+        let root = self.explorer.as_ref().map(|e| e.root().to_path_buf());
+        match (&self.path, root) {
+            (None, Some(root)) => format!(
+                "{}/",
+                root.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.display().to_string())
+            ),
+            (Some(path), Some(root)) => match path.strip_prefix(&root) {
+                Ok(rel) => rel.display().to_string(),
+                Err(_) => path.display().to_string(),
+            },
+            (Some(path), None) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.name.clone()),
+            (None, None) => self.name.clone(),
+        }
+    }
+
+    /// The file shown, for the run loop (watching, reloading, editing, remembering).
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Browse mode: show another file. Not a change to the file on screen, so no markers and no
+    /// "updated"; what was tied to the old file's rows goes. A search stays and runs again.
+    pub fn open(
+        &mut self,
+        path: PathBuf,
+        loaded: Loaded,
+        initial: Option<SavedPosition>,
+        now: Instant,
+    ) {
+        self.path = Some(path);
+        self.doc = loaded.doc;
+        self.source = loaded.source;
+        self.clear_selection();
+        self.changes = None;
+        self.marks = None;
+        self.change_current = None;
+        self.stop_flash();
+        self.hoff.clear();
+        self.click_source = None;
+        self.last_click = None;
+        self.number_typed.clear();
+        // A note about the old file must not stand under the new one's name; one about the
+        // folder stays.
+        if !self.note.as_ref().is_some_and(|n| n.about_folder) {
+            self.note = None;
+        }
+        if matches!(self.mode, Mode::Outline | Mode::Hints) {
+            self.mode = Mode::Normal;
+        }
+        // Nothing of the old file may anchor the new one's position.
+        self.lines.clear();
+        self.top = 0;
+        self.relayout(None);
+        if let Some(pos) = initial {
+            self.open_at(pos);
+            self.notify(
+                &format!("back at line {}, where you left off", pos.line),
+                NOTE_MS,
+                now,
+            );
+        }
+    }
+
+    /// Browse mode: show a notice with no file behind it (an empty folder).
+    pub fn open_notice(&mut self, loaded: Loaded) {
+        self.path = None;
+        self.doc = loaded.doc;
+        self.source = loaded.source;
+        self.lines.clear();
+        self.top = 0;
+        self.relayout(None);
+    }
+
+    /// Browsing a folder.
+    pub fn browsing(&self) -> bool {
+        self.explorer.is_some()
+    }
+
+    /// The browsed folder.
+    pub fn explorer_root_path(&self) -> Option<PathBuf> {
+        self.explorer_root()
+    }
+
+    /// For the run loop: a ticket for asking git what it ignores in the browsed folder.
+    pub fn request_ignored(&mut self) -> Option<Ticket> {
+        Some(self.explorer.as_mut()?.request_ignored())
+    }
+
+    /// What git ignores landed (greyed in the explorer).
+    pub fn take_ignored(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<std::collections::HashSet<String>>, String>,
+    ) -> Result<(), String> {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Ok(());
+        };
+        explorer.take_ignored(ticket, result).map(|_| ())
+    }
+
+    /// Read the folders again after a shell or a command (new and deleted files).
+    pub fn refresh_browsed(&mut self) {
+        self.refresh_explorer();
+    }
+
+    /// The first file to show when browsing begins (the README, else the first file).
+    pub fn initial_file(&mut self) -> Option<PathBuf> {
+        let height = self.explorer_height();
+        let explorer = self.explorer.as_mut()?;
+        let first = explorer.initial_file()?;
+        explorer.select(&first, Some(height));
+        Some(first)
+    }
+
+    /// Browse-mode keys; None when the key is not the explorer's (it then acts on the document).
+    pub(super) fn browse_key(&mut self, name: &str, now: Instant) -> Option<Outcome> {
+        self.explorer.as_ref()?;
+        let focused = self.explorer_has_keys();
+        let outcome = match name {
+            "tab" => self.toggle_focus(now),
+            "t" => self.toggle_explorer(now),
+            "<" => self.resize_explorer(false, now),
+            ">" => self.resize_explorer(true, now),
+            "p" => self.open_finder(FinderKind::File),
+            "o" if focused => self.open_finder(FinderKind::File),
+            "D" | "d" | "s" => self.say(
+                "d, D and s (changed files, content search) come with M6 of the Rust port",
+                now,
+            ),
+            "/" if focused => self.say("content search comes with M6 of the Rust port", now),
+            "l" if focused => self.open_finder(FinderKind::Folder),
+            "h" if focused => self.cd_up(now),
+            "r" if focused => {
+                // `r` reads the folders again, and the file shown too.
+                self.refresh_explorer();
+                return Some(Outcome::Reload);
+            }
+            _ if focused => {
+                let height = self.explorer_height();
+                let action = self.explorer.as_mut()?.key(name, height)?;
+                self.explorer_action(action, now)
+            }
+            _ => return None,
+        };
+        Some(outcome)
+    }
+
+    fn explorer_action(&mut self, action: ExplorerAction, now: Instant) -> Outcome {
+        if action.focus_viewer {
+            self.explorer_focused = false;
+        }
+        if let Some(dir) = action.step {
+            return self.step_change(dir > 0, now);
+        }
+        match action.preview {
+            Some(path) if Some(&path) != self.path.as_ref() => Outcome::Select(path),
+            _ => Outcome::Paint,
+        }
+    }
+
+    pub(super) fn explorer_click(&mut self, row: usize, col: usize) -> Outcome {
+        // The status bar, or the info strip under the tree.
+        if row >= self.explorer_height() || self.explorer.is_none() {
+            return Outcome::Ignore;
+        }
+        self.explorer_focused = true;
+        self.clear_selection();
+        let (width, height) = (self.explorer_cols(), self.explorer_height());
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        let action = explorer.click(row, col, width, height);
+        self.explorer_action(action, Instant::now())
+    }
+
+    /// Tab: move the keys between the explorer and the document, showing the explorer if hidden.
+    fn toggle_focus(&mut self, now: Instant) -> Outcome {
+        if !self.explorer_shown {
+            self.explorer_shown = true;
+            self.explorer_focused = true;
+            self.relayout(None);
+            return Outcome::Paint;
+        }
+        if self.explorer_cols() == 0 {
+            return self.say("the window is too narrow for the explorer", now);
+        }
+        self.explorer_focused = !self.explorer_focused;
+        Outcome::Paint
+    }
+
+    /// `t`: hide or show the explorer; showing it gives it the keys.
+    fn toggle_explorer(&mut self, now: Instant) -> Outcome {
+        self.explorer_shown = !self.explorer_shown;
+        self.explorer_focused = self.explorer_shown;
+        self.clear_selection();
+        // The document's pane changed width.
+        self.relayout(None);
+        if self.explorer_shown && self.explorer_cols() == 0 {
+            return self.say("the window is too narrow for the explorer", now);
+        }
+        Outcome::Paint
+    }
+
+    /// `<` / `>`: narrow or widen the explorer by a step.
+    fn resize_explorer(&mut self, wider: bool, now: Instant) -> Outcome {
+        let current = self.explorer_cols();
+        if current == 0 {
+            let why = if self.explorer_shown {
+                "the window is too narrow for the explorer"
+            } else {
+                "press t to show the explorer"
+            };
+            return self.say(why, now);
+        }
+        let wanted = if wider {
+            current + WIDTH_STEP
+        } else {
+            current.saturating_sub(WIDTH_STEP)
+        };
+        let next = self.clamp_explorer(wanted);
+        if next == current {
+            let edge = if wider {
+                "as wide as it goes"
+            } else {
+                "as narrow as it goes"
+            };
+            return self.say(&format!("explorer {current} columns, {edge}"), now);
+        }
+        self.explorer_width = Some(next);
+        self.clear_selection();
+        self.relayout(None);
+        self.say(&format!("explorer {next} columns"), now)
+    }
+
+    /// Read the explorer's folders again (new and deleted files).
+    pub(super) fn refresh_explorer(&mut self) {
+        let height = self.explorer_height();
+        self.meta_cache.clear();
+        if let Some(e) = self.explorer.as_mut() {
+            e.refresh(height);
+        }
+    }
+
+    /// After the folders were read again: if the explorer's cursor is on a file other than the
+    /// one shown (the shown one was deleted, say), show it.
+    pub(super) fn sync_explorer(&mut self) -> Outcome {
+        if self.explorer_cols() == 0 {
+            return Outcome::Paint;
+        }
+        let row = self.explorer.as_mut().and_then(|e| e.current());
+        match row {
+            Some(row)
+                if row.kind == crate::explorer::tree::RowKind::File
+                    && Some(&row.path) != self.path.as_ref() =>
+            {
+                Outcome::Select(row.path)
+            }
+            _ => Outcome::Paint,
+        }
+    }
+
+    /// Browse `root` instead, opened at its README (or first file).
+    pub(super) fn reroot(&mut self, root: PathBuf) -> Outcome {
+        let height = self.explorer_height();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        if explorer.root() != root {
+            self.previous_root = Some(explorer.root().to_path_buf());
+        }
+        explorer.set_root(root);
+        self.meta_cache.clear();
+        let first = explorer.initial_file();
+        match first {
+            Some(first) => {
+                explorer.select(&first, Some(height));
+                if Some(&first) == self.path.as_ref() {
+                    Outcome::Paint
+                } else {
+                    Outcome::Select(first)
+                }
+            }
+            None => Outcome::Paint,
+        }
+    }
+
+    /// The explorer's root, for commands and their completion.
+    pub(super) fn explorer_root(&self) -> Option<PathBuf> {
+        self.explorer.as_ref().map(|e| e.root().to_path_buf())
+    }
+
+    /// `h`: browse the folder above.
+    fn cd_up(&mut self, now: Instant) -> Outcome {
+        let Some(root) = self.explorer_root() else {
+            return Outcome::Ignore;
+        };
+        let Some(parent) = root.parent().map(Path::to_path_buf) else {
+            return self.say("already at the top folder", now);
+        };
+        let outcome = self.reroot(parent.clone());
+        self.say_browsing(&parent, now);
+        outcome
+    }
+
+    pub(super) fn say_browsing(&mut self, folder: &Path, now: Instant) {
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder.display().to_string());
+        self.notify_folder(&format!("browsing {}/", one_line(&name)), NOTE_MS, now);
+    }
+
+    // ---- the info strip ----
+
+    /// `m`: show or hide the info strip; with the explorer hidden, one `ls -la` line instead.
+    pub(super) fn toggle_meta(&mut self, now: Instant) -> Outcome {
+        if self.explorer_cols() == 0 {
+            return self.meta_note(now);
+        }
+        self.meta_shown = !self.meta_shown;
+        if self.meta_shown && self.strip_rows() == 0 {
+            self.meta_shown = false;
+            return self.say("the window is too short for the info strip", now);
+        }
+        // The tree got shorter or taller: keep the cursor in view.
+        let height = self.explorer_height();
+        if let Some(e) = self.explorer.as_mut()
+            && let Some(row) = e.current()
+        {
+            e.select(&row.path, Some(height));
+        }
+        Outcome::Paint
+    }
+
+    /// A line as `ls -la` gives it, about the row under the explorer's cursor (with the keys),
+    /// else the file shown.
+    fn meta_note(&mut self, now: Instant) -> Outcome {
+        let row = if self.explorer_has_keys() {
+            self.explorer.as_mut().and_then(|e| e.current())
+        } else {
+            None
+        };
+        let path = match (row, &self.path) {
+            (Some(row), _) => row.path,
+            (None, Some(path)) => std::path::absolute(path).unwrap_or_else(|_| path.clone()),
+            (None, None) => {
+                return self.say(
+                    if self.from_stdin {
+                        "stdin is not a file"
+                    } else {
+                        "no file here"
+                    },
+                    now,
+                );
+            }
+        };
+        match read_meta(&path) {
+            Ok(meta) => {
+                let line = meta_line(&meta, SystemTime::now());
+                self.notify(&line, 8000, now);
+            }
+            Err(e) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.notify(&format!("cannot read {}: {e}", one_line(&name)), 4000, now);
+            }
+        }
+        Outcome::Paint
+    }
+
+    /// The info strip's rows, each `width` cells: a rule, then the details of the row under the cursor.
+    fn meta_strip(&mut self, width: usize) -> Vec<Vec<Segment>> {
+        let line = |text: &str, style: &Style| {
+            let fitted = fit_text(&one_line(text), width.saturating_sub(1));
+            let pad = " ".repeat(width.saturating_sub(1 + text_width(&fitted)));
+            vec![seg(format!(" {fitted}{pad}"), style)]
+        };
+        let mut out = vec![vec![seg("─".repeat(width), &theme::EXPLORER_BORDER)]];
+        let row = self.explorer.as_mut().and_then(|e| e.current());
+        let texts: Vec<String> = match row {
+            None => vec!["nothing here".into()],
+            Some(row) => {
+                let entry = self.meta_cache.entry(row.path.clone()).or_insert_with(|| {
+                    read_meta(&row.path).map_err(|e| format!("cannot read: {e}"))
+                });
+                match entry {
+                    Ok(meta) => meta_rows(meta, SystemTime::now()),
+                    Err(e) => vec![e.clone()],
+                }
+            }
+        };
+        for (i, text) in texts.iter().enumerate() {
+            out.push(line(
+                text,
+                if i == 0 {
+                    &theme::EXPLORER_HEADER
+                } else {
+                    &Style::PLAIN
+                },
+            ));
+        }
+        while out.len() < META_ROWS + 1 {
+            out.push(vec![seg(" ".repeat(width), &Style::PLAIN)]);
+        }
+        out
+    }
+
+    /// Put the explorer, its info strip and its border in front of each body row.
+    pub(super) fn prefix_explorer(&mut self, body: &mut Vec<Vec<Segment>>, height: usize) {
+        let side = self.explorer_cols();
+        if side == 0 {
+            return;
+        }
+        let focused = self.explorer_has_keys();
+        let tree_height = self.explorer_height();
+        let shown = self.path.clone();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        let mut rows = explorer.render(side, tree_height, focused, shown.as_deref(), None);
+        if self.strip_rows() > 0 {
+            rows.append(&mut self.meta_strip(side));
+        }
+        let border_style = if focused {
+            theme::EXPLORER_BORDER
+        } else {
+            theme::EXPLORER_BORDER_VIEWER
+        };
+        // Darker than the document, when the terminal said what its background is.
+        let tint = theme::sidebar_background(self.background.as_deref())
+            .ok()
+            .flatten();
+        while body.len() < height {
+            body.push(Vec::new());
+        }
+        for (r, doc_row) in body.iter_mut().enumerate().take(height) {
+            let mut row: Vec<Segment> = rows
+                .get(r)
+                .cloned()
+                .unwrap_or_else(|| vec![seg(" ".repeat(side), &Style::PLAIN)]);
+            if let Some(tint) = &tint {
+                row = row
+                    .into_iter()
+                    .map(|s| seg(s.text, &s.style.merge(tint)))
+                    .collect();
+            }
+            row.push(seg("│", &border_style));
+            row.append(doc_row);
+            *doc_row = row;
+        }
+    }
+
+    // ---- finding a file or a folder ----
+
+    fn open_finder(&mut self, kind: FinderKind) -> Outcome {
+        let mut finder = Finder::new(kind);
+        if let Some(list) = self.explorer.as_ref().and_then(|e| e.files()).cloned() {
+            finder.set_list(if kind == FinderKind::Folder {
+                folder_list(&list)
+            } else {
+                list
+            });
+        }
+        let listed = finder.list.is_some();
+        self.finder = Some(finder);
+        self.set_mode(Mode::Finder);
+        if listed {
+            Outcome::Paint
+        } else {
+            Outcome::ListFiles
+        }
+    }
+
+    /// For the run loop: a ticket for listing the browsed folder's files, if one is needed.
+    pub fn request_files(&mut self) -> Option<(Ticket, PathBuf)> {
+        let explorer = self.explorer.as_mut()?;
+        let root = explorer.root().to_path_buf();
+        Some((explorer.request_files()?, root))
+    }
+
+    /// The listing landed.
+    pub fn take_files(&mut self, ticket: &Ticket, result: Result<FileList, String>) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        match explorer.take_files(ticket, result) {
+            Ok(Fetched::Shown) => {}
+            Ok(_) => return,
+            Err(e) => {
+                if let Some(f) = self.finder.as_mut() {
+                    f.error = Some(e);
+                }
+                return;
+            }
+        }
+        let Some(list) = explorer.files().cloned() else {
+            return;
+        };
+        if let Some(f) = self.finder.as_mut() {
+            let kind = f.kind;
+            f.set_list(if kind == FinderKind::Folder {
+                folder_list(&list)
+            } else {
+                list
+            });
+        }
+    }
+
+    fn finder_visible(&self) -> usize {
+        self.body_height().saturating_sub(4).clamp(1, 20)
+    }
+
+    /// Typing narrows the list; arrows (and Ctrl-N / Ctrl-P) move; Enter opens; Esc closes.
+    pub(super) fn finder_key(&mut self, name: &str, ctrl: bool, alt: bool) -> Outcome {
+        let page = self.finder_visible().saturating_sub(1).max(1) as isize;
+        let Some(finder) = self.finder.as_mut() else {
+            self.mode = Mode::Normal;
+            return Outcome::Paint;
+        };
+        if ctrl {
+            match name {
+                "u" => finder.set_query(""),
+                "n" => finder.move_by(1),
+                "p" => finder.move_by(-1),
+                _ => return Outcome::Ignore,
+            }
+            return Outcome::Paint;
+        }
+        match name {
+            "escape" => {
+                self.finder = None;
+                self.mode = Mode::Normal;
+            }
+            "enter" => return self.pick_found(),
+            "down" => finder.move_by(1),
+            "up" => finder.move_by(-1),
+            "pgdn" => finder.move_by(page),
+            "pgup" => finder.move_by(-page),
+            "backspace" => {
+                let mut q = finder.query.clone();
+                q.pop();
+                finder.set_query(&q);
+            }
+            _ if alt || name.chars().count() != 1 => return Outcome::Ignore,
+            _ => {
+                let q = format!("{}{name}", finder.query);
+                finder.set_query(&q);
+            }
+        }
+        Outcome::Paint
+    }
+
+    /// Enter: show the selected file and give the keys to the viewer; or, in the cd box, browse
+    /// the selected folder.
+    fn pick_found(&mut self) -> Outcome {
+        let Some(finder) = self.finder.take() else {
+            return Outcome::Ignore;
+        };
+        self.mode = Mode::Normal;
+        let (Some(rel), Some(root)) = (finder.selected().map(str::to_string), self.explorer_root())
+        else {
+            return Outcome::Paint;
+        };
+        let path = root.join(&rel);
+        let now = Instant::now();
+        if finder.kind == FinderKind::Folder {
+            let outcome = self.reroot(path.clone());
+            self.say_browsing(&path, now);
+            return outcome;
+        }
+        let height = self.explorer_height();
+        if let Some(explorer) = self.explorer.as_mut()
+            && !explorer.select(&path, Some(height))
+        {
+            // A file made after its folder was read is not in the tree yet.
+            explorer.refresh(height);
+            explorer.select(&path, Some(height));
+        }
+        self.explorer_action(
+            ExplorerAction {
+                preview: Some(path),
+                focus_viewer: true,
+                step: None,
+            },
+            now,
+        )
+    }
+
+    /// The finder box's rows: the prompt and count, the matches, a footer.
+    pub(super) fn finder_rows(&mut self) -> Vec<Vec<Segment>> {
+        let inner = self.cols.saturating_sub(2).min(100);
+        let visible = self.finder_visible();
+        let Some(finder) = self.finder.as_mut() else {
+            return Vec::new();
+        };
+        finder.keep_visible(visible);
+        let finder = &*finder;
+        let line = |text: &str, style: &Style| {
+            let fitted = fit_text(text, inner);
+            vec![seg(
+                format!(
+                    "{fitted}{}",
+                    " ".repeat(inner.saturating_sub(text_width(&fitted)))
+                ),
+                style,
+            )]
+        };
+        let folders = finder.kind == FinderKind::Folder;
+        let noun = if folders { "folders" } else { "files" };
+        let count = match (&finder.error, &finder.list) {
+            (Some(_), _) => "failed".to_string(),
+            (None, Some(list)) => {
+                let limit = if !list.partial {
+                    String::new()
+                } else if folders {
+                    ", some left out".into()
+                } else {
+                    format!(", stopped at {}", list.paths.len())
+                };
+                format!(
+                    "{} of {} {noun}{limit}",
+                    finder.matches.len(),
+                    list.paths.len()
+                )
+            }
+            (None, None) => format!("listing {noun}…"),
+        };
+        let label = if folders { " cd: " } else { " find: " };
+        let room = inner
+            .saturating_sub(text_width(label) + 1 + 1 + text_width(&count) + 2)
+            .max(1);
+        let prompt = format!("{label}{}", fit_tail(&one_line(&finder.query), room));
+        let gap = inner
+            .saturating_sub(text_width(&prompt) + 1 + text_width(&count) + 1)
+            .max(1);
+        let mut rows = vec![vec![
+            seg(prompt, &theme::HELP_BOX),
+            seg(" ", &Style::PLAIN),
+            seg(format!("{}{count} ", " ".repeat(gap)), &theme::HELP_BOX),
+        ]];
+        let (scroll, sel) = (finder.scroll, finder.sel);
+        for k in 0..visible {
+            if k == 0
+                && let Some(e) = &finder.error
+            {
+                rows.push(line(&format!(" {}", one_line(e)), &theme::HELP_BOX));
+                continue;
+            }
+            match (&finder.list, finder.matches.get(scroll + k)) {
+                (Some(list), Some(&m)) => {
+                    let style = if scroll + k == sel {
+                        theme::OUTLINE_SELECTED
+                    } else {
+                        theme::HELP_BOX
+                    };
+                    rows.push(line(&format!(" {}", one_line(&list.paths[m])), &style));
+                }
+                _ => rows.push(line("", &theme::HELP_BOX)),
+            }
+        }
+        let footer = if folders {
+            " ↑/↓ move  Enter browse it  Esc close"
+        } else {
+            " ↑/↓ move  Enter open  Esc close"
+        };
+        rows.push(line(footer, &theme::HELP_BOX));
+        rows
+    }
+}

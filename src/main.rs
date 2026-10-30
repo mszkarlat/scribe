@@ -2,7 +2,7 @@
 // cat FILE | scribe (or scribe -) — markdown read from stdin.
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::FileTypeExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use scribe_md::document::{Doc, parse_file, parse_markdown};
 use scribe_md::highlight::Highlighter;
 use scribe_md::layout::{Highlighted, LayoutOptions, layout};
 use scribe_md::style::text::sanitise;
-use scribe_md::ui::run::{ViewerOptions, run_viewer};
+use scribe_md::ui::run::{Start, ViewerOptions, run_viewer};
 
 /// A failure to report and exit with: file names and system messages are sanitised, so no byte
 /// of them reaches the terminal raw.
@@ -78,34 +78,63 @@ fn run(argv: &[String]) -> Result<(), Failure> {
     }
     // `-`, or no argument with something piped in, reads stdin.
     let from_stdin = args.stdin || (args.file.is_none() && !stdin_is_tty && stdin_has_input());
-    if args.file.is_none() && !from_stdin {
+    let stdout_is_tty = io::stdout().is_terminal();
+    // No argument in a terminal browses the working folder; otherwise there is nothing to show.
+    if args.file.is_none() && !from_stdin && !(stdin_is_tty && stdout_is_tty) {
         return Err(Failure::new(USAGE, 2));
     }
-    let highlighter = Arc::new(Highlighter::new());
-    let (doc, source) = read_document(&args, from_stdin, &highlighter)?;
-    if !io::stdout().is_terminal() {
-        return print_piped(&doc, &args, &highlighter);
+    let target = args.file.clone().unwrap_or_else(|| ".".to_string());
+    let folder = !from_stdin && Path::new(&target).is_dir();
+    if args.diff && !folder {
+        let name = if from_stdin { "stdin" } else { target.as_str() };
+        return Err(Failure::new(
+            format!(
+                "scribe: --diff needs a folder (it lists the files changed against git): {name} is not one"
+            ),
+            2,
+        ));
     }
-    let path = if from_stdin {
-        None
+    if folder && !stdout_is_tty {
+        return Err(Failure::new(
+            format!(
+                "scribe: {target} is a folder: browsing a folder needs a terminal (give a file to print it)"
+            ),
+            2,
+        ));
+    }
+    let highlighter = Arc::new(Highlighter::new());
+    let start = if folder {
+        Start::Folder(PathBuf::from(&target))
     } else {
-        args.file.as_deref().map(Path::new)
-    };
-    let name = match path {
-        Some(p) => p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| p.display().to_string()),
-        None => "stdin".to_string(),
+        let (doc, source) = read_document(&args, from_stdin, &highlighter)?;
+        if !stdout_is_tty {
+            return print_piped(&doc, &args, &highlighter);
+        }
+        let path = (!from_stdin).then(|| PathBuf::from(&target));
+        let name = match &path {
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string()),
+            None => "stdin".to_string(),
+        };
+        Start::Document {
+            doc,
+            source,
+            name,
+            path,
+        }
     };
     let options = ViewerOptions {
         mouse: args.mouse,
+        icons: true,
+        explorer_width: None,
         restore: args.restore,
         watch: args.watch,
         images: args.images,
         cache: args.cache,
     };
-    let leftovers = run_viewer(doc, source, &name, path, highlighter, &options)
+    let leftovers = run_viewer(start, highlighter, &options)
         .map_err(|e| Failure::new(format!("scribe: {e}"), 1))?;
     for warning in leftovers.warnings {
         eprintln!("{}", sanitise(&warning));
