@@ -303,6 +303,10 @@ pub struct Viewer {
     previous_root: Option<PathBuf>,
     command: command::CommandState,
     git: git::GitState,
+    /// Config `max-width`: the widest the document is laid out.
+    max_width: Option<usize>,
+    /// Config `[keys]`: the key pressed → the built-in key it acts as (normal mode and the explorer).
+    keys: HashMap<String, String>,
 }
 
 /// A name for the status bar: sanitised, line breaks and tabs shown as `?`.
@@ -391,6 +395,8 @@ impl Viewer {
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
+            max_width: None,
+            keys: HashMap::new(),
         };
         viewer.relayout(None);
         viewer
@@ -429,6 +435,27 @@ impl Viewer {
         self.cols.saturating_sub(self.pane_left())
     }
 
+    /// The width the document is laid out at: the pane, capped by the config's `max-width`.
+    fn layout_width(&self) -> usize {
+        match self.max_width {
+            Some(max) => self.pane_cols().min(max),
+            None => self.pane_cols(),
+        }
+    }
+
+    /// The config's preferences: start wrapped or not, the layout width cap, and key remaps.
+    pub fn configure(
+        &mut self,
+        wrap: bool,
+        max_width: Option<usize>,
+        keys: HashMap<String, String>,
+    ) {
+        self.wrap = wrap;
+        self.max_width = max_width;
+        self.keys = keys;
+        self.relayout(None);
+    }
+
     fn body_height(&self) -> usize {
         self.rows.saturating_sub(1).max(1)
     }
@@ -449,7 +476,7 @@ impl Viewer {
             },
             None => a,
         });
-        let before = (self.lines.len(), self.pane_cols());
+        let before = (self.lines.len(), self.layout_width());
         let highlights = self.highlights.as_ref();
         let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
         let diagrams = self.diagrams.as_ref();
@@ -458,7 +485,7 @@ impl Viewer {
             None => DiagramStatus::Pending,
         };
         let options = LayoutOptions {
-            width: self.pane_cols(),
+            width: self.layout_width(),
             margin: MARGIN,
             wrap: self.wrap,
             highlight: Some(&lookup),
@@ -512,7 +539,7 @@ impl Viewer {
             .map(|h| change_marks(&self.lines, h));
         self.compute_overflow();
         // A selection is held by line index: kept only if the lines it points at did not move.
-        if (self.lines.len(), self.pane_cols()) != before {
+        if (self.lines.len(), self.layout_width()) != before {
             self.clear_selection();
         }
         if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
@@ -1022,6 +1049,13 @@ impl Viewer {
             Mode::Hints => return self.hint_key(name, ctrl, alt, now),
             Mode::Normal => {}
         }
+        // A remapped key acts as the key it stands for, but not with Ctrl or Alt.
+        let remapped = if alt || ctrl {
+            None
+        } else {
+            self.keys.get(name).cloned()
+        };
+        let name = remapped.as_deref().unwrap_or(name);
         let digit = !alt && !ctrl && name.len() == 1 && name.as_bytes()[0].is_ascii_digit();
         if !self.number_typed.is_empty() && !digit {
             // A partly typed number: Esc cancels only the number; any other key cancels it and
@@ -2352,5 +2386,41 @@ mod tests {
         let before = v.top_position();
         v.resize(50, 30);
         assert_eq!(v.top_position().map(|p| p.line), before.map(|p| p.line));
+    }
+
+    fn key(name: &str, ctrl: bool) -> Key {
+        Key::Key {
+            name: name.into(),
+            ctrl,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn a_remapped_key_acts_as_the_key_it_stands_for_but_not_with_ctrl() {
+        let mut v = viewer(5);
+        let keys = [("x".to_string(), "q".to_string())].into_iter().collect();
+        v.configure(true, None, keys);
+        let now = Instant::now();
+        assert_eq!(v.handle(&key("x", true), now), Outcome::Ignore);
+        assert_eq!(v.handle(&key("x", false), now), Outcome::Quit);
+    }
+
+    #[test]
+    fn max_width_caps_the_layout_and_the_pane_wins_when_narrower() {
+        let source = "word ".repeat(60);
+        let mut v = Viewer::new(
+            parse_markdown(&source),
+            source.clone(),
+            "doc.md",
+            PathBuf::from("/tmp/doc.md"),
+            120,
+            24,
+            None,
+        );
+        v.configure(true, Some(60), HashMap::new());
+        assert!(v.lines.iter().all(|l| l.width <= 60));
+        v.configure(true, Some(10_000), HashMap::new());
+        assert!(v.lines.iter().any(|l| l.width > 60));
     }
 }

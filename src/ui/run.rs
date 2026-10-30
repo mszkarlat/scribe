@@ -39,13 +39,13 @@ use crate::nav::shell::{shell_command, shell_outcome};
 use crate::nav::state::SavedPosition;
 use crate::nav::state::{load_saved_position, save_position, state_dir};
 use crate::style::text::sanitise;
-use crate::term::caps::{LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS};
+use crate::term::caps::{Caps, LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS};
 use crate::term::child::ChildExit;
 use crate::term::child::{reclaim_foreground, run_in_terminal};
 use crate::term::input::{Key, KeyDecoder};
 use crate::term::screen::{Screen, install_panic_hook};
 use crate::watch::{WatchEvent, Watcher, watch_file};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::highlights::Highlights;
 use super::paint::{Term, draw};
@@ -95,6 +95,12 @@ pub struct ViewerOptions {
     pub restore: bool,
     /// Reload when the file changes on disk.
     pub watch: bool,
+    /// Start with long lines wrapped (`w` toggles it).
+    pub wrap: bool,
+    /// The widest the document is laid out, in columns.
+    pub max_width: Option<usize>,
+    /// Remapped keys: the key pressed → the built-in key it acts as.
+    pub keys: HashMap<String, String>,
 }
 
 /// The terminal keys are read from: always a fresh /dev/tty, as `less` does, also when stdin is
@@ -254,6 +260,10 @@ fn screen_size(terminal: &Term) -> io::Result<(usize, usize)> {
 /// Problems to report on the normal screen once the viewer has left the terminal.
 pub struct Leftovers {
     pub warnings: Vec<String>,
+    /// When each step was reached (`--timing`): the first paint, the capability probe's end.
+    pub marks: Vec<(&'static str, Instant)>,
+    /// What the terminal answered; None when scribe quit before the probe finished.
+    pub caps: Option<Caps>,
 }
 
 /// What the loop does after an event.
@@ -288,6 +298,10 @@ struct Session {
     warnings: Vec<String>,
     /// The explorer's root when its ignored paths were last asked for.
     root_seen: Option<PathBuf>,
+    /// `--timing`: when each step was reached.
+    marks: Vec<(&'static str, Instant)>,
+    /// The probe finished (answered or timed out).
+    probed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -399,10 +413,15 @@ pub fn run_viewer(
         opened_at: None,
         warnings: Vec::new(),
         root_seen: None,
+        marks: Vec::new(),
+        probed: false,
     };
     session
         .viewer
         .set_source_of(path.clone(), from_stdin, explorer, options.explorer_width);
+    session
+        .viewer
+        .configure(options.wrap, options.max_width, options.keys.clone());
     if let Some(file) = path {
         session.restore_position(&file, now);
         session.watch_shown();
@@ -422,6 +441,7 @@ pub fn run_viewer(
         session.start_jobs();
     }
     session.paint(Instant::now())?;
+    session.marks.push(("first paint", Instant::now()));
     session.start_probe()?;
     let result = session.event_loop(&rx);
     session.remember_position();
@@ -438,8 +458,11 @@ pub fn run_viewer(
     };
     session.screen.leave(extra)?;
     result?;
+    let caps = session.probed.then(|| session.probe.result.clone());
     Ok(Leftovers {
         warnings: session.warnings,
+        marks: session.marks,
+        caps,
     })
 }
 
@@ -749,6 +772,8 @@ impl Session {
 
     fn finish_probe(&mut self) -> bool {
         self.probe_state = ProbeState::Done { late: None };
+        self.probed = true;
+        self.marks.push(("caps probe", Instant::now()));
         self.apply_caps();
         true
     }

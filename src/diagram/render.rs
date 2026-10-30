@@ -37,9 +37,18 @@ const MAX_PIXELS: f64 = 16_000_000.0;
 /// a DejaVu Sans subset (Latin, arrows, box drawing), under its own licence (assets/fonts).
 const FALLBACK_FONT: &[u8] = include_bytes!("../../assets/fonts/DejaVuSans-subset.ttf");
 
-/// System fonts, plus the fallback when no sans-serif face is found; and the family to ask for.
-fn fonts() -> &'static (Arc<fontdb::Database>, String) {
-    static FONTS: OnceLock<(Arc<fontdb::Database>, String)> = OnceLock::new();
+/// The fonts diagrams are drawn with.
+struct Fonts {
+    db: Arc<fontdb::Database>,
+    /// The family to ask for.
+    family: String,
+    /// No sans-serif face was found: the bundled subset is used.
+    bundled: bool,
+}
+
+/// System fonts, plus the fallback when no sans-serif face is found.
+fn fonts() -> &'static Fonts {
+    static FONTS: OnceLock<Fonts> = OnceLock::new();
     FONTS.get_or_init(|| {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
@@ -56,16 +65,26 @@ fn fonts() -> &'static (Arc<fontdb::Database>, String) {
             db.faces()
                 .any(|f| f.families.iter().any(|(family, _)| family == *name))
         });
-        let family = match found {
-            Some(name) => (*name).to_string(),
+        let (family, bundled) = match found {
+            Some(name) => ((*name).to_string(), false),
             None => {
                 db.load_font_data(FALLBACK_FONT.to_vec());
-                "DejaVu Sans".to_string()
+                ("DejaVu Sans".to_string(), true)
             }
         };
         db.set_sans_serif_family(family.clone());
-        (Arc::new(db), family)
+        Fonts {
+            db: Arc::new(db),
+            family,
+            bundled,
+        }
     })
+}
+
+/// The family diagrams are drawn in, and whether it is the bundled subset (`--health`).
+pub fn diagram_font() -> (String, bool) {
+    let f = fonts();
+    (f.family.clone(), f.bundled)
 }
 
 /// `#rrggbb` as components.
@@ -147,16 +166,16 @@ fn strip_images(svg: &str) -> String {
 }
 
 pub fn render_diagram(req: &RenderRequest) -> Result<Rendered, String> {
-    let (db, family) = fonts();
+    let fonts = fonts();
     let options = RenderOptions {
-        theme: terminal_theme(&req.bg, &req.fg, family),
+        theme: terminal_theme(&req.bg, &req.fg, &fonts.family),
         layout: layout(),
     };
     let svg = mermaid_rs_renderer::render_with_options(&req.source, options)
         .map_err(|e| e.to_string())?;
     let svg = strip_images(&svg);
     let mut parse = usvg::Options {
-        fontdb: db.clone(),
+        fontdb: fonts.db.clone(),
         ..usvg::Options::default()
     };
     parse.resources_dir = None;

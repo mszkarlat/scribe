@@ -173,7 +173,7 @@ impl Viewer {
             return None;
         };
         let options = RemovedOptions {
-            width: self.pane_cols(),
+            width: self.layout_width(),
             wrap: self.wrap,
             margin: MARGIN,
         };
