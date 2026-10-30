@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -225,19 +225,35 @@ fn spawn_input(first: File, gate: Arc<InputGate>, events: Sender<Event>) {
 struct Suspension {
     active: AtomicBool,
     quit_when_back: AtomicBool,
+    /// SIGINTs delivered, counted in the signal handler itself (synchronously, before the signal
+    /// thread sees them), and how many there had been when the terminal was taken back: a Ctrl-C
+    /// typed in the editor can reach the signal thread after the editor has exited (on Linux it
+    /// often does), and must still be ignored.
+    sigints: AtomicUsize,
+    sigints_when_back: AtomicUsize,
 }
 
 /// Signals while a child has the terminal: Ctrl-C typed in the editor reaches the whole
 /// foreground group, scribe included, and is ignored; SIGTERM or SIGHUP quit once it is back
 /// (quitting at once would reset the terminal's modes under the editor).
 fn spawn_signals(suspension: Arc<Suspension>, events: Sender<Event>) -> io::Result<()> {
+    let counter = suspension.clone();
+    // SAFETY: the action only increments an atomic, which is async-signal-safe.
+    unsafe {
+        signal_hook::low_level::register(SIGINT, move || {
+            counter.sigints.fetch_add(1, Ordering::SeqCst);
+        })?;
+    }
     let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT])?;
     thread::spawn(move || {
         for signal in signals.forever() {
             let suspended = suspension.active.load(Ordering::SeqCst);
+            // No SIGINT since the terminal was taken back: this one came while the child ran.
+            let from_child_run = suspension.sigints.load(Ordering::SeqCst)
+                == suspension.sigints_when_back.load(Ordering::SeqCst);
             let event = match signal {
                 SIGWINCH => Event::Resize,
-                SIGINT if suspended => continue,
+                SIGINT if suspended || from_child_run => continue,
                 _ if suspended => {
                     suspension.quit_when_back.store(true, Ordering::SeqCst);
                     continue;
@@ -1173,6 +1189,10 @@ impl Session {
     fn take_back(&mut self) -> io::Result<()> {
         reclaim_foreground()?;
         self.screen.resume()?;
+        let seen = self.suspension.sigints.load(Ordering::SeqCst);
+        self.suspension
+            .sigints_when_back
+            .store(seen, Ordering::SeqCst);
         self.suspension.active.store(false, Ordering::SeqCst);
         // Not `Terminal::clear`, which asks the terminal for the cursor position (the input thread
         // would take the reply): resizing to the full area clears it and resets ratatui's buffers.
