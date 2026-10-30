@@ -202,6 +202,8 @@ pub fn run_git(
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args(args)
         .current_dir(root);
+    // A partial clone must not fetch missing objects from the network.
+    command.env("GIT_NO_LAZY_FETCH", "1");
     for name in REPO_VARIABLES {
         command.env_remove(name);
     }

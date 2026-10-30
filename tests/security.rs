@@ -402,9 +402,39 @@ fn leaves_discard_mode_after_a_quiet_moment_so_keys_are_never_swallowed_for_good
     let mut d = KeyDecoder::default();
     d.feed(&format!("\x1b[200~{}", "x".repeat(70_000)), 0);
     assert!(d.feed("abc", 100).is_empty());
-    assert_eq!(d.next_expiry(100), Some(500));
-    assert!(d.expire(700).is_empty());
-    assert_eq!(kinds(&d.feed("\x03", 800)), ["c"]);
+    assert_eq!(d.next_expiry(100), Some(2000));
+    assert!(d.expire(2200).is_empty());
+    assert_eq!(kinds(&d.feed("\x03", 2300)), ["c"]);
+}
+
+#[test]
+fn never_types_the_tail_of_a_paste_that_stalled_twice() {
+    let mut d = KeyDecoder::default();
+    d.feed(&format!("\x1b[200~{}", "x".repeat(70_000)), 0);
+    // Discard mode times out, then the tail of the paste arrives, ending in its end marker.
+    assert!(d.expire(2100).is_empty());
+    assert!(d.feed("q!rm -rf x\r\x1b[201~", 2200).is_empty());
+    assert_eq!(kinds(&d.feed("j", 2300)), ["j"]);
+}
+
+#[test]
+fn a_partial_end_marker_held_while_discarding_is_not_escape() {
+    let mut d = KeyDecoder::default();
+    d.feed(&format!("\x1b[200~{}\x1b", "x".repeat(70_000)), 0);
+    assert!(d.expire(100).is_empty());
+    assert!(d.feed("[201~", 150).is_empty());
+    assert_eq!(kinds(&d.feed("j", 200)), ["j"]);
+}
+
+#[test]
+fn caps_a_paste_whose_end_marker_has_arrived() {
+    let mut d = KeyDecoder::default();
+    assert!(
+        d.feed(&format!("\x1b[200~{}", "x".repeat(60_000)), 0)
+            .is_empty()
+    );
+    let keys = d.feed(&format!("{}\x1b[201~", "x".repeat(60_000)), 10);
+    assert_eq!(kinds(&keys), ["paste:65536"]);
 }
 
 #[test]

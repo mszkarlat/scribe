@@ -106,6 +106,8 @@ impl Viewer {
         initial: Option<SavedPosition>,
         now: Instant,
     ) {
+        // Relative links resolve from the file's own folder.
+        self.link_base = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
         self.path = Some(path);
         self.doc = loaded.doc;
         self.source = loaded.source;
@@ -174,11 +176,6 @@ impl Viewer {
     /// The browsed folder.
     pub fn explorer_root_path(&self) -> Option<PathBuf> {
         self.explorer_root()
-    }
-
-    /// For the run loop: a ticket for asking git what it ignores in the browsed folder.
-    pub fn request_ignored(&mut self) -> Option<Ticket> {
-        Some(self.explorer.as_mut()?.request_ignored())
     }
 
     /// What git ignores landed (greyed in the explorer).
@@ -677,13 +674,26 @@ impl Viewer {
         if unchanged {
             self.show_every_file(now);
         }
+        // Likewise a file without the content search's text: the search ends.
+        let unmatched = self
+            .explorer
+            .as_ref()
+            .is_some_and(|e| e.grep_query().is_some() && e.count_of(&path).is_none());
+        if unmatched {
+            self.end_grep(now);
+        }
         let height = self.explorer_height();
-        if let Some(explorer) = self.explorer.as_mut()
-            && !explorer.select(&path, Some(height))
-        {
-            // A file made after its folder was read is not in the tree yet.
-            explorer.refresh(height);
-            explorer.select(&path, Some(height));
+        let found = self
+            .explorer
+            .as_mut()
+            .is_some_and(|e| e.select(&path, Some(height)));
+        if !found {
+            // A file made after its folder was read is not in the tree yet: read the folders
+            // again (which lists again what was listed), then look once more.
+            self.refresh_explorer();
+            if let Some(explorer) = self.explorer.as_mut() {
+                explorer.select(&path, Some(height));
+            }
         }
         self.explorer_action(
             ExplorerAction {

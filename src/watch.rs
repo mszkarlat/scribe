@@ -2,8 +2,10 @@
 // writing a temporary file and renaming it over the original.
 //
 // The file's folder is watched (not the file), so a save by rename keeps being seen. The first
-// event after a quiet spell is read at once, so a save shows without waiting; events that follow
-// are debounced (read 50 ms after the last one; 200 ms after a removal, which a rename-save starts with),
+// event after a quiet spell is read 25 ms later (each event meanwhile starting that wait again),
+// so a save shows at once but a file written in a few quick chunks is not read half way; events
+// after that read are debounced (read 50 ms after the last one; 200 ms after a removal, which a
+// rename-save starts with),
 // an identical write is ignored, and a file read back empty is read once more 150 ms later: a
 // truncate-then-write editor leaves it empty for a moment.
 use std::io;
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
+const SETTLE: Duration = Duration::from_millis(25);
 const DEBOUNCE: Duration = Duration::from_millis(50);
 const AFTER_REMOVE: Duration = Duration::from_millis(200);
 const EMPTY_RETRY: Duration = Duration::from_millis(150);
@@ -112,6 +115,9 @@ pub fn watch_file(
         let mut inner: RecommendedWatcher = inner;
         let mut last = Some(shown);
         let mut retried = false;
+        let mut missing_retried = false;
+        // The first read after a quiet spell is pending: events meanwhile restart its short wait.
+        let mut settling = false;
         let mut last_touch: Option<Instant> = None;
         // Read once at the start.
         let mut due: Option<Instant> = Some(Instant::now() + DEBOUNCE);
@@ -134,9 +140,10 @@ pub fn watch_file(
                     // A save by rename put a new file in place: watch that one. Gone for now
                     // (mid-save): the folder watch reports when it is back.
                     let _ = inner.unwatch(&path);
+                    // Gone (mid-save) is not a failure; kqueue reports it as a generic error, so
+                    // the file is looked at rather than the error's kind.
                     if let Err(e) = inner.watch(&path, RecursiveMode::NonRecursive)
-                        && !matches!(e.kind, notify::ErrorKind::PathNotFound)
-                        && !matches!(&e.kind, notify::ErrorKind::Io(io) if io.kind() == io::ErrorKind::NotFound)
+                        && path.exists()
                         && !deliver(WatchEvent::Problem(format!(
                             "watching failed ({e}); r reloads by hand"
                         )))
@@ -144,15 +151,21 @@ pub fn watch_file(
                         return;
                     }
                     let now = Instant::now();
-                    // The first event after a quiet spell is read at once, and the other events
-                    // of the same save (a write, then a close) do not delay it; events after that
-                    // read push one more read to the end of the burst.
+                    // The first event after a quiet spell is read after a short wait, which further
+                    // events of the same save restart; events after that read push one more read
+                    // to the end of the burst.
                     let quiet = last_touch.is_none_or(|t| now.duration_since(t) >= DEBOUNCE);
                     last_touch = Some(now);
                     due = match due {
-                        _ if removed => Some(now + AFTER_REMOVE),
-                        Some(at) if at <= now => Some(at),
-                        None if quiet => Some(now),
+                        _ if removed => {
+                            settling = false;
+                            Some(now + AFTER_REMOVE)
+                        }
+                        None if quiet => {
+                            settling = true;
+                            Some(now + SETTLE)
+                        }
+                        Some(_) if settling => Some(now + SETTLE),
                         _ => Some(now + DEBOUNCE),
                     };
                     continue;
@@ -171,15 +184,25 @@ pub fn watch_file(
             }
             // The quiet time is over: read.
             due = None;
+            settling = false;
             let source = match std::fs::read(&path) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                // Gone mid-save (renamed away before the new file is written): look once more
+                // before saying it is missing.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && !missing_retried => {
+                    missing_retried = true;
+                    due = Some(Instant::now() + AFTER_REMOVE);
+                    continue;
+                }
                 Err(e) => {
+                    missing_retried = false;
                     if !deliver(WatchEvent::Problem(read_problem(&e))) {
                         return;
                     }
                     continue;
                 }
             };
+            missing_retried = false;
             if source.is_empty() && last.as_deref() != Some("") && !retried {
                 retried = true;
                 due = Some(Instant::now() + EMPTY_RETRY);
@@ -213,6 +236,24 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         std::fs::write(&file, "one\n").unwrap();
         std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(&file, "two\n").unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(got, WatchEvent::Changed("two\n".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_renames_the_file_away_first_reports_no_problem() {
+        let dir = std::env::temp_dir().join(format!("scribe-watch-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("doc.md");
+        std::fs::write(&file, "one\n").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _watcher = watch_file(&file, "one\n", move |e| tx.send(e).is_ok()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // vim's way: the original renamed to a backup, then a new file written in its place.
+        std::fs::rename(&file, dir.join("doc.md~")).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
         std::fs::write(&file, "two\n").unwrap();
         let got = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(got, WatchEvent::Changed("two\n".into()));

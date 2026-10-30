@@ -50,7 +50,15 @@ pub fn read_regular(path: &Path, max_bytes: u64) -> io::Result<Regular> {
         return Ok(swapped);
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.read_to_end(&mut bytes)?;
+    // A file still growing (a live log) is read no further than the limit allows.
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Ok(Regular::Large {
+            size: bytes.len() as u64,
+        });
+    }
     let source = String::from_utf8_lossy(&bytes).into_owned();
     Ok(Regular::Text {
         source,

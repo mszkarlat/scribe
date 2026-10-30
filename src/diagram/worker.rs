@@ -5,6 +5,7 @@
 // Frames on its stdin and stdout: a 4-byte big-endian length, then that many bytes. A request
 // is one JSON frame; a reply is a JSON frame, then (when it succeeded) the PNG as a second frame.
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -52,14 +53,24 @@ enum Reply {
 }
 
 /// The child's side: render each request on stdin, reply on stdout, until stdin closes.
+/// The longest one render may take in the worker before it ends itself: past the viewer's
+/// 20 s deadline, which normally kills it first.
+const SELF_LIMIT_SECS: u32 = 30;
+
 pub fn serve() -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     while let Some(frame) = read_frame(&mut input)? {
         let request: RenderRequest = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+        // A render is killed by the viewer past its deadline; if the viewer has gone (quit
+        // mid-render), the alarm ends this process instead of leaving it running.
+        // SAFETY: alarm() only arms or clears this process's SIGALRM timer.
+        unsafe { libc::alarm(SELF_LIMIT_SECS) };
         // A panic in the renderer fails this diagram, not the worker.
         let result = std::panic::catch_unwind(|| render_diagram(&request))
             .unwrap_or_else(|_| Err("the renderer crashed".into()));
+        // SAFETY: as above.
+        unsafe { libc::alarm(0) };
         match result {
             Ok(rendered) => {
                 write_frame(
@@ -106,6 +117,8 @@ impl Process {
             .stdout(Stdio::piped())
             // Its stderr would land on the viewer's screen.
             .stderr(Stdio::null())
+            // Its own process group: a Ctrl-C typed in the editor must not kill it.
+            .process_group(0)
             .spawn()?;
         let stdin = child
             .stdin
@@ -198,25 +211,37 @@ fn render_one(process: &mut Option<Process>, job: &Job, deadline: Duration) -> F
         result: Err(message),
         timed_out: false,
     };
-    if process.is_none() {
-        match Process::spawn() {
-            Ok(p) => *process = Some(p),
-            Err(e) => return failed(format!("cannot start the renderer: {e}")),
+    let request = match serde_json::to_vec(&job.request) {
+        Ok(bytes) => bytes,
+        Err(e) => return failed(e.to_string()),
+    };
+    // A worker that died while idle (killed from outside) fails the write: start a fresh one and
+    // send the job again, once.
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        if process.is_none() {
+            match Process::spawn() {
+                Ok(p) => *process = Some(p),
+                Err(e) => return failed(format!("cannot start the renderer: {e}")),
+            }
+        }
+        let Some(p) = process.as_mut() else {
+            return failed("no renderer".into());
+        };
+        let Err(e) = write_frame(&mut p.stdin, &request) else {
+            break;
+        };
+        if let Some(dead) = process.take() {
+            dead.kill();
+        }
+        if attempt == 2 {
+            return failed(format!("the renderer stopped: {e}"));
         }
     }
     let Some(p) = process.as_mut() else {
         return failed("no renderer".into());
     };
-    let request = match serde_json::to_vec(&job.request) {
-        Ok(bytes) => bytes,
-        Err(e) => return failed(e.to_string()),
-    };
-    if let Err(e) = write_frame(&mut p.stdin, &request) {
-        if let Some(dead) = process.take() {
-            dead.kill();
-        }
-        return failed(format!("the renderer stopped: {e}"));
-    }
     match p.replies.recv_timeout(deadline) {
         Ok(Ok(Reply::Ok(rendered))) => Finished {
             id: job.id,

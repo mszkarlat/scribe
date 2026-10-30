@@ -112,6 +112,9 @@ const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 /// A paste still arriving is given this long after its last chunk; then what has arrived is the paste.
 const PASTE_WAIT_MS: u64 = 2000;
+/// Discard mode (the rest of a paste that was cut short) ends after this long with nothing
+/// arriving, so keys are never swallowed for good.
+const DISCARD_QUIET_MS: u64 = 2000;
 
 fn ends_with_chars(s: &[char], tail: &[char]) -> bool {
     s.len() >= tail.len() && &s[s.len() - tail.len()..] == tail
@@ -153,6 +156,9 @@ pub struct KeyDecoder {
     discarding: bool,
     /// When the last chunk arrived: a paste in progress, and discard mode, are timed from here.
     last_feed: u64,
+    /// Discard mode ended on its timer: a paste end marker arriving before any new paste still
+    /// ends that paste, and everything before it is dropped, not typed.
+    late_tail: bool,
 }
 
 impl KeyDecoder {
@@ -195,6 +201,18 @@ impl KeyDecoder {
         let s = std::mem::take(&mut self.buf);
         let mut keys = Vec::new();
         let mut i = 0;
+        if self.late_tail {
+            let end = find_chars(&s, PASTE_END, 0);
+            let start = find_chars(&s, PASTE_START, 0);
+            match (end, start) {
+                (Some(end), start) if start.is_none_or(|start| end < start) => {
+                    self.late_tail = false;
+                    i = end + PASTE_END.chars().count();
+                }
+                (_, Some(_)) => self.late_tail = false,
+                _ => {}
+            }
+        }
         if self.discarding {
             match self.skip_paste(&s, 0) {
                 Some(next) => i = next,
@@ -289,7 +307,8 @@ impl KeyDecoder {
                             return keys;
                         }
                         Some(end) => {
-                            keys.push(Key::Paste(text(&s[j + 1..end])));
+                            let last = end.min(j + 1 + MAX_PASTE);
+                            keys.push(Key::Paste(text(&s[j + 1..last])));
                             i = end + PASTE_END.chars().count();
                             continue;
                         }
@@ -346,8 +365,9 @@ impl KeyDecoder {
 
     /// Milliseconds from `now` until `expire` would act on what is held; None when nothing is.
     pub fn next_expiry(&self, now: u64) -> Option<u64> {
-        if self.discarding && self.buf.is_empty() {
-            return Some((self.last_feed + SEQ_WAIT_MS).saturating_sub(now));
+        // A partial end marker held in discard mode is never resolved as a key on its own timer.
+        if self.discarding {
+            return Some((self.last_feed + DISCARD_QUIET_MS).saturating_sub(now));
         }
         if self.buf.is_empty() {
             return None;
@@ -370,6 +390,12 @@ impl KeyDecoder {
             Some(0) => {}
             _ => return Vec::new(),
         }
+        if self.discarding {
+            self.buf.clear();
+            self.discarding = false;
+            self.late_tail = true;
+            return Vec::new();
+        }
         if self.holds_paste() {
             let start = PASTE_START.chars().count();
             let end = self.buf.len().min(start + MAX_PASTE);
@@ -385,8 +411,9 @@ impl KeyDecoder {
     /// Resolve what is held now: a lone ESC becomes Escape; anything else is dropped.
     pub fn flush(&mut self) -> Vec<Key> {
         let was = std::mem::take(&mut self.buf);
-        self.discarding = false;
-        if was == ['\x1b'] {
+        let discarding = std::mem::take(&mut self.discarding);
+        self.late_tail = false;
+        if was == ['\x1b'] && !discarding {
             vec![Key::named("escape")]
         } else {
             Vec::new()

@@ -26,6 +26,11 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 /// Work for the run loop to do on a thread; its result goes back through `take_changes`,
 /// `take_grep` or `take_base` with the same ticket or generation.
 pub enum Job {
+    /// What git ignores in the browsed folder (greyed in the explorer).
+    Ignored {
+        ticket: Ticket,
+        root: PathBuf,
+    },
     Changes {
         ticket: Ticket,
         root: PathBuf,
@@ -108,9 +113,20 @@ impl Viewer {
         });
     }
 
-    /// The folders were read again, or another one is browsed: list its changes and run its
-    /// content search again.
+    /// Ask git what it ignores in the browsed folder.
+    pub fn queue_ignored(&mut self) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        let ticket = explorer.request_ignored();
+        let root = explorer.root().to_path_buf();
+        self.git.jobs.push(Job::Ignored { ticket, root });
+    }
+
+    /// The folders were read again, or another one is browsed: ask again what git ignores, list
+    /// its changes and run its content search again.
     pub(super) fn relist(&mut self) {
+        self.queue_ignored();
         let Some(explorer) = self.explorer.as_ref() else {
             return;
         };
@@ -283,6 +299,7 @@ impl Viewer {
             explorer.marked = false;
         }
         self.git.base = None;
+        self.git.base_generation += 1;
         if self.changes.is_some() {
             self.clear_changes();
         }
@@ -375,6 +392,7 @@ impl Viewer {
         result: Result<String, String>,
         now: Instant,
     ) -> Outcome {
+        // Also dropped when `d` was left meanwhile (`stop_head_marks` bumps the generation).
         if generation != self.git.base_generation || self.path.as_deref() != Some(path) {
             return Outcome::Ignore;
         }

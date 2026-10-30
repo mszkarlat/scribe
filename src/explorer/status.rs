@@ -60,15 +60,28 @@ pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeLi
         .first()
         .map(|p| p.trim_end_matches('\n').to_string())
         .unwrap_or_default();
-    let args = [
-        "status",
-        "--porcelain",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=all",
-        "--",
-        ".",
-    ];
+    // `git status` runs a clean filter on a file whose timestamp changed: a browsed repository's
+    // own config must not run a program, so every filter it names is set to nothing.
+    let mut args: Vec<String> = Vec::new();
+    for name in filter_names(root, cancel)? {
+        for part in ["clean", "smudge", "process"] {
+            args.push("-c".into());
+            args.push(format!("filter.{name}.{part}="));
+        }
+    }
+    args.extend(
+        [
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+            "--",
+            ".",
+        ]
+        .map(String::from),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let Some(status) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
         return Ok(None);
     };
@@ -76,6 +89,34 @@ pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeLi
         files: parse_status(&status.entries, &prefix),
         partial: status.partial,
     }))
+}
+
+/// The filter drivers git's config names (`filter.<name>.<setting>`), from every config file
+/// git reads; reading the config runs nothing.
+fn filter_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
+    let args = ["config", "-z", "--name-only", "--get-regexp", "^filter\\."];
+    // Exit 1: no filter is configured.
+    let Some(run) = run_git(root, &args, FILE_LIMIT, cancel, &[0, 1])? else {
+        return Ok(Vec::new());
+    };
+    Ok(parse_filter_names(&run.entries))
+}
+
+/// `filter.<name>.<setting>` keys as driver names, each once. A name may itself hold dots.
+fn parse_filter_names(keys: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for key in keys {
+        let Some(rest) = key.strip_prefix("filter.") else {
+            continue;
+        };
+        let Some((name, _)) = rest.rsplit_once('.') else {
+            continue;
+        };
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// A file as HEAD has it (`head_path` relative to the repo root), read as a raw blob: no textconv
@@ -92,6 +133,7 @@ pub fn head_source(root: &Path, head_path: &str) -> Result<String, String> {
         ])
         .arg(format!("HEAD:{head_path}"))
         .current_dir(root);
+    command.env("GIT_NO_LAZY_FETCH", "1");
     for name in REPO_VARIABLES {
         command.env_remove(name);
     }
@@ -273,6 +315,65 @@ mod tests {
                 ("new.md", ChangeKind::A, None),
             ]
         );
+    }
+
+    #[test]
+    fn filter_names_come_from_their_keys() {
+        assert_eq!(
+            parse_filter_names(&entries(&[
+                "filter.lfs.clean",
+                "filter.lfs.process",
+                "filter.a.b.smudge"
+            ])),
+            ["lfs", "a.b"]
+        );
+    }
+
+    #[test]
+    fn a_browsed_repository_cannot_run_its_filters_through_status() {
+        let dir = std::env::temp_dir().join(format!("scribe-filter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        let marker = dir.join("ran");
+        git(&[
+            "config",
+            "filter.evil.process",
+            &format!("touch {}", marker.display()),
+        ]);
+        git(&[
+            "config",
+            "filter.evil.clean",
+            &format!("touch {}; cat", marker.display()),
+        ]);
+        // Same content, a newer timestamp: git must look at the file again.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        changed_files(&dir, &AtomicBool::new(false)).unwrap();
+        assert!(!marker.exists(), "a filter ran");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

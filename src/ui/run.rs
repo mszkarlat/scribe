@@ -21,6 +21,7 @@ use crate::diagram::cache::{DiagramCache, cache_dir};
 use crate::diagram::kitty::DELETE_ALL;
 use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
+use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::files::{FILE_LIMIT, FileList, ignored_paths, list_files};
 use crate::explorer::grep::{GrepResult, grep_files};
@@ -59,7 +60,8 @@ enum Event {
     /// SIGTERM, SIGHUP or SIGINT: quit as `q` does.
     Terminate,
     Highlight(Progress),
-    Watch(WatchEvent),
+    /// From the watcher of this generation (see `watch_generation`).
+    Watch(u64, WatchEvent),
     /// A diagram render finished in the worker.
     Diagram(Finished),
     /// The browsed folder's files, listed for the finder.
@@ -312,12 +314,12 @@ struct Session {
     /// Where the file shown was opened: browsing past a file writes a position only if it moved.
     opened_at: Option<SavedPosition>,
     warnings: Vec<String>,
-    /// The explorer's root when its ignored paths were last asked for.
-    root_seen: Option<PathBuf>,
     /// `--timing`: when each step was reached.
     marks: Vec<(&'static str, Instant)>,
     /// The probe finished (answered or timed out).
     probed: bool,
+    /// Bumped for every watcher started: events from an older one are dropped.
+    watch_generation: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -428,9 +430,9 @@ pub fn run_viewer(
         shown_text: !browsing,
         opened_at: None,
         warnings: Vec::new(),
-        root_seen: None,
         marks: Vec::new(),
         probed: false,
+        watch_generation: 0,
     };
     session
         .viewer
@@ -443,7 +445,7 @@ pub fn run_viewer(
         session.watch_shown();
     }
     if browsing {
-        session.list_ignored();
+        session.viewer.queue_ignored();
         match session.viewer.initial_file() {
             Some(first) => session.show(first)?,
             None => {
@@ -519,10 +521,21 @@ impl Session {
                             continue;
                         }
                         let outcome = self.viewer.handle(&key, now);
+                        // Keys typed with `e` (or the shell) in one read were meant for the
+                        // child, which has had the terminal since: they are dropped.
+                        let handed_over = matches!(outcome, Outcome::Edit | Outcome::Shell(_));
                         match self.act(outcome)? {
                             Flow::Quit => return Ok(()),
                             Flow::Go { paint: p } => paint |= p,
                         }
+                        if handed_over {
+                            break;
+                        }
+                    }
+                    // A scroll onto code coloured off screen: lay it out (throttled, as for
+                    // highlight progress).
+                    if self.viewer.skipped_highlight_on_screen() {
+                        highlighted_since_layout = true;
                     }
                 }
                 Ok(Event::InputEnded(None)) => return Ok(()),
@@ -538,7 +551,11 @@ impl Session {
                         highlighted_since_layout = true;
                     }
                 }
-                Ok(Event::Watch(event)) => paint |= self.file_changed(event),
+                // A watcher of a file no longer shown may have queued one last event.
+                Ok(Event::Watch(generation, event)) if generation == self.watch_generation => {
+                    paint |= self.file_changed(event)
+                }
+                Ok(Event::Watch(..)) => {}
                 Ok(Event::Diagram(finished)) => {
                     if self.viewer.take_diagram(finished, Instant::now()) {
                         self.viewer.refresh();
@@ -646,6 +663,13 @@ impl Session {
                     thread::spawn(move || {
                         let result = head_source(&root, &head_path);
                         let _ = events.send(Event::Base(generation, path, result));
+                    });
+                }
+                Job::Ignored { ticket, root } => {
+                    thread::spawn(move || {
+                        let result =
+                            ignored_paths(&root, &ticket.cancel).map_err(|e| e.to_string());
+                        let _ = events.send(Event::Ignored(ticket, result));
                     });
                 }
                 Job::Grep { ticket, root, text } => {
@@ -806,6 +830,8 @@ impl Session {
     /// Diagrams as images when the terminal shows them (and `--no-images` is off), else listings.
     fn apply_caps(&mut self) {
         let caps = self.probe.result.clone();
+        // The explorer is drawn a shade darker than this.
+        self.viewer.set_background(caps.bg.clone());
         if !(self.images && caps.graphics) {
             self.viewer.set_diagrams(None, DiagramText::Listing);
             return;
@@ -865,7 +891,6 @@ impl Session {
             );
         }
         self.watch_shown();
-        self.list_ignored();
         Ok(())
     }
 
@@ -917,6 +942,8 @@ impl Session {
     /// Watch the file shown (a text file, with watching on); stop watching anything else.
     fn watch_shown(&mut self) {
         self.watcher = None;
+        self.watch_generation += 1;
+        let generation = self.watch_generation;
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             return;
         };
@@ -925,7 +952,7 @@ impl Session {
         }
         let events = self.events.clone();
         match watch_file(&path, self.viewer.source(), move |event| {
-            events.send(Event::Watch(event)).is_ok()
+            events.send(Event::Watch(generation, event)).is_ok()
         }) {
             Ok(w) => self.watcher = Some(w),
             Err(e) => self.viewer.notify(
@@ -934,27 +961,6 @@ impl Session {
                 Instant::now(),
             ),
         }
-    }
-
-    /// Ask git, in the background, what it ignores in the browsed folder (greyed in the explorer),
-    /// once per folder browsed.
-    fn list_ignored(&mut self) {
-        let Some(root) = self.viewer.explorer_root_path() else {
-            return;
-        };
-        if self.root_seen.as_ref() == Some(&root) {
-            return;
-        }
-        self.root_seen = Some(root.clone());
-        let Some(ticket) = self.viewer.request_ignored() else {
-            return;
-        };
-        let events = self.events.clone();
-        thread::spawn(move || {
-            let result = ignored_paths(&root, &ticket.cancel).map_err(|e| e.to_string());
-            // Gone only when the viewer has quit.
-            let _ = events.send(Event::Ignored(ticket, result));
-        });
     }
 
     /// List the browsed folder's files for the finder, in the background.
@@ -1069,8 +1075,12 @@ impl Session {
     fn reload(&mut self) -> io::Result<()> {
         let now = Instant::now();
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
-            self.viewer
-                .notify("nothing to reload: the text came from stdin", NOTE_MS, now);
+            let why = if self.viewer.browsing() {
+                "nothing to reload: pick a file in the explorer"
+            } else {
+                "nothing to reload: the text came from stdin"
+            };
+            self.viewer.notify(why, NOTE_MS, now);
             return Ok(());
         };
         if self.viewer.browsing() {
@@ -1116,13 +1126,26 @@ impl Session {
     /// `e`: hand the terminal to the editor at the line being read, take it back, re-read the
     /// file and keep the reading position, the changes marked.
     fn edit(&mut self) -> io::Result<Flow> {
+        let now = Instant::now();
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
-            self.viewer.notify(
-                "no file to edit: the text came from stdin",
-                NOTE_MS,
-                Instant::now(),
-            );
+            let why = if self.viewer.browsing() {
+                "no file to edit: pick one in the explorer"
+            } else {
+                "no file to edit: the text came from stdin"
+            };
+            self.viewer.notify(why, NOTE_MS, now);
             return Ok(Flow::Go { paint: true });
+        };
+        // Never read blindly: browse mode can show a FIFO or a device as a notice.
+        let before = match read_regular(&path, u64::MAX) {
+            Ok(Regular::Text { source, .. }) => Some(source),
+            Ok(_) => {
+                self.viewer
+                    .notify("not a regular file: nothing to edit", NOTE_MS, now);
+                return Ok(Flow::Go { paint: true });
+            }
+            // Gone: the editor may make it again.
+            Err(_) => None,
         };
         let editor = editor_string(
             std::env::var("VISUAL").ok().as_deref(),
@@ -1134,11 +1157,13 @@ impl Session {
             &absolute.to_string_lossy(),
             self.viewer.edit_line(),
         );
-        let before = std::fs::read(&path).ok();
 
         self.hand_over()?;
         let exit = run_in_terminal("sh", &cmd.argv, None);
-        let after = std::fs::read(&path).ok();
+        let after = match read_regular(&path, u64::MAX) {
+            Ok(Regular::Text { source, .. }) => Some(source),
+            _ => None,
+        };
         self.take_back()?;
         if self.suspension.quit_when_back.load(Ordering::SeqCst) {
             return Ok(Flow::Quit);
@@ -1146,9 +1171,15 @@ impl Session {
 
         let now = Instant::now();
         let changed = after.is_some() && after != before;
-        let hunks = match &after {
-            Some(bytes) => {
-                let source = String::from_utf8_lossy(bytes).into_owned();
+        let outcome = edit_outcome(&cmd, &exit, changed, after.is_none());
+        // A notice (a binary or large file) is shown afresh, as it is now, without the size limit.
+        if !self.shown_text {
+            self.show_with(path, u64::MAX)?;
+            self.viewer.notify(&outcome, 4000, now);
+            return Ok(Flow::Go { paint: true });
+        }
+        let hunks = match after {
+            Some(source) => {
                 let doc = self.parse(&path, &source);
                 if let Some(w) = &self.watcher {
                     w.prime(&source);
@@ -1161,7 +1192,6 @@ impl Session {
                 Vec::new()
             }
         };
-        let outcome = edit_outcome(&cmd, &exit, changed, after.is_none());
         if hunks.is_empty() {
             self.viewer.notify(&outcome, 4000, now);
         } else {

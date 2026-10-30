@@ -11,7 +11,7 @@ use crate::nav::clipboard::clipboard_tool;
 use crate::nav::editor::{editor_program, editor_string};
 use crate::nav::shell::shell_command;
 use crate::style::text::{Style, render_segments, seg};
-use crate::term::caps::{Caps, Probe, QUERY, ReplyKind, TIMEOUT_MS};
+use crate::term::caps::{Caps, Probe, QUERY, ReplyKind};
 use crate::term::input::{Key, KeyDecoder};
 
 /// Ok: works. Warn: missing, and what is lost. Fail: scribe cannot run. Look: only your eyes can tell.
@@ -276,16 +276,29 @@ impl Drop for RawMode {
     }
 }
 
+/// How long `--health` waits for the terminal's answers: longer than the viewer does, since
+/// nothing waits on it, so a slow link (ssh) still answers in time.
+const HEALTH_TIMEOUT_MS: u64 = 2000;
+
 /// Ask the terminal what it can do, as the viewer does at startup (answered, or timed out).
+/// Answers still on their way are discarded before the terminal goes back to the shell, which
+/// would otherwise read them as typed text.
 fn probe_terminal() -> io::Result<Caps> {
     let _raw = RawMode::enter()?;
+    let caps = read_answers();
+    // SAFETY: tcflush only discards input queued on this descriptor.
+    unsafe { libc::tcflush(io::stdin().as_raw_fd(), libc::TCIFLUSH) };
+    caps
+}
+
+fn read_answers() -> io::Result<Caps> {
     let mut stdout = io::stdout();
     stdout.write_all(QUERY.as_bytes())?;
     stdout.flush()?;
     let mut stdin = io::stdin();
     let fd = stdin.as_raw_fd();
     let start = Instant::now();
-    let deadline = start + Duration::from_millis(TIMEOUT_MS);
+    let deadline = start + Duration::from_millis(HEALTH_TIMEOUT_MS);
     let mut probe = Probe::default();
     let mut decoder = KeyDecoder::default();
     let mut buf = [0u8; 4096];

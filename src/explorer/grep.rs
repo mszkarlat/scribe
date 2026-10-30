@@ -33,6 +33,9 @@ pub fn grep_files(
         "-c",
         "grep.fallbackToNoIndex=false",
         "grep",
+        // The user's git config must not colour the paths, or make them repo-relative.
+        "--no-color",
+        "--no-full-name",
         "--untracked",
         "-z",
         "--count",

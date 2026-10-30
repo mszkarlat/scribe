@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::style::text::Segment;
+use crate::term::screen::catch_quietly;
 
 use super::Highlighter;
 
@@ -99,10 +100,23 @@ fn run(highlighter: &Highlighter, rx: &Receiver<Vec<Job>>, deliver: &impl Fn(Pro
             continue;
         }
         let job = queue.remove(0);
-        match highlight_job(highlighter, &job, rx, deliver) {
-            JobEnd::Finished(None) => {}
-            JobEnd::Finished(Some(set)) | JobEnd::Abandoned(set) => queue = set,
-            JobEnd::Stop => return,
+        // A grammar that panics on this block fails the block, not the highlight thread.
+        let end = catch_quietly(std::panic::AssertUnwindSafe(|| {
+            highlight_job(highlighter, &job, rx, deliver)
+        }));
+        match end {
+            Ok(JobEnd::Finished(None)) => {}
+            Ok(JobEnd::Finished(Some(set)) | JobEnd::Abandoned(set)) => queue = set,
+            Ok(JobEnd::Stop) => return,
+            Err(_) => {
+                let failed = Progress::Failed {
+                    key: job.key,
+                    error: "the highlighter crashed on this block".into(),
+                };
+                if !deliver(failed) {
+                    return;
+                }
+            }
         }
     }
 }

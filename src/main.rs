@@ -35,7 +35,21 @@ impl Failure {
 
 fn main() -> ExitCode {
     let started = Instant::now();
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not UTF-8 (a file name on Linux) is refused, never a panic.
+    let argv: Vec<String> = match std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect::<Result<_, _>>()
+    {
+        Ok(argv) => argv,
+        Err(bad) => {
+            eprintln!(
+                "scribe: an argument is not UTF-8, which scribe cannot use yet: {}",
+                sanitise(&bad.to_string_lossy())
+            );
+            return ExitCode::from(2);
+        }
+    };
     // The diagram worker: scribe started by itself to render diagrams in its own process.
     if argv.first().map(String::as_str) == Some("--render-diagram") {
         return match scribe_md::diagram::worker::serve() {

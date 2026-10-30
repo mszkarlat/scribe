@@ -534,15 +534,16 @@ fn diagram(value: &str, width: usize, ctx: &Ctx<'_>) -> Vec<CodeRow> {
         if let Some(f) = failure {
             // No listing for this type: the (highlighted) source, the error on top so it is not lost.
             let src = expand_tabs(&source, 4);
-            let code: Vec<Vec<Segment>> = ctx
-                .highlight
-                .and_then(|h| h(&src, "mermaid"))
-                .map(|h| h.as_ref().clone())
-                .unwrap_or_else(|| {
-                    src.split('\n')
-                        .map(|l| vec![seg(l, &Style::PLAIN)])
-                        .collect()
-                });
+            let highlighted = ctx.highlight.and_then(|h| h(&src, "mermaid"));
+            // Row by row: a line not highlighted (yet, or ever: no grammar) is shown plain.
+            let code: Vec<Vec<Segment>> = src
+                .split('\n')
+                .enumerate()
+                .map(|(i, l)| match highlighted.as_ref().and_then(|h| h.get(i)) {
+                    Some(row) => row.clone(),
+                    None => vec![seg(l, &Style::PLAIN)],
+                })
+                .collect();
             let mut lines = vec![vec![seg(f, &theme::URL)], Vec::new()];
             lines.extend(code);
             return frame_lines(&lines, "mermaid", width, true);
@@ -649,8 +650,9 @@ fn alert_marker(text: &str) -> Option<(String, usize)> {
     Some((kind, 2 + close + 1 + blanks))
 }
 
-/// The narrowest a quote's text gets: deeper quotes draw no more bars.
-const MIN_QUOTE_TEXT: usize = 10;
+/// The narrowest nested text gets: deeper quotes draw no more bars, and deeper list items no
+/// longer indent (their marker gets a row of its own).
+const MIN_NESTED_TEXT: usize = 10;
 
 fn blockquote(children: &[Block], width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
     let mut bar_style = theme::QUOTE_BAR;
@@ -690,7 +692,7 @@ fn blockquote(children: &[Block], width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine>
     }
     let body = rewritten.as_deref().unwrap_or(children);
     // Absurdly deep quotes would leave no room for their text: past that, no more bars.
-    if width < MIN_QUOTE_TEXT + 2 {
+    if width < MIN_NESTED_TEXT + 2 {
         out.extend(blocks(body, width, ctx, false));
         return out;
     }
@@ -742,14 +744,24 @@ fn list(
             None => {}
         }
         let mw = segments_width(&marker);
-        let indent = [seg(" ".repeat(mw), &Style::PLAIN)];
         let item_tight = tight && !item.spread;
-        let mut inner = blocks(
-            &item.children,
-            width.saturating_sub(mw).max(1),
-            ctx,
-            item_tight,
-        );
+        if width < mw + MIN_NESTED_TEXT {
+            // Too deep to indent: the marker on its own row, the item's text at the full width.
+            if !out.is_empty() && !tight {
+                out.push(blank());
+            }
+            let block = ctx.new_block();
+            out.push(SLine::new(
+                marker,
+                LineKind::Text,
+                Some(block),
+                Some(item.lines),
+            ));
+            out.extend(blocks(&item.children, width, ctx, item_tight));
+            continue;
+        }
+        let indent = [seg(" ".repeat(mw), &Style::PLAIN)];
+        let mut inner = blocks(&item.children, width - mw, ctx, item_tight);
         if inner.is_empty() {
             let block = ctx.new_block();
             inner = vec![SLine::new(
@@ -795,34 +807,39 @@ fn render_footnotes(width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
     if ctx.footnote_defs.is_empty() {
         return Vec::new();
     }
+    let def_lines: HashMap<&str, Lines> = ctx.footnote_order.iter().copied().collect();
+    // Referenced footnotes first, in the order they are met (a definition can reference one of
+    // its own, which is met while it renders), then the definitions nothing references.
     let mut ids: Vec<String> = Vec::new();
     let mut queued: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let enqueue = |names: Vec<String>,
-                   ids: &mut Vec<String>,
-                   queued: &mut std::collections::HashSet<String>,
-                   ctx: &Ctx<'_>| {
-        for name in names {
+    let mut refs_seen = 0;
+    let mut unreferenced_queued = false;
+    let mut out = Vec::new();
+    let mut i = 0;
+    loop {
+        while refs_seen < ctx.inline.footnotes.order.len() {
+            let name = ctx.inline.footnotes.order[refs_seen].clone();
+            refs_seen += 1;
             if ctx.footnote_defs.contains_key(name.as_str()) && queued.insert(name.clone()) {
                 ids.push(name);
             }
         }
-    };
-    enqueue(
-        ctx.inline.footnotes.order.clone(),
-        &mut ids,
-        &mut queued,
-        ctx,
-    );
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < ids.len() {
+        if i == ids.len() {
+            if unreferenced_queued {
+                break;
+            }
+            unreferenced_queued = true;
+            for (name, _) in &ctx.footnote_order {
+                if queued.insert(name.to_string()) {
+                    ids.push(name.to_string());
+                }
+            }
+            continue;
+        }
         let name = ids[i].clone();
+        i += 1;
         let children = ctx.footnote_defs[name.as_str()];
-        let def_lines = ctx
-            .footnote_order
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, l)| *l);
+        let def_lines = def_lines.get(name.as_str()).copied();
         let n = ctx.inline.footnotes.number(&name);
         let label = format!("[{n}] ");
         let inner = blocks(
@@ -854,21 +871,6 @@ fn render_footnotes(width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
             }
             l
         }));
-        enqueue(
-            ctx.inline.footnotes.order.clone(),
-            &mut ids,
-            &mut queued,
-            ctx,
-        );
-        if i == ids.len() - 1 {
-            let all: Vec<String> = ctx
-                .footnote_order
-                .iter()
-                .map(|(n, _)| n.to_string())
-                .collect();
-            enqueue(all, &mut ids, &mut queued, ctx);
-        }
-        i += 1;
     }
     out
 }
@@ -877,6 +879,74 @@ fn render_footnotes(width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
 mod tests {
     use super::*;
     use crate::document::parse_markdown;
+
+    fn texts(md: &str) -> String {
+        layout(&parse_markdown(md), &LayoutOptions::new(60))
+            .iter()
+            .map(|l| l.render(false))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_failed_diagram_without_a_listing_keeps_its_source() {
+        let doc = parse_markdown("```mermaid\ngitGraph\n  commit id: \"kept\"\n```\n");
+        // The highlighter has no mermaid grammar: it answers with no rows.
+        let highlight = |_: &str, _: &str| Some(std::sync::Arc::new(Vec::new()));
+        let failed = |_: &str, _: usize| DiagramStatus::Failed("boom".into());
+        let opts = LayoutOptions {
+            highlight: Some(&highlight),
+            diagram: Some(&failed),
+            ..LayoutOptions::new(60)
+        };
+        let text: String = layout(&doc, &opts)
+            .iter()
+            .map(|l| l.render(false))
+            .collect();
+        assert!(
+            text.contains("boom") && text.contains("commit id: \"kept\""),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn footnotes_nothing_references_are_still_listed() {
+        assert!(texts("text\n\n[^b]: lonely note\n").contains("[1] lonely note"));
+    }
+
+    #[test]
+    fn many_footnotes_lay_out_in_linear_time() {
+        let mut md = String::new();
+        for i in 0..10_000 {
+            md.push_str(&format!("a[^n{i}] "));
+        }
+        md.push_str("\n\n");
+        for i in 0..10_000 {
+            md.push_str(&format!("[^n{i}]: note {i}\n"));
+        }
+        let start = std::time::Instant::now();
+        assert!(texts(&md).contains("[10000] note 9999"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_list_too_deep_to_indent_still_shows_its_text_within_the_width() {
+        let mut md = String::new();
+        for level in 0..20 {
+            md.push_str(&format!("{}- level{level} word\n", "  ".repeat(level)));
+        }
+        md.push_str(&format!("{}abc def\n\n", "> - ".repeat(40)));
+        let lines = layout(&parse_markdown(&md), &LayoutOptions::new(40));
+        let text: String = lines
+            .iter()
+            .map(|l| l.render(false))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for word in ["level19", "abc", "def"] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert!(lines.iter().all(|l| l.width <= 40));
+    }
 
     #[test]
     fn a_quote_too_deep_for_its_bars_still_shows_its_text_within_the_width() {

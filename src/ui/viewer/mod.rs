@@ -303,6 +303,8 @@ pub struct Viewer {
     previous_root: Option<PathBuf>,
     command: command::CommandState,
     git: git::GitState,
+    /// Source lines whose highlighting arrived off screen since the last layout.
+    highlight_skipped: Option<(usize, usize)>,
     /// Config `max-width`: the widest the document is laid out.
     max_width: Option<usize>,
     /// Config `[keys]`: the key pressed → the built-in key it acts as (normal mode and the explorer).
@@ -395,6 +397,7 @@ impl Viewer {
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
+            highlight_skipped: None,
             max_width: None,
             keys: HashMap::new(),
         };
@@ -475,6 +478,7 @@ impl Viewer {
     /// and hints carried onto the new rows.
     fn relayout(&mut self, map_line: Option<&dyn Fn(usize) -> usize>) {
         self.refresh_source_doc();
+        self.highlight_skipped = None;
         let anchor = anchor_at(&self.lines, self.top).map(|a| match map_line {
             Some(map) => Anchor {
                 line: map(a.line),
@@ -645,9 +649,17 @@ impl Viewer {
         let off_screen = match &progress {
             Progress::Lines {
                 from, lines, done, ..
-            } if !done && self.laid_out_bare_code() => {
-                let (first, last) = self.visible_source_lines();
-                *from + lines.len() < first || *from + 1 > last
+            } if !done && self.laid_out_bare_code() && !lines.is_empty() => {
+                let (first, last) = self.visible_code_lines();
+                let (chunk_first, chunk_last) = (*from + 1, *from + lines.len());
+                let off = chunk_last < first || chunk_first > last;
+                if off {
+                    self.highlight_skipped = Some(match self.highlight_skipped {
+                        Some((a, b)) => (a.min(chunk_first), b.max(chunk_last)),
+                        None => (chunk_first, chunk_last),
+                    });
+                }
+                off
             }
             _ => false,
         };
@@ -663,15 +675,34 @@ impl Viewer {
         }
     }
 
-    /// The first and last source lines on screen (0, 0 when none are).
-    fn visible_source_lines(&self) -> (usize, usize) {
+    /// In a file shown whole as code: the first and last source lines on screen. A code row's
+    /// line is how many code lines start at or above it (soft-wrap continuations and `d`'s removed
+    /// rows do not start one).
+    fn visible_code_lines(&self) -> (usize, usize) {
+        let starts = |rows: &[Line]| {
+            rows.iter()
+                .filter(|l| l.source.is_some() && l.code.is_some_and(|c| !c.cont))
+                .count()
+        };
+        let top = self.top.min(self.lines.len());
         let end = (self.top + self.body_height()).min(self.lines.len());
-        let exact = exact_lines(&self.lines[self.top..end]);
-        let lines = exact.iter().flatten();
-        match (lines.clone().min(), lines.max()) {
-            (Some(&first), Some(&last)) => (first, last),
-            _ => (0, 0),
+        let first = starts(&self.lines[..=top.min(self.lines.len().saturating_sub(1))]).max(1);
+        let last = first.max(starts(&self.lines[..end]));
+        (first, last)
+    }
+
+    /// Highlighting skipped as off screen has come on screen (a scroll): the run loop lays the
+    /// document out again, so it shows coloured.
+    pub fn skipped_highlight_on_screen(&mut self) -> bool {
+        let Some((from, to)) = self.highlight_skipped else {
+            return false;
+        };
+        let (first, last) = self.visible_code_lines();
+        if to < first || from > last {
+            return false;
         }
+        self.highlight_skipped = None;
+        true
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -2454,5 +2485,36 @@ mod tests {
         assert!(v.lines.iter().all(|l| l.width <= 60));
         v.configure(true, Some(10_000), HashMap::new());
         assert!(v.lines.iter().any(|l| l.width > 60));
+    }
+
+    #[test]
+    fn highlighting_off_screen_waits_until_a_scroll_brings_it_on_screen() {
+        use crate::highlight::worker::{BlockKey, Progress};
+        let source: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
+        let (jobs, _rx) = std::sync::mpsc::channel();
+        let mut v = Viewer::new(
+            crate::document::parse_code(&source, "text"),
+            source.clone(),
+            "f.txt",
+            PathBuf::from("/tmp/f.txt"),
+            80,
+            24,
+            Some(Highlights::new(jobs)),
+        );
+        let now = Instant::now();
+        v.set_top(500);
+        let chunk = |from: usize| Progress::Lines {
+            key: BlockKey::of("x", "text"),
+            from,
+            lines: vec![vec![seg("x", &Style::PLAIN)]; 10],
+            done: false,
+        };
+        // Lines 501-510 are on screen (rows count from the top margin): laid out at once.
+        assert!(v.take_highlight(chunk(500), now));
+        // Lines 901-910 are not: they wait, until the reader scrolls there.
+        assert!(!v.take_highlight(chunk(900), now));
+        assert!(!v.skipped_highlight_on_screen());
+        v.set_top(895);
+        assert!(v.skipped_highlight_on_screen());
     }
 }

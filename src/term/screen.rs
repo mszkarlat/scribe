@@ -97,11 +97,35 @@ pub fn restore_now() {
 }
 
 /// A panic restores the terminal before the panic message is printed, so the message lands on
-/// the normal screen and the shell is usable.
+/// the normal screen and the shell is usable. A panic on another thread (highlighting, a listing,
+/// the watcher) then ends the process: the viewer cannot go on once the terminal is restored, and
+/// would otherwise paint onto the normal screen.
 pub fn install_panic_hook() {
+    let main = std::thread::current().id();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Caught by `catch_quietly`: the caller reports it; the terminal stays as it is.
+        if CATCHING.get() {
+            return;
+        }
         restore_now();
         default(info);
+        if std::thread::current().id() != main {
+            std::process::abort();
+        }
     }));
+}
+
+thread_local! {
+    /// This thread is inside `catch_quietly`.
+    static CATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f`, turning a panic into an `Err` the caller reports, without the panic hook restoring
+/// the terminal or ending the process: for work that may fail on one input (a grammar).
+pub fn catch_quietly<R>(f: impl FnOnce() -> R + std::panic::UnwindSafe) -> std::thread::Result<R> {
+    CATCHING.set(true);
+    let result = std::panic::catch_unwind(f);
+    CATCHING.set(false);
+    result
 }
