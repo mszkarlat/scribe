@@ -140,3 +140,26 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] Find a file: files inside submodules and nested repos are not listed (git does not list them); walk those folders, or run `git ls-files` in each
 - [ ] Find a file: matches are in path order; rank names that start with the query, or match exactly, first
 - [ ] `c` sends the whole file as one OSC 52 write: megabytes of base64 for a large file, which tmux and some terminals truncate or stall on (the clipboard tool still gets it). Send OSC 52 only below a size limit when a tool exists
+
+## From the review of 2026-10-30 (Rust, lower priority)
+
+Five Opus reviewers by area and an Argon security review; everything high and medium is fixed (PLAN.md §10, "Review 2026-10-30"). Left, each checked against the code:
+
+- [ ] A file name or argument that is not UTF-8 (Linux): arguments are refused with a message, and tree entries carry a lossy name, so such a file shows as missing. Carry `OsString` paths through `args`, `explorer::tree` and the listings
+- [ ] crossterm takes a new snapshot of the terminal mode each time raw mode is entered: an editor or shell that exits leaving the terminal odd (echo off) makes that the mode restored on quit. Take one snapshot when scribe starts
+- [ ] Alt-`[`, Alt-`O` and the Alt keys that start a terminal string (`]`, `_`, `P`, `^`, `X`) swallow the keys typed in the next 500 ms; an X10 mouse report (no `?1006`) types its three bytes
+- [ ] With neither `$XDG_CACHE_HOME` nor `$HOME` set, the diagram cache and the positions file fall back to the working folder; use no disk cache then
+- [ ] On Linux, after scribe's binary is replaced (an upgrade) while it runs, the diagram worker cannot be started (`current_exe` names a deleted file); exec `/proc/self/exe`
+- [ ] A panic leaves images placed on the terminal (the panic path writes no delete-all)
+- [ ] A failure while pruning the diagram cache is reported as "not written" although both files were written; make pruning best effort
+- [ ] Indented code blocks and unclosed fences: the reading anchor maps the borders and the first / last code row to the same line, so a reload or resize can move the reader a row
+- [ ] `! server &` without a redirect keeps the prompt "running" until the server exits (the job holds the output pipes), and Esc stops the server with the group
+- [ ] Positions are keyed by `std::path::absolute` (keeps `..`, no symlinks): `scribe ../docs/x.md` and `scribe x.md` remember separately; canonicalise. Two instances quitting together can lose one entry (no lock)
+- [ ] A file removed from the index with `git rm --cached` and ignored is listed as deleted only, and shown from HEAD instead of from disk; check the disk before treating it as deleted
+- [ ] Widths under 14 columns lay out 14 wide (the content width has a floor of 10 plus margins)
+- [ ] A lone CR in a code file starts a new row, so rows drift from git's line numbers; drop it (or show it) in `parse_code`
+- [ ] Highlighted rows replace the source text without a check; use a row only when its text equals the source line
+- [ ] Any change in the shown file's folder (a `.swp` write) makes the watcher read the file again; stat first
+- [ ] A relative link with `:` before any `/` (`notes:v2.md`) is read as a URL scheme, and a file named with `?` cannot be linked
+- [ ] The file named on the command line is read as given: a FIFO there blocks (before the screen is entered; Ctrl-C works). Kept, since `scribe <(cmd)` passes a pipe
+
