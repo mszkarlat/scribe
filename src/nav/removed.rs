@@ -168,13 +168,7 @@ fn diff_marks(lines: &[Line], hunks: &[Hunk], removed: &[Option<(usize, usize)>]
     for (h, gone) in hunks.iter().zip(removed) {
         let mut target: Option<Target> = None;
         let mut widen = |first: usize, last: usize| {
-            target = Some(match target {
-                None => Target { first, last },
-                Some(t) => Target {
-                    first: t.first.min(first),
-                    last: t.last.max(last),
-                },
-            });
+            target = Some(Target::cover(target, first, last));
         };
         if let Some((first, last)) = *gone {
             for i in first..=last {

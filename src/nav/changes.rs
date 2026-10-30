@@ -34,6 +34,19 @@ pub struct Target {
     pub last: usize,
 }
 
+impl Target {
+    /// `target` grown to cover rows `first..=last`; those rows alone when there is none yet.
+    pub fn cover(target: Option<Target>, first: usize, last: usize) -> Target {
+        match target {
+            Some(t) => Target {
+                first: t.first.min(first),
+                last: t.last.max(last),
+            },
+            None => Target { first, last },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangeMarks {
     pub rows: HashMap<usize, MarkKind>,
@@ -80,16 +93,7 @@ pub fn change_marks(lines: &[Line], hunks: &[Hunk]) -> ChangeMarks {
         if kind == MarkKind::Change || !rows.contains_key(&r.i) {
             rows.insert(r.i, kind);
         }
-        *t = Some(match t {
-            Some(t) => Target {
-                first: t.first.min(r.i),
-                last: t.last.max(r.i),
-            },
-            None => Target {
-                first: r.i,
-                last: r.i,
-            },
-        });
+        *t = Some(Target::cover(*t, r.i, r.i));
     };
     for h in hunks {
         let mut t: Option<Target> = None;

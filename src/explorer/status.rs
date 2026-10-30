@@ -2,12 +2,10 @@
 // HEAD has it.
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 
 use super::files::{
-    FILE_LIMIT, ListError, MAX_GIT_STDERR, REPO_VARIABLES, is_inside, read_capped_text, reap,
-    run_git,
+    FILE_LIMIT, ListError, MAX_GIT_STDERR, is_inside, read_capped_text, reap, run_git, safe_git,
 };
 
 /// How a file differs from HEAD: modified, added, deleted, renamed.
@@ -125,25 +123,9 @@ fn parse_filter_names(keys: &[String]) -> Vec<String> {
 /// A file as HEAD has it (`head_path` relative to the repo root), read as a raw blob: no textconv
 /// or filters run. Err when git fails or the file is larger than 16 MB.
 pub fn head_source(root: &Path, head_path: &str) -> Result<String, String> {
-    let mut command = Command::new("git");
-    command
-        .args([
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "cat-file",
-            "blob",
-        ])
+    let mut child = safe_git(root)
+        .args(["cat-file", "blob"])
         .arg(format!("HEAD:{head_path}"))
-        .current_dir(root);
-    command.env("GIT_NO_LAZY_FETCH", "1");
-    for name in REPO_VARIABLES {
-        command.env_remove(name);
-    }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run git: {e}"))?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -220,19 +202,11 @@ pub fn parse_status(entries: &[String], prefix: &str) -> Vec<ChangedFile> {
             head_path,
         };
         // Deleted from the index but still on disk (`git rm --cached`): listed again as untracked.
-        if by_path
-            .get(path)
-            .is_some_and(|earlier| earlier.kind == ChangeKind::D)
+        if let Some(earlier) = by_path.get_mut(path)
+            && earlier.kind == ChangeKind::D
             && kind == ChangeKind::A
         {
-            by_path.insert(
-                path.to_string(),
-                ChangedFile {
-                    path: path.to_string(),
-                    kind: ChangeKind::M,
-                    head_path: Some(repo_path.clone()),
-                },
-            );
+            earlier.kind = ChangeKind::M;
             continue;
         }
         by_path.insert(path.to_string(), file);
@@ -300,6 +274,7 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn entries(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

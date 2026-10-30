@@ -608,7 +608,10 @@ impl Session {
                     let outcome = self
                         .viewer
                         .take_base(generation, &path, result, Instant::now());
-                    paint |= outcome == Outcome::Paint;
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { paint: p } => paint |= p,
+                    }
                 }
                 Ok(Event::CommandDone(result)) => {
                     let outcome = self.viewer.command_finished(result, Instant::now());
@@ -881,7 +884,7 @@ impl Session {
         // (not watched, no position remembered).
         let deleted = self.viewer.deleted_in_work_tree(&path);
         let loaded = match &deleted {
-            None => load_file(&path, max_bytes, known),
+            None => self.load(&path, max_bytes),
             Some((root, head_path)) => match head_source(root, head_path) {
                 Ok(source) => {
                     let bytes = source.len() as u64;
@@ -1034,7 +1037,7 @@ impl Session {
         match shell_outcome(&cmd, &exit) {
             Some(note) => self.viewer.notify(&note, 4000, Instant::now()),
             None => {
-                self.viewer.refresh_browsed();
+                self.viewer.refresh_explorer();
                 self.reload_if_changed()?;
             }
         }
@@ -1049,21 +1052,38 @@ impl Session {
         if !self.shown_text {
             return Ok(());
         }
-        // While browsing the path may have become anything (a FIFO, a folder): read it the safe way.
-        let source = if self.viewer.browsing() {
-            let highlighter = self.highlighter.clone();
-            let loaded = load_file(&path, u64::MAX, |ext| highlighter.knows_extension(ext));
-            loaded.text.then_some(loaded.source)
-        } else {
-            match read_regular(&path, u64::MAX) {
-                Ok(Regular::Text { source, .. }) => Some(source),
-                _ => return Ok(()),
+        // While browsing the path may have become anything (a FIFO, a folder): shown afresh.
+        if self.viewer.browsing() {
+            let loaded = self.load(&path, u64::MAX);
+            if !loaded.text {
+                return self.show_with(path, u64::MAX);
             }
-        };
-        if source.as_deref() == Some(self.viewer.source()) {
+            if loaded.source != self.viewer.source() {
+                self.take_reloaded(loaded.doc, loaded.source);
+            }
             return Ok(());
         }
-        self.reload()
+        if let Ok(Regular::Text { source, .. }) = read_regular(&path, u64::MAX)
+            && source != self.viewer.source()
+        {
+            let doc = self.parse(&path, &source);
+            self.take_reloaded(doc, source);
+        }
+        Ok(())
+    }
+
+    /// The file's contents, read again: shown, the watcher told so it does not report them again.
+    fn take_reloaded(&mut self, doc: Doc, source: String) {
+        if let Some(w) = &self.watcher {
+            w.prime(&source);
+        }
+        self.viewer
+            .apply_content(doc, source, "reloaded", "reloaded", Instant::now());
+    }
+
+    /// A file for browse mode, as `explorer::load` loads it.
+    fn load(&self, path: &Path, max_bytes: u64) -> Loaded {
+        load_file(path, max_bytes, |ext| self.highlighter.knows_extension(ext))
     }
 
     /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
@@ -1122,7 +1142,7 @@ impl Session {
             return Ok(());
         };
         if self.viewer.browsing() {
-            return self.reload_browsed(path, now);
+            return self.reload_browsed(path);
         }
         // Never read blindly: the path may have been swapped for a FIFO or a device.
         let read = read_regular(&path, u64::MAX).and_then(|r| match r {
@@ -1132,11 +1152,7 @@ impl Session {
         match read {
             Ok(source) => {
                 let doc = self.parse(&path, &source);
-                if let Some(w) = &self.watcher {
-                    w.prime(&source);
-                }
-                self.viewer
-                    .apply_content(doc, source, "reloaded", "reloaded", now);
+                self.take_reloaded(doc, source);
             }
             Err(e) => self
                 .viewer
@@ -1148,20 +1164,15 @@ impl Session {
     /// `r` while browsing. A notice (a large file, say) or a file shown from HEAD is loaded
     /// afresh, without the size limit; a path that is no longer a readable regular text file is
     /// shown afresh as a notice (never read blindly: it may be a FIFO now).
-    fn reload_browsed(&mut self, path: PathBuf, now: Instant) -> io::Result<()> {
+    fn reload_browsed(&mut self, path: PathBuf) -> io::Result<()> {
         if !self.shown_text {
             return self.show_with(path, u64::MAX);
         }
-        let highlighter = self.highlighter.clone();
-        let loaded = load_file(&path, u64::MAX, |ext| highlighter.knows_extension(ext));
+        let loaded = self.load(&path, u64::MAX);
         if !loaded.text {
             return self.show_with(path, u64::MAX);
         }
-        if let Some(w) = &self.watcher {
-            w.prime(&loaded.source);
-        }
-        self.viewer
-            .apply_content(loaded.doc, loaded.source, "reloaded", "reloaded", now);
+        self.take_reloaded(loaded.doc, loaded.source);
         Ok(())
     }
 

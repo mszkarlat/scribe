@@ -1,6 +1,7 @@
 // The highlight thread: highlights blocks off the UI thread, so keys never wait on a grammar.
 // It is given the set of blocks the latest layout needs (a newer set replaces an older one) and
 // sends lines back in chunks, the first one early, so the top of a big file colours in first.
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -83,30 +84,29 @@ enum JobEnd {
 }
 
 fn run(highlighter: &Highlighter, rx: &Receiver<Vec<Job>>, deliver: &impl Fn(Progress) -> bool) {
-    let mut queue: Vec<Job> = Vec::new();
+    let mut queue: VecDeque<Job> = VecDeque::new();
     loop {
         if queue.is_empty() {
             match rx.recv() {
-                Ok(set) => queue = set,
+                Ok(set) => queue = set.into(),
                 Err(_) => return,
             }
         }
         match newest(rx) {
-            Ok(Some(set)) => queue = set,
+            Ok(Some(set)) => queue = set.into(),
             Ok(None) => {}
             Err(()) => return,
         }
-        if queue.is_empty() {
+        let Some(job) = queue.pop_front() else {
             continue;
-        }
-        let job = queue.remove(0);
+        };
         // A grammar that panics on this block fails the block, not the highlight thread.
         let end = catch_quietly(std::panic::AssertUnwindSafe(|| {
             highlight_job(highlighter, &job, rx, deliver)
         }));
         match end {
             Ok(JobEnd::Finished(None)) => {}
-            Ok(JobEnd::Finished(Some(set)) | JobEnd::Abandoned(set)) => queue = set,
+            Ok(JobEnd::Finished(Some(set)) | JobEnd::Abandoned(set)) => queue = set.into(),
             Ok(JobEnd::Stop) => return,
             Err(_) => {
                 let failed = Progress::Failed {

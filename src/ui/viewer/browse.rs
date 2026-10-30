@@ -173,11 +173,6 @@ impl Viewer {
         self.explorer.is_some()
     }
 
-    /// The browsed folder.
-    pub fn explorer_root_path(&self) -> Option<PathBuf> {
-        self.explorer_root()
-    }
-
     /// What git ignores landed (greyed in the explorer).
     pub fn take_ignored(
         &mut self,
@@ -188,11 +183,6 @@ impl Viewer {
             return Ok(());
         };
         explorer.take_ignored(ticket, result).map(|_| ())
-    }
-
-    /// Read the folders again after a shell or a command (new and deleted files).
-    pub fn refresh_browsed(&mut self) {
-        self.refresh_explorer();
     }
 
     /// The first file to show when browsing begins (the README, else the first file).
@@ -323,8 +313,8 @@ impl Viewer {
         self.say(&format!("explorer {next} columns"), now)
     }
 
-    /// Read the explorer's folders again (new and deleted files).
-    pub(super) fn refresh_explorer(&mut self) {
+    /// Read the explorer's folders again (new and deleted files): after `r`, a shell or a command.
+    pub fn refresh_explorer(&mut self) {
         let height = self.explorer_height();
         self.meta_cache.clear();
         if let Some(e) = self.explorer.as_mut() {

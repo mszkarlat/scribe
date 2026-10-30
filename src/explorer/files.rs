@@ -60,7 +60,7 @@ const GITLINK_MODE: &str = "160000";
 
 /// Git variables that point git at another repo or index. Inherited from a shell or a git hook
 /// (`GIT_DIR` is set while one runs), they would list some other repo's files as this folder's.
-pub(super) const REPO_VARIABLES: [&str; 5] = [
+const REPO_VARIABLES: [&str; 5] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -252,6 +252,24 @@ fn read_entries(mut pipe: impl Read, limit: usize) -> io::Result<(Vec<String>, V
     }
 }
 
+/// git in `root`, run the safe way (see `run_git`): its options, environment and pipes set; the
+/// caller adds the command.
+pub(super) fn safe_git(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        .current_dir(root)
+        // A partial clone must not fetch missing objects from the network.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in REPO_VARIABLES {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// One `git` run's NUL-separated output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitRun {
@@ -272,20 +290,8 @@ pub fn run_git(
     accept: &[i32],
 ) -> Result<Option<GitRun>, ListError> {
     check(cancel)?;
-    let mut command = Command::new("git");
-    command
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
-        .args(args)
-        .current_dir(root);
-    // A partial clone must not fetch missing objects from the network.
-    command.env("GIT_NO_LAZY_FETCH", "1");
-    for name in REPO_VARIABLES {
-        command.env_remove(name);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut command = safe_git(root);
+    command.args(args);
     let mut child = match command.spawn() {
         Ok(child) => child,
         // No git, or (the same error) no `root`: a walk then reports the folder.
