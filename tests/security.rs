@@ -5,19 +5,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use scribe_md::args::{MAX_WIDTH, Parsed, parse_args};
-use scribe_md::atomic::write_file_atomic;
-use scribe_md::diagram::c4::parse_c4;
-use scribe_md::diagram::cache::DiagramCache;
-use scribe_md::diagram::fallback::diagram_listing;
-use scribe_md::diagram::render::{Rendered, raster_width};
-use scribe_md::diagram::service::DiagramService;
-use scribe_md::document::parse_markdown;
-use scribe_md::layout::{DiagramStatus, LayoutOptions, Line, layout};
-use scribe_md::nav::links::{Target, describe_target, resolve_target};
-use scribe_md::style::text::{render_segments, sanitise};
-use scribe_md::term::input::{Key, KeyDecoder};
-use scribe_md::ui::viewer::Viewer;
+use scribe::args::{MAX_WIDTH, Parsed, parse_args};
+use scribe::atomic::write_file_atomic;
+use scribe::diagram::c4::parse_c4;
+use scribe::diagram::cache::DiagramCache;
+use scribe::diagram::fallback::diagram_listing;
+use scribe::diagram::render::{Rendered, raster_width};
+use scribe::diagram::service::DiagramService;
+use scribe::document::parse_markdown;
+use scribe::layout::{DiagramStatus, LayoutOptions, Line, layout};
+use scribe::nav::links::{Target, describe_target, resolve_target};
+use scribe::style::text::{render_segments, sanitise};
+use scribe::term::input::{Key, KeyDecoder};
+use scribe::ui::viewer::Viewer;
 
 /// Time bounds are generous: they catch quadratic blow-ups, not slow machines.
 fn ms(f: impl FnOnce()) -> u128 {
@@ -515,9 +515,9 @@ fn keeps_a_tall_thin_drawing_inside_the_pixel_budget() {
 
 #[test]
 fn paths_git_prints_never_leave_the_browsed_folder() {
-    use scribe_md::explorer::files::is_inside;
-    use scribe_md::explorer::grep::parse_grep_counts;
-    use scribe_md::explorer::status::parse_status;
+    use scribe::explorer::files::is_inside;
+    use scribe::explorer::grep::parse_grep_counts;
+    use scribe::explorer::status::parse_status;
     for bad in ["../../.ssh/config", "/etc/hosts", "a/../../b", "./x", ""] {
         assert!(!is_inside(bad), "{bad}");
     }
@@ -578,6 +578,6 @@ fn does_not_use_a_cache_folder_others_can_write_to() {
 
 #[test]
 fn the_output_panel_title_is_one_line() {
-    let title = scribe_md::nav::command::output_title("ls\tx\ny", "cannot follow\nthe cd");
+    let title = scribe::nav::command::output_title("ls\tx\ny", "cannot follow\nthe cd");
     assert!(!title.contains(['\t', '\n', '\r']), "{title:?}");
 }

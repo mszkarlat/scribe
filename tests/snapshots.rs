@@ -93,8 +93,8 @@ fn plain_renders_match_the_typescript_snapshots() {
 
 #[test]
 fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
-    use scribe_md::document::parse_file;
-    use scribe_md::layout::{LayoutOptions, layout};
+    use scribe::document::parse_file;
+    use scribe::layout::{LayoutOptions, layout};
 
     let snapshots = read_vitest_snapshots("tests/snapshots/reference/files.snap");
     let expected = snapshot_string(
@@ -134,9 +134,9 @@ fn plain(s: &str) -> String {
 
 #[test]
 fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
-    use scribe_md::document::parse_markdown;
-    use scribe_md::highlight::Highlighter;
-    use scribe_md::layout::{Highlighted, LayoutOptions, layout};
+    use scribe::document::parse_markdown;
+    use scribe::highlight::Highlighter;
+    use scribe::layout::{Highlighted, LayoutOptions, layout};
     use std::sync::Arc;
 
     let snapshots = read_vitest_snapshots("tests/snapshots/reference/snapshots.snap");
@@ -186,7 +186,7 @@ fn architecture_fences() -> Vec<String> {
 }
 
 fn listing_text(source: &str) -> String {
-    let listing = scribe_md::diagram::fallback::diagram_listing(source).expect("a listing");
+    let listing = scribe::diagram::fallback::diagram_listing(source).expect("a listing");
     listing
         .lines
         .iter()

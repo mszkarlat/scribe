@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
-use scribe_md::explorer::files::{
+use scribe::explorer::files::{
     FILE_LIMIT, ListError, git_files, ignored_paths, list_files, walk_files,
 };
-use scribe_md::explorer::pane::{Explorer, ExplorerAction, fit_name, indent_of};
-use scribe_md::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
-use scribe_md::style::text::{Segment, Style, seg, text_width};
+use scribe::explorer::pane::{Explorer, ExplorerAction, fit_name, indent_of};
+use scribe::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
+use scribe::style::text::{Segment, Style, seg, text_width};
 
 /// A fresh folder laid out as the TS tests lay it out.
 struct Fixture {

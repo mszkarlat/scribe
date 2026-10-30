@@ -20,5 +20,4 @@ install-updater = false
 # The Homebrew tap the formula is published to (`brew install mszkarlat/tap/scribe`); publishing
 # needs the HOMEBREW_TAP_TOKEN secret and the mszkarlat/homebrew-tap repository
 tap = "mszkarlat/homebrew-tap"
-formula = "scribe"
 publish-jobs = ["homebrew"]

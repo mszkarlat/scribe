@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use scribe_md::document::parse_markdown;
-use scribe_md::layout::{LayoutOptions, Line, layout};
+use scribe::document::parse_markdown;
+use scribe::layout::{LayoutOptions, Line, layout};
 
 pub fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")

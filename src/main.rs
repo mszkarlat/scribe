@@ -7,15 +7,15 @@ use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::Instant;
 
-use scribe_md::args::{Args, MAX_WIDTH, Parsed, USAGE, parse_args};
-use scribe_md::config::{config_path_from_env, create_config_file, load_config};
-use scribe_md::document::{Doc, parse_file, parse_markdown};
-use scribe_md::health::{gather_facts, health_checks, health_exit_code, health_report};
-use scribe_md::highlight::Highlighter;
-use scribe_md::layout::{Highlighted, LayoutOptions, layout};
-use scribe_md::nav::editor::{editor_command, editor_string};
-use scribe_md::style::text::sanitise;
-use scribe_md::ui::run::{Leftovers, Start, ViewerOptions, run_viewer};
+use scribe::args::{Args, MAX_WIDTH, Parsed, USAGE, parse_args};
+use scribe::config::{config_path_from_env, create_config_file, load_config};
+use scribe::document::{Doc, parse_file, parse_markdown};
+use scribe::health::{gather_facts, health_checks, health_exit_code, health_report};
+use scribe::highlight::Highlighter;
+use scribe::layout::{Highlighted, LayoutOptions, layout};
+use scribe::nav::editor::{editor_command, editor_string};
+use scribe::style::text::sanitise;
+use scribe::ui::run::{Leftovers, Start, ViewerOptions, run_viewer};
 
 /// A failure to report and exit with: file names and system messages are sanitised, so no byte
 /// of them reaches the terminal raw.
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
     };
     // The diagram worker: scribe started by itself to render diagrams in its own process.
     if argv.first().map(String::as_str) == Some("--render-diagram") {
-        return match scribe_md::diagram::worker::serve() {
+        return match scribe::diagram::worker::serve() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("scribe: diagram worker: {e}");

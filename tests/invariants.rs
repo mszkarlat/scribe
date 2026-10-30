@@ -3,9 +3,9 @@
 mod common;
 
 use common::{fixture_files, fixtures_dir, read_fixture, render};
-use scribe_md::document::{Block, Inline, parse_markdown};
-use scribe_md::layout::{Line, LineKind};
-use scribe_md::style::text::text_width;
+use scribe::document::{Block, Inline, parse_markdown};
+use scribe::layout::{Line, LineKind};
+use scribe::style::text::text_width;
 use std::collections::BTreeMap;
 
 fn inline_texts(nodes: &[Inline], out: &mut Vec<String>) {

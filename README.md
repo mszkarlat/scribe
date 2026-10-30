@@ -12,10 +12,10 @@ Status: the reader, live reload with follow mode, change markers and jump-to-cha
 
 ## Install
 
-macOS or Linux (links open with `open` or `xdg-open`, the editor runs through `sh`, and keys come from `/dev/tty`); Windows is not supported. The crate is `scribe-md`; the command it installs is `scribe`. With a Rust toolchain:
+macOS or Linux (links open with `open` or `xdg-open`, the editor runs through `sh`, and keys come from `/dev/tty`); Windows is not supported. With a Rust toolchain:
 
 ```
-cargo install --git https://github.com/mszkarlat/scribe scribe-md
+cargo install --git https://github.com/mszkarlat/scribe
 ```
 
 Release archives for macOS and Linux, a shell installer and a Homebrew tap (`brew install mszkarlat/tap/scribe`) come with the first tagged release.
