@@ -9,10 +9,12 @@ if [ $# -gt 0 ]; then
 fi
 cd "$(dirname "$0")/.."
 venv=target/smoke-venv
-if [ ! -x "$venv/bin/python" ]; then
+# A venv half-restored by a build cache (CI keeps target/) has python but no pip: start over.
+if ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
+  rm -rf "$venv"
   python3 -m venv "$venv"
 fi
 if ! "$venv/bin/python" -c 'import pyte' 2>/dev/null; then
-  "$venv/bin/pip" install --quiet -r test/requirements.txt
+  "$venv/bin/python" -m pip install --quiet -r test/requirements.txt
 fi
 exec "$venv/bin/python" test/tui-smoke.py "$@"
