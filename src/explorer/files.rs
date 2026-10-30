@@ -50,7 +50,7 @@ impl From<io::Error> for ListError {
 }
 
 /// Most files listed: a bound on memory and time for a huge folder (a home folder, a monorepo).
-pub const FILE_LIMIT: usize = 50_000;
+pub const FILE_LIMIT: usize = 200_000;
 
 /// Folders never walked outside a git repo: too large to be worth a search.
 const SKIPPED: [&str; 2] = [".git", "node_modules"];

@@ -852,13 +852,16 @@ impl Explorer {
     }
 
     /// Read the folders again. The cursor stays on the same path, or, when that is gone, moves to
-    /// the nearest folder above it that is still there (else the top).
-    pub fn refresh(&mut self, height: usize) {
+    /// the nearest folder above it that is still there (else the top). Returns whether a file
+    /// listing was running: it is stopped, and the caller asks for the files again.
+    pub fn refresh(&mut self, height: usize) -> bool {
         let at = self.current().map(|r| r.path);
+        let was_listing = self.files_ticket.is_some();
         self.tree.refresh();
         self.stop_listing();
         self.place_cursor(at.as_deref());
         self.keep_visible(height);
+        was_listing
     }
 
     // ---- drawing ----

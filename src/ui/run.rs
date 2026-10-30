@@ -28,6 +28,7 @@ use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
 use crate::explorer::status::{ChangeList, changed_files, head_source};
+use crate::explorer::watch::{TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
 use crate::layout::DiagramText;
@@ -62,6 +63,8 @@ enum Event {
     Highlight(Progress),
     /// From the watcher of this generation (see `watch_generation`).
     Watch(u64, WatchEvent),
+    /// A folder the explorer shows changed on disk (a file added, removed or renamed).
+    TreeChanged,
     /// A diagram render finished in the worker.
     Diagram(Finished),
     /// The browsed folder's files, listed for the finder.
@@ -313,6 +316,10 @@ struct Session {
     suspension: Arc<Suspension>,
     highlighter: Arc<Highlighter>,
     watcher: Option<Watcher>,
+    /// Browsing with watching on: polls the folders the explorer shows.
+    tree_watcher: Option<TreeWatcher>,
+    /// The explorer's listing version the tree watcher was last given.
+    tree_seen: u64,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
     probe: Probe,
@@ -422,6 +429,10 @@ pub fn run_viewer(
     let suspension = Arc::new(Suspension::default());
     spawn_input(input, gate.clone(), tx.clone());
     spawn_signals(suspension.clone(), tx.clone())?;
+    let tree_watcher = (browsing && options.watch).then(|| {
+        let events = tx.clone();
+        watch_tree(move || events.send(Event::TreeChanged).is_ok())
+    });
     let mut session = Session {
         terminal,
         screen,
@@ -432,6 +443,8 @@ pub fn run_viewer(
         suspension,
         highlighter,
         watcher: None,
+        tree_watcher,
+        tree_seen: 0,
         events: tx,
         probe: Probe::default(),
         probe_state: ProbeState::Done { late: None },
@@ -506,6 +519,8 @@ impl Session {
         let mut highlighted_since_layout = false;
         let mut next_highlight_layout = Instant::now();
         loop {
+            // Before waiting, so the tree read at start (or by the last event) is watched.
+            self.follow_tree();
             let now = Instant::now();
             let key_wait = self
                 .decoder
@@ -570,6 +585,19 @@ impl Session {
                     paint |= self.file_changed(event)
                 }
                 Ok(Event::Watch(..)) => {}
+                Ok(Event::TreeChanged) => {
+                    // As after a `!` command: the folders read again, and the cursor's file shown
+                    // if the one shown is gone. An open finder still waiting for its files gets
+                    // them listed again: the refresh stopped that listing.
+                    if self.viewer.refresh_explorer() {
+                        self.list_files();
+                    }
+                    let outcome = self.viewer.sync_explorer();
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { paint: p } => paint |= p,
+                    }
+                }
                 Ok(Event::Diagram(finished)) => {
                     if self.viewer.take_diagram(finished, Instant::now()) {
                         self.viewer.refresh();
@@ -982,6 +1010,18 @@ impl Session {
                 Instant::now(),
             ),
         }
+    }
+
+    /// Give the tree watcher the explorer's folders when they changed (one opened, read again).
+    fn follow_tree(&mut self) {
+        let Some(watcher) = &self.tree_watcher else {
+            return;
+        };
+        let Some((version, folders)) = self.viewer.listed_folders_since(self.tree_seen) else {
+            return;
+        };
+        self.tree_seen = version;
+        watcher.follow(folders);
     }
 
     /// List the browsed folder's files for the finder, in the background.

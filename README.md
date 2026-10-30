@@ -55,14 +55,14 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 
 ### Browsing a folder
 
-The explorer lists every file and folder, hidden ones included; in a git repo what `.gitignore` ignores is greyed. A folder holding only one folder shares its row (`src/explorer`), long names are cut in the middle so the extension stays, and it is drawn a shade darker than the document.
+The explorer lists every file and folder, hidden ones included; in a git repo what `.gitignore` ignores is greyed. A folder holding only one folder shares its row (`src/explorer`), long names are cut in the middle so the extension stays, and it is drawn a shade darker than the document. Files added or deleted in an open folder show within about a second (not with `--no-watch`; `r` reads the folders by hand), and opening a folder always reads it fresh.
 
 | Key | Action |
 |---|---|
 | `Tab` | move the keys between the explorer and the file (a click does the same) |
 | `t` | hide or show the explorer (hidden under 50 columns) |
 | `<` `>` | narrow or widen the explorer |
-| `o` `p` | find a file by name (`o` in the explorer, `p` anywhere). In a git repo, git's files only. At most 50,000 |
+| `o` `p` | find a file by name (`o` in the explorer, `p` anywhere). In a git repo, git's files only. At most 200,000 |
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |
 | `←` | close a folder, or go to its parent |

@@ -8,6 +8,7 @@ use crate::explorer::finder::{Finder, FinderKind, folder_list};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
+use crate::explorer::watch::Folder;
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
 use crate::style::text::{Segment, Style, fit_tail, fit_text, seg, text_width};
@@ -185,6 +186,17 @@ impl Viewer {
         explorer.take_ignored(ticket, result).map(|_| ())
     }
 
+    /// The folders the explorer has read and their names, when they changed since listing
+    /// version `seen`: for the folder watcher. None when nothing changed (or not browsing).
+    pub fn listed_folders_since(&self, seen: u64) -> Option<(u64, Vec<Folder>)> {
+        let tree = self.explorer.as_ref()?.tree();
+        let version = tree.listing_version();
+        if version == seen {
+            return None;
+        }
+        Some((version, tree.listed_folders()))
+    }
+
     /// The first file to show when browsing begins (the README, else the first file).
     pub fn initial_file(&mut self) -> Option<PathBuf> {
         let height = self.explorer_height();
@@ -313,19 +325,23 @@ impl Viewer {
         self.say(&format!("explorer {next} columns"), now)
     }
 
-    /// Read the explorer's folders again (new and deleted files): after `r`, a shell or a command.
-    pub fn refresh_explorer(&mut self) {
+    /// Read the explorer's folders again (new and deleted files): after `r`, a shell, a command
+    /// or a change on disk. Returns whether the finder's file listing was stopped and must run
+    /// again.
+    pub fn refresh_explorer(&mut self) -> bool {
         let height = self.explorer_height();
         self.meta_cache.clear();
+        let mut list_again = false;
         if let Some(e) = self.explorer.as_mut() {
-            e.refresh(height);
+            list_again = e.refresh(height);
         }
         self.relist();
+        list_again
     }
 
     /// After the folders were read again: if the explorer's cursor is on a file other than the
     /// one shown (the shown one was deleted, say), show it.
-    pub(super) fn sync_explorer(&mut self) -> Outcome {
+    pub fn sync_explorer(&mut self) -> Outcome {
         if self.explorer_cols() == 0 {
             return Outcome::Paint;
         }

@@ -1030,6 +1030,10 @@ if section('browse'):
     checks['browse: l picks a folder by name and browses it'] = 'browsing sub/' in screen_rows()[-1] and row_of('blob.bin') < 0 and row_of('BROWSE-INNER') >= 0
     key(b'h', 0.5)
     checks['browse: h browses the folder above'] = 'browsing browse/' in screen_rows()[-1] and folder_row('▸', 'sub') >= 0
+    listed = row_of('blob.bin') >= 0
+    os.remove(os.path.join(bdir, 'blob.bin'))
+    drain(1.5)
+    checks['browse: a file deleted on disk leaves the explorer'] = listed and row_of('blob.bin') < 0 and row_of('notes.yaml') >= 0
     checks['browse run: exit status 0'] = nav_quit()
 
 # ---- git: d / D list the changed files, d marks against HEAD, s searches contents ----

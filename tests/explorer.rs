@@ -224,6 +224,34 @@ fn picks_up_new_files_on_refresh() {
 }
 
 #[test]
+fn opening_a_folder_reads_it_again() {
+    let f = Fixture::new("reopen");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    t.expand(&f.path("docs"));
+    t.rows();
+    t.collapse(&f.path("docs"));
+    std::fs::remove_file(f.path("docs/guide.md")).unwrap();
+    t.expand(&f.path("docs"));
+    assert!(!names(&mut t).contains(&"  guide.md".to_string()));
+}
+
+#[test]
+fn the_watcher_is_given_the_root_and_open_folders_only() {
+    let f = Fixture::new("listed");
+    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
+    t.rows();
+    let folders = |t: &FileTree| {
+        let mut dirs: Vec<PathBuf> = t.listed_folders().into_iter().map(|(d, _)| d).collect();
+        dirs.sort();
+        dirs
+    };
+    assert_eq!(folders(&t), std::slice::from_ref(&f.root));
+    t.expand(&f.path("docs"));
+    t.rows();
+    assert_eq!(folders(&t), [f.root.clone(), f.path("docs")]);
+}
+
+#[test]
 fn show_only_lists_the_given_files_and_their_folders_open() {
     let f = Fixture::new("only");
     let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
@@ -458,6 +486,17 @@ fn forgets_a_deleted_folder_on_refresh() {
     std::fs::create_dir_all(f.path("docs/deep")).unwrap();
     e.refresh(20);
     assert!(!e.tree().is_open(&f.path("docs")));
+}
+
+#[test]
+fn a_refresh_that_stops_a_file_listing_says_so_and_the_files_can_be_asked_for_again() {
+    let f = Fixture::new("relist");
+    let mut e = Explorer::new(f.root.clone(), false);
+    assert!(!e.refresh(20), "no listing was running");
+    let stopped = e.request_files().expect("a first listing");
+    assert!(e.refresh(20), "the running listing was stopped");
+    assert!(stopped.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(e.request_files().is_some(), "a new listing can start");
 }
 
 #[test]
