@@ -8,6 +8,7 @@ use crate::explorer::finder::{Finder, FinderKind, folder_list};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
+use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
 use crate::style::text::{Segment, Style, fit_tail, fit_text, seg, text_width};
 use crate::style::theme;
@@ -108,10 +109,13 @@ impl Viewer {
         self.path = Some(path);
         self.doc = loaded.doc;
         self.source = loaded.source;
+        self.git.shown_notice = !loaded.text;
+        self.git.base = None;
         self.clear_selection();
         self.changes = None;
         self.marks = None;
         self.change_current = None;
+        self.no_marks = NoMarks::Unchanged;
         self.stop_flash();
         self.hoff.clear();
         self.click_source = None;
@@ -137,6 +141,15 @@ impl Viewer {
                 now,
             );
         }
+        // The kept search counts from where the new file opened; a content search's file opens
+        // at its first match.
+        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
+            self.set_matches(&query, true);
+            self.reveal_grep_match();
+        }
+        if self.git.head_marks {
+            self.load_base(now);
+        }
     }
 
     /// Browse mode: show a notice with no file behind it (an empty folder).
@@ -144,6 +157,10 @@ impl Viewer {
         self.path = None;
         self.doc = loaded.doc;
         self.source = loaded.source;
+        self.git.shown_notice = true;
+        self.git.base = None;
+        self.changes = None;
+        self.marks = None;
         self.lines.clear();
         self.top = 0;
         self.relayout(None);
@@ -201,11 +218,10 @@ impl Viewer {
             ">" => self.resize_explorer(true, now),
             "p" => self.open_finder(FinderKind::File),
             "o" if focused => self.open_finder(FinderKind::File),
-            "D" | "d" | "s" => self.say(
-                "d, D and s (changed files, content search) come with M6 of the Rust port",
-                now,
-            ),
-            "/" if focused => self.say("content search comes with M6 of the Rust port", now),
+            "D" => self.toggle_changes(now),
+            "d" => self.toggle_head_marks(now),
+            "s" => self.open_grep(),
+            "/" if focused => self.open_grep(),
             "l" if focused => self.open_finder(FinderKind::Folder),
             "h" if focused => self.cd_up(now),
             "r" if focused => {
@@ -317,6 +333,7 @@ impl Viewer {
         if let Some(e) = self.explorer.as_mut() {
             e.refresh(height);
         }
+        self.relist();
     }
 
     /// After the folders were read again: if the explorer's cursor is on a file other than the
@@ -349,9 +366,12 @@ impl Viewer {
         explorer.set_root(root);
         self.meta_cache.clear();
         let first = explorer.initial_file();
+        if let Some(first) = &first {
+            explorer.select(first, Some(height));
+        }
+        self.relist();
         match first {
             Some(first) => {
-                explorer.select(&first, Some(height));
                 if Some(&first) == self.path.as_ref() {
                     Outcome::Paint
                 } else {
@@ -494,10 +514,11 @@ impl Viewer {
         let focused = self.explorer_has_keys();
         let tree_height = self.explorer_height();
         let shown = self.path.clone();
+        let count = self.change_count();
         let Some(explorer) = self.explorer.as_mut() else {
             return;
         };
-        let mut rows = explorer.render(side, tree_height, focused, shown.as_deref(), None);
+        let mut rows = explorer.render(side, tree_height, focused, shown.as_deref(), count);
         if self.strip_rows() > 0 {
             rows.append(&mut self.meta_strip(side));
         }
@@ -647,6 +668,14 @@ impl Viewer {
             let outcome = self.reroot(path.clone());
             self.say_browsing(&path, now);
             return outcome;
+        }
+        // A file with no changes, picked while only changed files are listed: list every file.
+        let unchanged = self
+            .explorer
+            .as_ref()
+            .is_some_and(|e| e.showing_changes() && e.change_of(&path).is_none());
+        if unchanged {
+            self.show_every_file(now);
         }
         let height = self.explorer_height();
         if let Some(explorer) = self.explorer.as_mut()

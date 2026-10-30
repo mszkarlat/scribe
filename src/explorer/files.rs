@@ -59,7 +59,7 @@ const GITLINK_MODE: &str = "160000";
 
 /// Git variables that point git at another repo or index. Inherited from a shell or a git hook
 /// (`GIT_DIR` is set while one runs), they would list some other repo's files as this folder's.
-const REPO_VARIABLES: [&str; 5] = [
+pub(super) const REPO_VARIABLES: [&str; 5] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",

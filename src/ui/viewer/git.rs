@@ -1,0 +1,553 @@
+// Browse mode's views from git: `d` (only the changed files listed, the file shown marked against
+// HEAD with its removed lines put back), `D` (only the changed files, each shown whole) and the
+// content search (`s`, `/` in the explorer). Listings run on the run loop's threads: the viewer
+// queues a `Job` carrying the explorer's ticket, and takes the result back.
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::document::{Block, Doc, parse_code};
+use crate::explorer::grep::GrepResult;
+use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
+use crate::explorer::status::{ChangeKind, ChangeList, head_source};
+use crate::layout::Line;
+use crate::nav::changes::NoMarks;
+use crate::nav::diff::{diff_lines, split_lines};
+use crate::nav::removed::{RemovedOptions, RemovedView, with_removed};
+
+use super::{MARGIN, Mode, Outcome, Viewer, one_line};
+
+/// The content search runs once typing pauses this long, with at least this much typed.
+const GREP_DEBOUNCE: Duration = Duration::from_millis(150);
+const GREP_MIN_CHARS: usize = 2;
+/// A HEAD copy with a NUL in its first bytes is binary: there is nothing to line up against.
+const BINARY_SNIFF_BYTES: usize = 8000;
+
+/// A listing for the run loop to run on a thread; its result goes back through `take_changes` or
+/// `take_grep` with the same ticket.
+pub enum Job {
+    Changes {
+        ticket: Ticket,
+        root: PathBuf,
+    },
+    Grep {
+        ticket: Ticket,
+        root: PathBuf,
+        text: String,
+    },
+}
+
+/// What the search prompt searches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SearchTarget {
+    /// `/`: the document.
+    #[default]
+    Document,
+    /// `s`, `/` in the explorer: the files' contents, with `git grep`.
+    Grep,
+}
+
+#[derive(Default)]
+pub(crate) struct GitState {
+    /// `d`: markers measure the file shown against HEAD rather than against the last render.
+    pub head_marks: bool,
+    /// The file shown as HEAD has it ("" when HEAD has none); None while not read, and outside `d`.
+    pub base: Option<String>,
+    /// In `d`: each removed row → the current line it sat above, where `e` opens.
+    pub removed_at: Option<HashMap<usize, usize>>,
+    /// In `d`: the markdown shown parsed as its own source, cached by the source.
+    source_doc: Option<(String, Doc)>,
+    /// The file shown is a notice (a binary or large file) or a deleted file shown from HEAD:
+    /// not text to diff.
+    pub shown_notice: bool,
+    pub search_target: SearchTarget,
+    /// The content search waiting for typing to pause: when, and the text.
+    pub grep_due: Option<(Instant, String)>,
+    jobs: Vec<Job>,
+}
+
+/// A file shown whole as code: one code block without the frame a fence gets.
+fn is_bare_code(doc: &Doc) -> bool {
+    matches!(doc.blocks.as_slice(), [Block::Code { bare: true, .. }])
+}
+
+impl Viewer {
+    /// For the run loop: the listings to start.
+    pub fn take_jobs(&mut self) -> Vec<Job> {
+        std::mem::take(&mut self.git.jobs)
+    }
+
+    fn queue_changes(&mut self) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        let ticket = explorer.request_changes();
+        let root = explorer.root().to_path_buf();
+        self.git.jobs.push(Job::Changes { ticket, root });
+    }
+
+    fn queue_grep(&mut self, text: &str) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        let ticket = explorer.request_grep(text);
+        let root = explorer.root().to_path_buf();
+        self.git.jobs.push(Job::Grep {
+            ticket,
+            root,
+            text: text.to_string(),
+        });
+    }
+
+    /// The folders were read again, or another one is browsed: list its changes and run its
+    /// content search again.
+    pub(super) fn relist(&mut self) {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return;
+        };
+        let changes = explorer.showing_changes();
+        let grep = explorer.grep_query().map(str::to_string);
+        if changes {
+            self.queue_changes();
+        }
+        if let Some(text) = grep {
+            self.queue_grep(&text);
+        }
+    }
+
+    /// Show the explorer if hidden (giving it the keys), as the listing modes need it.
+    fn show_explorer(&mut self) {
+        if self.explorer_shown {
+            return;
+        }
+        self.explorer_shown = true;
+        self.explorer_focused = true;
+        self.clear_selection();
+        self.relayout(None);
+    }
+
+    // ---- what is laid out in `d` ----
+
+    /// Keep the source parse `layout_doc` hands out in `d` up to date: a markdown file is shown
+    /// as its source there, one row per line, so every changed line can be marked and every
+    /// removed one shown.
+    pub(super) fn refresh_source_doc(&mut self) {
+        if !self.git.head_marks || self.git.shown_notice || is_bare_code(&self.doc) {
+            self.git.source_doc = None;
+            return;
+        }
+        let fresh = self
+            .git
+            .source_doc
+            .as_ref()
+            .is_some_and(|(source, _)| *source == self.source);
+        if !fresh {
+            self.git.source_doc = Some((self.source.clone(), parse_code(&self.source, "markdown")));
+        }
+    }
+
+    /// What is laid out: the source parse in `d` (see `refresh_source_doc`), else the document.
+    pub(super) fn layout_doc(&self) -> &Doc {
+        match &self.git.source_doc {
+            Some((_, doc)) => doc,
+            None => &self.doc,
+        }
+    }
+
+    /// `d` on a file shown whole as code: the rows with each line HEAD has and the file lost put
+    /// back in red above where it was. None otherwise.
+    pub(super) fn removed_view(&self, lines: &[Line]) -> Option<RemovedView> {
+        if !self.git.head_marks || !is_bare_code(self.layout_doc()) {
+            return None;
+        }
+        let (Some(base), Some(hunks)) = (&self.git.base, &self.changes) else {
+            return None;
+        };
+        let options = RemovedOptions {
+            width: self.pane_cols(),
+            wrap: self.wrap,
+            margin: MARGIN,
+        };
+        Some(with_removed(lines, hunks, &split_lines(base), &options))
+    }
+
+    /// The hunks against HEAD for new content in `d`; None outside it or before HEAD's copy is in.
+    pub(super) fn against_head(&self, source: &str) -> Option<Vec<crate::nav::diff::Hunk>> {
+        let base = self.git.base.as_ref()?;
+        Some(diff_lines(base, source))
+    }
+
+    /// The shown file's changes for the explorer's `d` banner; None until they are worked out.
+    pub(super) fn change_count(&self) -> Option<ChangeCount> {
+        if !self.git.head_marks {
+            return None;
+        }
+        if let Some(marks) = &self.marks {
+            return Some(ChangeCount {
+                total: marks.targets.len(),
+                current: self.change_current,
+            });
+        }
+        // No marks: the file is as HEAD has it, or its diff is still being read.
+        (self.no_marks == NoMarks::SameAsHead).then_some(ChangeCount {
+            total: 0,
+            current: None,
+        })
+    }
+
+    // ---- `d` and `D` ----
+
+    /// `D`: list only the files that differ from HEAD, or every file again.
+    pub(super) fn toggle_changes(&mut self, now: Instant) -> Outcome {
+        // From `d`: keep the list, drop the markers against HEAD.
+        if self.git.head_marks {
+            self.stop_head_marks();
+            return self.say("changed files, each shown whole: no diff against HEAD", now);
+        }
+        if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
+            return self.show_every_file(now);
+        }
+        self.show_explorer();
+        self.queue_changes();
+        Outcome::Paint
+    }
+
+    /// `d`: list only the changed files, as `D` does, and mark everything the file shown differs
+    /// from HEAD by; again: every file, markers as usual (the last change only).
+    pub(super) fn toggle_head_marks(&mut self, now: Instant) -> Outcome {
+        if self.git.head_marks {
+            return self.show_every_file(now);
+        }
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        self.git.head_marks = true;
+        explorer.marked = true;
+        // Already listing the changes (`D`): mark the file shown; else listing them marks it.
+        if explorer.showing_changes() {
+            self.load_base(now);
+            return Outcome::Paint;
+        }
+        self.show_explorer();
+        self.queue_changes();
+        Outcome::Paint
+    }
+
+    /// `--diff`: start in `d`, as if it were pressed as soon as the first screen is up.
+    pub fn start_in_diff(&mut self, now: Instant) {
+        if !self.git.head_marks {
+            self.toggle_head_marks(now);
+        }
+    }
+
+    /// Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown.
+    pub(super) fn show_every_file(&mut self, now: Instant) -> Outcome {
+        self.stop_head_marks();
+        let height = self.explorer_height();
+        let path = self.path.clone();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        explorer.hide_changes();
+        if let Some(path) = path {
+            explorer.select(&path, Some(height));
+        }
+        let note = match explorer.grep_query() {
+            None => "showing every file".to_string(),
+            Some(text) => format!("showing every file containing \"{}\"", one_line(text)),
+        };
+        self.say(&note, now)
+    }
+
+    /// Leave `d`: markers go back to showing the last change only (none until the next one).
+    fn stop_head_marks(&mut self) {
+        if !self.git.head_marks {
+            return;
+        }
+        self.git.head_marks = false;
+        if let Some(explorer) = self.explorer.as_mut() {
+            explorer.marked = false;
+        }
+        self.git.base = None;
+        if self.changes.is_some() {
+            self.clear_changes();
+        }
+        self.no_marks = NoMarks::Unchanged;
+        self.relayout(None);
+    }
+
+    /// The changed files were listed. The cursor goes to the file shown, or, when that one has no
+    /// changes, to the first changed file, which is shown (`Select`).
+    pub fn take_changes(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<ChangeList>, String>,
+        now: Instant,
+    ) -> Outcome {
+        let height = self.explorer_height();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        match explorer.take_changes(ticket, result) {
+            Ok(Fetched::Superseded) => return Outcome::Ignore,
+            Ok(Fetched::NotGit) => {
+                self.stop_head_marks();
+                self.notify("not in a git repository: no changes to show", 3000, now);
+                return Outcome::Paint;
+            }
+            Err(e) => {
+                self.stop_head_marks();
+                self.notify(&format!("cannot list the changed files: {e}"), 4000, now);
+                return Outcome::Paint;
+            }
+            Ok(Fetched::Shown) => {}
+        }
+        if let Some(path) = self.path.clone()
+            && explorer.select(&path, Some(height))
+        {
+            // The file shown stays: what it differs from HEAD by may have changed.
+            self.load_base(now);
+            return Outcome::Paint;
+        }
+        if let Some(first) = explorer.first_file() {
+            explorer.select(&first, Some(height));
+            return Outcome::Select(first);
+        }
+        // Nothing differs from HEAD any more (a commit): the markers against the old HEAD go.
+        self.load_base(now);
+        Outcome::Paint
+    }
+
+    /// `d`: read the file shown as HEAD has it, then mark everything it differs from it by. A
+    /// file HEAD does not have is all new; one git does not list as changed, a notice, or a
+    /// deleted one (shown from HEAD already) has nothing to mark.
+    pub(super) fn load_base(&mut self, now: Instant) {
+        self.git.base = None;
+        if !self.git.head_marks {
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let Some(explorer) = self.explorer.as_ref() else {
+            return;
+        };
+        let change = explorer.change_of(&path).cloned();
+        let root = explorer.root().to_path_buf();
+        let mut base = self.source.clone();
+        if let Some(change) = change
+            && !self.git.shown_notice
+        {
+            base = match change.head_path {
+                None => String::new(),
+                Some(head_path) => match head_source(&root, &head_path) {
+                    Ok(text) => text,
+                    Err(e) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.notify(
+                            &format!(
+                                "cannot read {} from HEAD: {}",
+                                one_line(&name),
+                                one_line(&e)
+                            ),
+                            4000,
+                            now,
+                        );
+                        return;
+                    }
+                },
+            };
+        }
+        let sniff = &base.as_bytes()[..base.len().min(BINARY_SNIFF_BYTES)];
+        if sniff.contains(&0) {
+            base = self.source.clone();
+        }
+        let hunks = diff_lines(&base, &self.source);
+        self.git.base = Some(base);
+        self.no_marks = if hunks.is_empty() {
+            NoMarks::SameAsHead
+        } else {
+            NoMarks::NothingShown
+        };
+        self.changes = (!hunks.is_empty()).then_some(hunks);
+        self.marks = None;
+        self.change_current = None;
+        self.relayout(None);
+    }
+
+    /// Browse mode: the file shown was deleted in the work tree and `d` / `D` lists it: the
+    /// browsed folder and its path in HEAD, to show it as HEAD has it.
+    pub fn deleted_in_work_tree(&self, path: &Path) -> Option<(PathBuf, String)> {
+        let explorer = self.explorer.as_ref()?;
+        let change = explorer.change_of(path)?;
+        if change.kind != ChangeKind::D {
+            return None;
+        }
+        Some((explorer.root().to_path_buf(), change.head_path.clone()?))
+    }
+
+    // ---- the content search ----
+
+    /// `s`, `/` in the explorer: the content search prompt, the explorer shown.
+    pub(super) fn open_grep(&mut self) -> Outcome {
+        self.show_explorer();
+        self.git.search_target = SearchTarget::Grep;
+        self.set_mode(Mode::Search);
+        self.prompt.clear();
+        Outcome::Paint
+    }
+
+    /// The content search prompt changed: search once typing pauses, if enough is typed. Too
+    /// little typed lists every file again, so the list never shows a text the prompt no longer
+    /// holds.
+    pub(super) fn schedule_grep(&mut self, now: Instant) {
+        self.git.grep_due = None;
+        let text = self.prompt.clone();
+        if text.chars().count() >= GREP_MIN_CHARS {
+            self.git.grep_due = Some((now + GREP_DEBOUNCE, text));
+            return;
+        }
+        let height = self.explorer_height();
+        let path = self.path.clone();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        if explorer.grep_query().is_none() {
+            return;
+        }
+        explorer.clear_grep();
+        if let Some(path) = path {
+            explorer.select(&path, Some(height));
+        }
+    }
+
+    /// The pause is over: run the search. True when it started.
+    pub(super) fn grep_tick(&mut self, now: Instant) -> bool {
+        let Some((at, _)) = &self.git.grep_due else {
+            return false;
+        };
+        if *at > now {
+            return false;
+        }
+        let Some((_, text)) = self.git.grep_due.take() else {
+            return false;
+        };
+        self.queue_grep(&text);
+        true
+    }
+
+    /// Enter on the content search prompt: search now, however short the text; nothing typed
+    /// ends the search.
+    pub(super) fn submit_grep(&mut self, now: Instant) -> Outcome {
+        self.git.grep_due = None;
+        let text = self.prompt.clone();
+        if !text.is_empty() {
+            self.queue_grep(&text);
+            return Outcome::Paint;
+        }
+        if self
+            .explorer
+            .as_ref()
+            .is_some_and(|e| e.grep_query().is_some())
+        {
+            return self.end_grep(now);
+        }
+        Outcome::Paint
+    }
+
+    /// Esc: end the content search, the document's kept (a second Esc ends that).
+    pub(super) fn end_grep(&mut self, now: Instant) -> Outcome {
+        self.git.grep_due = None;
+        let height = self.explorer_height();
+        let path = self.path.clone();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        explorer.clear_grep();
+        if let Some(path) = path {
+            explorer.select(&path, Some(height));
+        }
+        let note = if explorer.showing_changes() {
+            "showing every changed file"
+        } else {
+            "showing every file"
+        };
+        self.say(note, now)
+    }
+
+    /// The files containing the text were listed: search the document for it too, so the file
+    /// shown opens at its first match and `n` / `N` step through it. The file shown stays if it
+    /// matches, else the first match is shown (`Select`).
+    pub fn take_grep(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<GrepResult>, String>,
+        now: Instant,
+    ) -> Outcome {
+        let height = self.explorer_height();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        match explorer.take_grep(ticket, result) {
+            Ok(Fetched::Superseded) => return Outcome::Ignore,
+            Ok(Fetched::NotGit) => {
+                self.notify(
+                    "not in a git repository: content search needs git",
+                    3000,
+                    now,
+                );
+                return Outcome::Paint;
+            }
+            Err(e) => {
+                self.notify(&format!("cannot search the files: {e}"), 4000, now);
+                return Outcome::Paint;
+            }
+            Ok(Fetched::Shown) => {}
+        }
+        let Some(text) = explorer.grep_query().map(str::to_string) else {
+            return Outcome::Paint;
+        };
+        if let Some(path) = self.path.clone()
+            && explorer.select(&path, Some(height))
+        {
+            self.set_matches(&text, true);
+            self.reveal_first_match();
+            return Outcome::Paint;
+        }
+        let first = explorer.first_file();
+        self.set_matches(&text, true);
+        match first {
+            Some(first) => {
+                if let Some(explorer) = self.explorer.as_mut() {
+                    explorer.select(&first, Some(height));
+                }
+                // The file opens at its first match (`open`).
+                Outcome::Select(first)
+            }
+            None => Outcome::Paint,
+        }
+    }
+
+    /// In a content search, a file opens at its first match.
+    pub(super) fn reveal_grep_match(&mut self) {
+        let grep = self.explorer.as_ref().and_then(|e| e.grep_query());
+        let searching = self.search.as_ref().map(|s| s.query.as_str());
+        if grep.is_some() && grep == searching {
+            self.reveal_first_match();
+        }
+    }
+
+    fn reveal_first_match(&mut self) {
+        let Some(line) = self.search.as_mut().and_then(|s| {
+            let first = s.matches.first()?;
+            s.current = 0;
+            Some(first.line)
+        }) else {
+            return;
+        };
+        self.reveal_line(line);
+    }
+}

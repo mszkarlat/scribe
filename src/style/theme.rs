@@ -158,6 +158,8 @@ pub mod code {
 // contrast on light backgrounds as well as dark ones.
 pub const CHANGE_MARK: Style = fg(2);
 pub const DELETE_MARK: Style = fg(1);
+/// `d`: a line HEAD has and the file lost, put back above where it was.
+pub const REMOVED_LINE: Style = fg(1);
 /// The brief highlight of the rows a change touched.
 pub const CHANGE_FLASH: Style = Style {
     fg: Some(0),

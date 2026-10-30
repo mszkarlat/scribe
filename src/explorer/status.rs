@@ -1,5 +1,11 @@
-// What differs from HEAD (`d` / `D`): the types the explorer pane holds. Listing the changes
-// (`git status`) is M6's; the pane only needs their shape.
+// What differs from HEAD (`d` / `D`): `git status` read as changes against HEAD, and a file as
+// HEAD has it.
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+
+use super::files::{FILE_LIMIT, ListError, REPO_VARIABLES, run_git};
 
 /// How a file differs from HEAD: modified, added, deleted, renamed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -37,4 +43,242 @@ pub struct ChangeList {
     pub files: Vec<ChangedFile>,
     /// The listing limit was reached: there are more changes than listed.
     pub partial: bool,
+}
+
+/// The largest file read from HEAD; past it the read fails and the caller says so.
+const HEAD_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// What differs from HEAD under `root`; None when `root` is not in a git work tree. Submodules are
+/// left out, and git takes no optional lock, so listing never writes `.git/index`.
+pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeList>, ListError> {
+    // Where `root` sits in the repo ("" at the top, "docs/" below it): status paths are repo-relative.
+    let Some(prefix) = run_git(root, &["rev-parse", "--show-prefix"], 1, cancel, &[0])? else {
+        return Ok(None);
+    };
+    let prefix = prefix
+        .entries
+        .first()
+        .map(|p| p.trim_end_matches('\n').to_string())
+        .unwrap_or_default();
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignore-submodules=all",
+        "--",
+        ".",
+    ];
+    let Some(status) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
+        return Ok(None);
+    };
+    Ok(Some(ChangeList {
+        files: parse_status(&status.entries, &prefix),
+        partial: status.partial,
+    }))
+}
+
+/// A file as HEAD has it (`head_path` relative to the repo root), read as a raw blob: no textconv
+/// or filters run. Err when git fails or the file is larger than 16 MB.
+pub fn head_source(root: &Path, head_path: &str) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "cat-file",
+            "blob",
+        ])
+        .arg(format!("HEAD:{head_path}"))
+        .current_dir(root);
+    for name in REPO_VARIABLES {
+        command.env_remove(name);
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let stdout = child.stdout.take().ok_or("git has no stdout")?;
+    // One byte past the cap tells a file over it from one exactly at it, without reading it all.
+    let mut bytes = Vec::new();
+    let read = stdout
+        .take(HEAD_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes);
+    if bytes.len() > HEAD_MAX_BYTES {
+        child.kill().map_err(|e| format!("cannot stop git: {e}"))?;
+        child.wait().map_err(|e| format!("cannot stop git: {e}"))?;
+        return Err("the file in HEAD is over 16 MB".into());
+    }
+    read.map_err(|e| format!("cannot read from git: {e}"))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `git status --porcelain -z` entries ("XY path", a rename or copy followed by its old path as its
+/// own entry) as changes against HEAD under `prefix`, the browsed folder's repo-relative path with
+/// a trailing slash ("" at the top). Changes that leave nothing different from HEAD are dropped.
+pub fn parse_status(entries: &[String], prefix: &str) -> Vec<ChangedFile> {
+    let mut by_path: std::collections::BTreeMap<String, ChangedFile> =
+        std::collections::BTreeMap::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let entry = &entries[i];
+        i += 1;
+        let mut chars = entry.chars();
+        let (Some(x), Some(y)) = (chars.next(), chars.next()) else {
+            continue;
+        };
+        let repo_path = entry.get(3..).unwrap_or("").to_string();
+        let mut old_path: Option<String> = None;
+        // Renamed or copied in the index (x), or in the work tree (y: moved, added with `git add -N`).
+        if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
+            // Cut off by the listing limit before its old path.
+            let Some(old) = entries.get(i) else { break };
+            old_path = Some(old.clone());
+            i += 1;
+        }
+        let Some((change_path, kind, head_path)) = classify(x, y, &repo_path, old_path.as_deref())
+        else {
+            continue;
+        };
+        let Some(path) = change_path.strip_prefix(prefix) else {
+            continue;
+        };
+        // A nested repo is listed as its folder, with a trailing slash: not a file.
+        if path.is_empty() || path.ends_with('/') {
+            continue;
+        }
+        let file = ChangedFile {
+            path: path.to_string(),
+            kind,
+            head_path,
+        };
+        // Deleted from the index but still on disk (`git rm --cached`): listed again as untracked.
+        if by_path
+            .get(path)
+            .is_some_and(|earlier| earlier.kind == ChangeKind::D)
+            && kind == ChangeKind::A
+        {
+            by_path.insert(
+                path.to_string(),
+                ChangedFile {
+                    path: path.to_string(),
+                    kind: ChangeKind::M,
+                    head_path: Some(repo_path.clone()),
+                },
+            );
+            continue;
+        }
+        by_path.insert(path.to_string(), file);
+    }
+    by_path.into_values().collect()
+}
+
+/// One status entry as a change against HEAD: its repo-relative path, kind and HEAD path; None
+/// when nothing differs.
+fn classify(
+    x: char,
+    y: char,
+    repo_path: &str,
+    old_path: Option<&str>,
+) -> Option<(String, ChangeKind, Option<String>)> {
+    let modified = || {
+        Some((
+            repo_path.to_string(),
+            ChangeKind::M,
+            Some(repo_path.to_string()),
+        ))
+    };
+    let added = || Some((repo_path.to_string(), ChangeKind::A, None));
+    let deleted = || {
+        Some((
+            repo_path.to_string(),
+            ChangeKind::D,
+            Some(repo_path.to_string()),
+        ))
+    };
+    match (x, y) {
+        ('?', '?') => return added(),
+        // Merge conflicts, HEAD being "us": HEAD has the file unless we never had it (UA) or deleted it (DU).
+        ('D', 'D') => return deleted(),
+        ('A', 'A') | ('A', 'U') | ('U', 'D') | ('U', 'U') => return modified(),
+        ('U', 'A') | ('D', 'U') => return added(),
+        _ => {}
+    }
+    if let Some(old) = old_path {
+        let copied = x == 'C' || y == 'C';
+        // Renamed, then deleted on disk: what HEAD had is gone. Copied, then deleted: nothing differs.
+        if y == 'D' {
+            return if copied {
+                None
+            } else {
+                Some((old.to_string(), ChangeKind::D, Some(old.to_string())))
+            };
+        }
+        // A copy leaves the original in place: the copy is new.
+        if copied {
+            return added();
+        }
+        return Some((repo_path.to_string(), ChangeKind::R, Some(old.to_string())));
+    }
+    // Added in the index (x) or with `git add -N` (y); then deleted on disk: nothing differs.
+    if x == 'A' || y == 'A' {
+        return if y == 'D' { None } else { added() };
+    }
+    if x == 'D' || y == 'D' {
+        return deleted();
+    }
+    modified()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn statuses_become_changes_against_head() {
+        let files = parse_status(
+            &entries(&[
+                " M docs/a.md",
+                "?? docs/new.md",
+                "R  docs/b.md",
+                "docs/old.md",
+                " D docs/gone.md",
+                "?? other/x.md",
+            ]),
+            "docs/",
+        );
+        let got: Vec<(&str, ChangeKind, Option<&str>)> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind, f.head_path.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("a.md", ChangeKind::M, Some("docs/a.md")),
+                ("b.md", ChangeKind::R, Some("docs/old.md")),
+                ("gone.md", ChangeKind::D, Some("docs/gone.md")),
+                ("new.md", ChangeKind::A, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn added_then_deleted_is_no_change_and_rm_cached_is_modified() {
+        assert!(parse_status(&entries(&["AD x.md"]), "").is_empty());
+        let files = parse_status(&entries(&["D  x.md", "?? x.md"]), "");
+        assert_eq!(files[0].kind, ChangeKind::M);
+    }
 }

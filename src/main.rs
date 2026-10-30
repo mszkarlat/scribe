@@ -104,7 +104,10 @@ fn run(argv: &[String]) -> Result<(), Failure> {
     }
     let highlighter = Arc::new(Highlighter::new());
     let start = if folder {
-        Start::Folder(PathBuf::from(&target))
+        Start::Folder {
+            root: PathBuf::from(&target),
+            diff: args.diff,
+        }
     } else {
         let (doc, source) = read_document(&args, from_stdin, &highlighter)?;
         if !stdout_is_tty {

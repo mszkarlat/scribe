@@ -23,8 +23,10 @@ use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::{Doc, parse_file};
 use crate::explorer::files::{FILE_LIMIT, FileList, ignored_paths, list_files};
-use crate::explorer::load::{PREVIEW_MAX_BYTES, load_file, notice};
+use crate::explorer::grep::{GrepResult, grep_files};
+use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
+use crate::explorer::status::{ChangeList, changed_files, head_source};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
 use crate::layout::DiagramText;
@@ -47,7 +49,7 @@ use std::collections::HashSet;
 
 use super::highlights::Highlights;
 use super::paint::{Term, draw};
-use super::viewer::{NOTE_MS, Outcome, Viewer, clock};
+use super::viewer::{Job, NOTE_MS, Outcome, Viewer, clock};
 
 enum Event {
     Input(Vec<u8>),
@@ -64,6 +66,10 @@ enum Event {
     Files(Ticket, Result<FileList, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
+    /// What differs from HEAD in the browsed folder (`d`, `D`).
+    Changes(Ticket, Result<Option<ChangeList>, String>),
+    /// The files containing the content search's text.
+    Grep(Ticket, Result<Option<GrepResult>, String>),
     /// A `!` command ended.
     CommandDone(Result<CommandResult, String>),
     /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
@@ -299,8 +305,8 @@ pub enum Start {
         name: String,
         path: Option<PathBuf>,
     },
-    /// A folder to browse.
-    Folder(PathBuf),
+    /// A folder to browse; `diff`: start in `d` (`--diff`).
+    Folder { root: PathBuf, diff: bool },
 }
 
 /// Show the document, or browse the folder, until the reader quits. A file is watched,
@@ -326,6 +332,7 @@ pub fn run_viewer(
         to_main.send(Event::Highlight(progress)).is_ok()
     });
     let now = Instant::now();
+    let start_in_diff = matches!(start, Start::Folder { diff: true, .. });
     let (viewer, path, explorer) = match start {
         Start::Document {
             doc,
@@ -346,7 +353,7 @@ pub fn run_viewer(
             );
             (viewer, path, None)
         }
-        Start::Folder(root) => {
+        Start::Folder { root, .. } => {
             let root = std::path::absolute(&root)?;
             let explorer = Explorer::new(root.clone(), options.icons);
             let empty = notice("pick a file in the explorer");
@@ -407,6 +414,10 @@ pub fn run_viewer(
                 session.viewer.open_notice(empty);
             }
         }
+        if start_in_diff {
+            session.viewer.start_in_diff(Instant::now());
+        }
+        session.start_jobs();
     }
     session.paint(Instant::now())?;
     session.start_probe()?;
@@ -507,6 +518,20 @@ impl Session {
                     }
                     paint = true;
                 }
+                Ok(Event::Changes(ticket, result)) => {
+                    let outcome = self.viewer.take_changes(&ticket, result, Instant::now());
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { paint: p } => paint |= p,
+                    }
+                }
+                Ok(Event::Grep(ticket, result)) => {
+                    let outcome = self.viewer.take_grep(&ticket, result, Instant::now());
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { paint: p } => paint |= p,
+                    }
+                }
                 Ok(Event::CommandDone(result)) => {
                     let outcome = self.viewer.command_finished(result, Instant::now());
                     match self.act(outcome)? {
@@ -542,10 +567,39 @@ impl Session {
                 highlighted_since_layout = false;
                 paint = true;
             }
+            // Listings the viewer asked for meanwhile (`d`, `D`, a content search, a re-root).
+            paint |= self.start_jobs();
             if paint {
                 self.paint(now)?;
             }
         }
+    }
+
+    /// Start the listings the viewer queued, each on its own thread; true when any started.
+    fn start_jobs(&mut self) -> bool {
+        let jobs = self.viewer.take_jobs();
+        let started = !jobs.is_empty();
+        for job in jobs {
+            let events = self.events.clone();
+            match job {
+                Job::Changes { ticket, root } => {
+                    thread::spawn(move || {
+                        let result =
+                            changed_files(&root, &ticket.cancel).map_err(|e| e.to_string());
+                        // Gone only when the viewer has quit.
+                        let _ = events.send(Event::Changes(ticket, result));
+                    });
+                }
+                Job::Grep { ticket, root, text } => {
+                    thread::spawn(move || {
+                        let result =
+                            grep_files(&root, &text, &ticket.cancel).map_err(|e| e.to_string());
+                        let _ = events.send(Event::Grep(ticket, result));
+                    });
+                }
+            }
+        }
+        started
     }
 
     fn act(&mut self, outcome: Outcome) -> io::Result<Flow> {
@@ -713,9 +767,23 @@ impl Session {
     fn show(&mut self, path: PathBuf) -> io::Result<()> {
         self.remember_position();
         let highlighter = self.highlighter.clone();
-        let loaded = load_file(&path, PREVIEW_MAX_BYTES, |ext| {
-            highlighter.knows_extension(ext)
-        });
+        let known = |ext: &str| highlighter.knows_extension(ext);
+        // A file deleted in the work tree, listed by `d` / `D`: shown as HEAD has it, read-only
+        // (not watched, no position remembered).
+        let deleted = self.viewer.deleted_in_work_tree(&path);
+        let loaded = match &deleted {
+            None => load_file(&path, PREVIEW_MAX_BYTES, known),
+            Some((root, head_path)) => match head_source(root, head_path) {
+                Ok(source) => {
+                    let bytes = source.len() as u64;
+                    Loaded {
+                        text: false,
+                        ..from_source(&path, source, bytes, known)
+                    }
+                }
+                Err(e) => notice(&format!("deleted, and cannot be read from HEAD: {e}")),
+            },
+        };
         self.shown_text = loaded.text;
         let initial = if self.restore && loaded.text {
             self.saved_position(&path, Instant::now())
@@ -724,6 +792,13 @@ impl Session {
         };
         self.opened_at = initial;
         self.viewer.open(path, loaded, initial, Instant::now());
+        if deleted.is_some() {
+            self.viewer.notify(
+                "deleted in the work tree: shown as of the last commit",
+                4000,
+                Instant::now(),
+            );
+        }
         self.watch_shown();
         self.list_ignored();
         Ok(())

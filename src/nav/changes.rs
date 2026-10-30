@@ -21,6 +21,10 @@ pub enum MarkKind {
     Above,
     /// The same, just below this row (only at the end of the document).
     Below,
+    /// `d`: this row shows a line added or modified since HEAD.
+    Added,
+    /// `d`: this row is a line HEAD has and the file lost.
+    Removed,
 }
 
 /// The rows of one change: first and last row index.
@@ -318,6 +322,8 @@ pub enum NoMarks {
     Unchanged,
     Cleared,
     NothingShown,
+    /// `d`: the file is as HEAD has it.
+    SameAsHead,
 }
 
 pub fn no_marks_message(why: NoMarks) -> &'static str {
@@ -325,6 +331,7 @@ pub fn no_marks_message(why: NoMarks) -> &'static str {
         NoMarks::Unchanged => "no changes since the file was opened",
         NoMarks::Cleared => "change marks cleared; the next change marks again",
         NoMarks::NothingShown => "the last change left nothing on screen to mark",
+        NoMarks::SameAsHead => "no changes against HEAD",
     }
 }
 
@@ -346,7 +353,14 @@ pub fn mark_glyph(kind: MarkKind) -> &'static str {
         MarkKind::Change => "▎",
         MarkKind::Above => "▔",
         MarkKind::Below => "▁",
+        MarkKind::Added => "+",
+        MarkKind::Removed => "-",
     }
+}
+
+/// Green for what the file has, red for what it lost.
+pub fn mark_is_addition(kind: MarkKind) -> bool {
+    matches!(kind, MarkKind::Change | MarkKind::Added)
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ pub mod editor;
 pub mod links;
 pub mod numbers;
 pub mod outline;
+pub mod removed;
 pub mod row;
 pub mod search;
 pub mod select;

@@ -13,7 +13,7 @@ use crate::layout::{DiagramFn, DiagramStatus, DiagramText, LayoutOptions, Line, 
 use crate::nav::anchor::{Anchor, anchor_at, exact_lines, top_for};
 use crate::nav::changes::{
     ChangeMarks, ChangeNote, MarkKind, NoMarks, change_marks, change_status, mark_glyph,
-    no_marks_message, step_message, step_target, summarize, where_of,
+    mark_is_addition, no_marks_message, step_message, step_target, summarize, where_of,
 };
 use crate::nav::diff::{Hunk, diff_lines, map_old_line};
 use crate::nav::links::{
@@ -45,6 +45,9 @@ use crate::nav::command::{output_rows, prompt_status};
 
 mod browse;
 mod command;
+mod git;
+
+pub use git::Job;
 
 /// Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do.
 pub const ESC_HINT: &str = "press q to quit";
@@ -299,6 +302,7 @@ pub struct Viewer {
     /// The folder browsed before the last re-root (`cd -`).
     previous_root: Option<PathBuf>,
     command: command::CommandState,
+    git: git::GitState,
 }
 
 /// A name for the status bar: sanitised, line breaks and tabs shown as `?`.
@@ -386,6 +390,7 @@ impl Viewer {
             background: None,
             previous_root: None,
             command: command::CommandState::default(),
+            git: git::GitState::default(),
         };
         viewer.relayout(None);
         viewer
@@ -436,6 +441,7 @@ impl Viewer {
     /// `map_line` across an edit), at the end in follow mode, and the markers, search, outline
     /// and hints carried onto the new rows.
     fn relayout(&mut self, map_line: Option<&dyn Fn(usize) -> usize>) {
+        self.refresh_source_doc();
         let anchor = anchor_at(&self.lines, self.top).map(|a| match map_line {
             Some(map) => Anchor {
                 line: map(a.line),
@@ -462,19 +468,31 @@ impl Viewer {
         if let Some(d) = diagrams {
             d.begin_layout();
         }
-        let mut lines = layout(&self.doc, &options);
+        let doc = self.layout_doc();
+        let mut lines = layout(doc, &options);
         // A layout told "not tried" for fences once a timed-out one is gone runs once more.
         if diagrams.is_some_and(DiagramService::end_layout) {
             if let Some(d) = diagrams {
                 d.begin_layout();
             }
-            lines = layout(&self.doc, &options);
+            lines = layout(doc, &options);
             if let Some(d) = diagrams {
                 d.end_layout();
             }
         }
         let requested = highlights.map(Highlights::request_missing);
-        self.lines = lines;
+        // Before the anchor is looked up: the removed rows are part of what is on screen.
+        let removed = self.removed_view(&lines);
+        self.git.removed_at = None;
+        let mut head_marks = None;
+        match removed {
+            Some(view) => {
+                self.lines = view.lines;
+                self.git.removed_at = Some(view.edit_at);
+                head_marks = Some(view.marks);
+            }
+            None => self.lines = lines,
+        }
         self.layout_gen += 1;
         if let Some(anchor) = anchor {
             self.top = top_for(&self.lines, &anchor);
@@ -484,7 +502,10 @@ impl Viewer {
         if self.follow == Follow::On {
             self.top = self.max_top();
         }
-        self.marks = self.changes.as_ref().map(|h| change_marks(&self.lines, h));
+        self.marks = match head_marks {
+            Some(marks) => Some(marks),
+            None => self.changes.as_ref().map(|h| change_marks(&self.lines, h)),
+        };
         self.flash_marks = self
             .flash_hunks
             .as_ref()
@@ -638,13 +659,25 @@ impl Viewer {
         let end = (self.top + self.body_height()).min(self.lines.len());
         if let Some(clicked) = self.click_source {
             let exact = exact_lines(&self.lines);
-            if (self.top..end).any(|i| exact[i] == Some(clicked)) {
+            if (self.top..end).any(|i| self.edit_line_of(i, &exact) == Some(clicked)) {
                 return clicked;
             }
         }
+        // A screen of removed rows at the end has no current line below it: the line they followed.
         anchor_at(&self.lines, self.top)
             .map(|a| a.line)
+            .or_else(|| self.removed_line(self.top))
             .unwrap_or(1)
+    }
+
+    /// The line `e` opens at for row `i`: its source line, or for a removed row the line it sat
+    /// above.
+    fn edit_line_of(&self, i: usize, exact: &[Option<usize>]) -> Option<usize> {
+        exact[i].or_else(|| self.removed_line(i))
+    }
+
+    fn removed_line(&self, i: usize) -> Option<usize> {
+        self.git.removed_at.as_ref()?.get(&i).copied()
     }
 
     pub fn notify(&mut self, text: &str, ms: u64, now: Instant) {
@@ -670,6 +703,7 @@ impl Viewer {
             self.note.as_ref().map(|n| n.until),
             self.flash_until,
             self.edge.map(|(_, at)| at),
+            self.git.grep_due.as_ref().map(|(at, _)| *at),
         ]
         .into_iter()
         .flatten()
@@ -692,6 +726,7 @@ impl Viewer {
         {
             changed |= self.edge_tick(dir, now);
         }
+        changed |= self.grep_tick(now);
         changed
     }
 
@@ -742,11 +777,18 @@ impl Viewer {
         // A line number from the old content may now point at other text.
         self.click_source = None;
         self.changes = Some(hunks.clone());
+        // In `d` the markers show everything the file differs from HEAD by (none when nothing does).
+        let against_head = self.against_head(&self.source);
+        if let Some(head) = &against_head {
+            self.changes = (!head.is_empty()).then(|| head.clone());
+        }
         self.flash_hunks = Some(hunks.clone());
         self.change_current = None;
         let map = |line: usize| map_old_line(&hunks, line);
         self.relayout(Some(&map));
-        if self.marks.as_ref().is_none_or(|m| m.targets.is_empty()) {
+        if against_head.as_ref().is_some_and(Vec::is_empty) {
+            self.no_marks = NoMarks::SameAsHead;
+        } else if self.marks.as_ref().is_none_or(|m| m.targets.is_empty()) {
             self.no_marks = NoMarks::NothingShown;
         }
         hunks
@@ -1004,10 +1046,23 @@ impl Viewer {
         match name {
             "q" => Outcome::Quit,
             "escape" => {
+                // The content search goes first: its list was narrowed last, and the document's
+                // search with it.
+                if self
+                    .explorer
+                    .as_ref()
+                    .is_some_and(|e| e.grep_query().is_some())
+                {
+                    return self.end_grep(now);
+                }
                 if self.selection.is_some() || self.search.is_some() {
                     self.clear_selection();
                     self.clear_search();
                     return Outcome::Paint;
+                }
+                // Leaving `d` / `D` comes before the markers: in `d` they are the mode's own.
+                if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
+                    return self.show_every_file(now);
                 }
                 if self.changes.is_some() {
                     self.clear_changes();
@@ -1033,9 +1088,20 @@ impl Viewer {
             "}" => self.step_change(true, now),
             "{" => self.step_change(false, now),
             "r" => Outcome::Reload,
-            "e" => Outcome::Edit,
+            "e" => {
+                // Shown as HEAD has it: the editor would make a new file, hidden behind HEAD's copy.
+                let deleted = self
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| self.deleted_in_work_tree(p).is_some());
+                if deleted {
+                    return self.say("deleted in the work tree: shown from HEAD, read-only", now);
+                }
+                Outcome::Edit
+            }
             "c" => self.copy_all(now),
             "/" => {
+                self.git.search_target = git::SearchTarget::Document;
                 self.set_mode(Mode::Search);
                 self.prompt.clear();
                 Outcome::Paint
@@ -1300,14 +1366,43 @@ impl Viewer {
         }
         let first = text.split('\n').next().unwrap_or("").replace('\t', " ");
         self.prompt.push_str(&sanitise(&first));
+        if self.git.search_target == git::SearchTarget::Grep {
+            self.schedule_grep(Instant::now());
+        }
         Outcome::Paint
     }
 
     fn search_key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
+        let grep = self.git.search_target == git::SearchTarget::Grep;
+        let outcome = self.prompt_key(name, ctrl, alt, grep, now);
+        // Any edit of a content search's text searches again once typing pauses.
+        let edited = matches!(name, "backspace")
+            || (ctrl && name == "u")
+            || (!ctrl && !alt && name.chars().count() == 1);
+        if grep && self.mode == Mode::Search && edited {
+            self.schedule_grep(now);
+        }
+        outcome
+    }
+
+    fn prompt_key(
+        &mut self,
+        name: &str,
+        ctrl: bool,
+        alt: bool,
+        grep: bool,
+        now: Instant,
+    ) -> Outcome {
         match name {
             "escape" => {
+                // In a content search the files found so far stay listed (Esc again ends it).
+                self.git.grep_due = None;
                 self.mode = Mode::Normal;
                 Outcome::Paint
+            }
+            "enter" if grep => {
+                self.mode = Mode::Normal;
+                self.submit_grep(now)
             }
             "enter" => {
                 self.mode = Mode::Normal;
@@ -1861,7 +1956,7 @@ impl Viewer {
             .and_then(|m| m.rows.get(&i))
             .copied()
             .map(|kind| {
-                let base = if kind == MarkKind::Change {
+                let base = if mark_is_addition(kind) {
                     theme::CHANGE_MARK
                 } else {
                     theme::DELETE_MARK
@@ -1941,7 +2036,14 @@ impl Viewer {
         if self.mode == Mode::Search {
             // The end of a long query (where the typing happens) stays on screen; the plain cell
             // is the cursor.
-            let text = format!("/{}", fit_tail(&self.prompt, cols.saturating_sub(2)));
+            let label = match self.git.search_target {
+                git::SearchTarget::Grep => "grep: ",
+                git::SearchTarget::Document => "/",
+            };
+            let text = format!(
+                "{label}{}",
+                fit_tail(&self.prompt, cols.saturating_sub(label.len() + 1))
+            );
             let rest = cols.saturating_sub(text_width(&text) + 1);
             return vec![
                 seg(text, &theme::STATUS_KEY),
@@ -2004,7 +2106,13 @@ impl Viewer {
             Some(n) if n.until > now => match &n.text {
                 NoteText::Plain(text) => text.clone(),
                 NoteText::Change(change) => {
-                    let place = match &self.marks {
+                    // In `d` the save's own rows (gone with the flash), else the markers.
+                    let marks = if self.git.head_marks {
+                        &self.flash_marks
+                    } else {
+                        &self.marks
+                    };
+                    let place = match marks {
                         Some(m) if change.summary.is_some() => {
                             where_of(&m.targets, self.top, self.body_height())
                         }

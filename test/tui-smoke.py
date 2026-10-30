@@ -34,7 +34,7 @@ def resolve_cmd(words):
 SCRIBE = resolve_cmd(shlex.split(os.environ.get('SCRIBE_CMD', 'node ts/bin/scribe.js')))
 
 ALL_SECTIONS = ['viewer', 'reload', 'diagrams', 'small-diagram', 'slow-probe', 'no-images', 'navigation',
-                'numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'stdin', 'command']
+                'numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command']
 wanted = [s for s in os.environ.get('SMOKE_SECTIONS', '').split(',') if s]
 unknown = [s for s in wanted if s not in ALL_SECTIONS]
 if unknown:
@@ -1030,6 +1030,63 @@ if section('browse'):
     key(b'h', 0.5)
     checks['browse: h browses the folder above'] = 'browsing browse/' in screen_rows()[-1] and folder_row('▸', 'sub') >= 0
     checks['browse run: exit status 0'] = nav_quit()
+
+# ---- git: d / D list the changed files, d marks against HEAD, s searches contents ----
+if section('git'):
+    gdir = os.path.join(tmpdir, 'gitrepo')
+    os.makedirs(gdir)
+    def git(*a): subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', *a], cwd=gdir, check=True, capture_output=True)
+    with open(os.path.join(gdir, 'README.md'), 'w') as f: f.write('# GIT-README\n\nUnchanged.\n')
+    with open(os.path.join(gdir, 'doc.md'), 'w') as f: f.write('# Doc\n\nOLDLINE here.\n\nKept line.\n')
+    with open(os.path.join(gdir, 'gone.md'), 'w') as f: f.write('# GONE-FILE\n')
+    git('init', '-q'); git('add', '.'); git('commit', '-qm', 'base')
+    with open(os.path.join(gdir, 'doc.md'), 'w') as f: f.write('# Doc\n\nNEWLINE here.\n\nKept line.\n')
+    with open(os.path.join(gdir, 'added.md'), 'w') as f: f.write('# ADDED-FILE with grepword\n')
+    os.remove(os.path.join(gdir, 'gone.md'))
+
+    nav_run([gdir, '--no-restore'], cols=100)
+    key(b'D', 0.8)
+    checks['git: D lists only the changed files'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
+    key(b'D', 0.5)
+    checks['git: D again lists every file'] = row_of('README.md') >= 0 and 'showing every file' in screen_rows()[-1]
+    key(b'\x1b', 0.2)
+    stop()
+
+    nav_run([gdir, '--no-restore', '--diff'], cols=100)
+    drain(0.8)
+    fr = screen_rows()
+    checks['git: --diff starts in d (the File Diff banner)'] = any('File Diff' in r for r in fr)
+    # The cursor goes to the first changed file; step to doc.md, shown as its source with the old line in red above
+    for _ in range(3):
+        if 'doc.md' in screen_rows()[-1]: break
+        key(b'j', 0.6)
+    fr = screen_rows()
+    old, new = row_of('OLDLINE'), row_of('NEWLINE')
+    checks['git: d shows the removed line just above its replacement'] = 'doc.md' in fr[-1] and old >= 0 and new == old + 1
+    checks['git: d marks the removed line - and the new one +'] = old >= 0 and '-' in fr[old].split('│')[-1][:2] and '+' in fr[new].split('│')[-1][:2]
+    checks['git: d shows markdown as source (the # stays)'] = row_of('# Doc') >= 0
+    key(b'}', 0.3)
+    checks['git: } steps to the change'] = 'change 1/1' in screen_rows()[-1]
+    for _ in range(3):
+        if 'gone.md' in screen_rows()[-1]: break
+        key(b'j', 0.6)
+    checks['git: a deleted file is shown from HEAD'] = row_of('GONE-FILE') >= 0
+    key(b'\t', 0.2); key(b'e', 0.3)
+    checks['git: e refuses a deleted file'] = 'read-only' in screen_rows()[-1]
+    key(b'd', 0.5)
+    checks['git: d again lists every file, no banner'] = row_of('README.md') >= 0 and not any('File Diff' in r for r in screen_rows())
+    stop()
+
+    nav_run([gdir, '--no-restore'], cols=100)
+    key(b's', 0.3)
+    checks['git: s opens the content search prompt'] = screen_rows()[-1].startswith('grep: ')
+    typed('grepword'); drain(0.6)
+    fr = screen_rows()
+    checks['git: s lists only the files containing the text'] = row_of('added.md') >= 0 and row_of('README.md') < 0 and row_of('doc.md') < 0
+    checks['git: s shows the first match'] = 'added.md' in fr[-1] or row_of('ADDED-FILE') >= 0
+    key(b'\r', 0.6); key(b'\x1b', 0.5)
+    checks['git: Esc ends the content search'] = row_of('README.md') >= 0 and 'showing every file' in screen_rows()[-1]
+    checks['git run: exit status 0'] = nav_quit()
 
 # ---- stdin: markdown piped in, keys from the terminal; q must still end scribe; `!` shell ----
 if section('stdin'):
