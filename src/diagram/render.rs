@@ -129,8 +129,8 @@ fn terminal_theme(bg: &str, fg: &str, family: &str) -> Theme {
     t
 }
 
-/// Layout settings checked by eye on the state diagram in tests/fixtures/architecture.md: a wide target aspect, labels up
-/// to 40 characters before wrapping, and room between nodes, so state diagram labels stay apart.
+/// Layout settings that keep state diagram labels apart: a wide target aspect, labels up
+/// to 40 characters before wrapping, and room between nodes.
 fn layout() -> LayoutConfig {
     LayoutConfig {
         node_spacing: 80.0,
