@@ -148,7 +148,7 @@ impl Viewer {
             self.reveal_grep_match();
         }
         if self.git.head_marks {
-            self.load_base(now);
+            self.load_base();
         }
     }
 

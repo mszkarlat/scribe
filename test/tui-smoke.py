@@ -1071,6 +1071,8 @@ if section('git'):
         if 'gone.md' in screen_rows()[-1]: break
         key(b'j', 0.6)
     checks['git: a deleted file is shown from HEAD'] = row_of('GONE-FILE') >= 0
+    key(b'r', 0.6)
+    checks['git: r keeps a deleted file shown from HEAD, no failure'] = row_of('GONE-FILE') >= 0 and 'failed' not in screen_rows()[-1]
     key(b'\t', 0.2); key(b'e', 0.3)
     checks['git: e refuses a deleted file'] = 'read-only' in screen_rows()[-1]
     key(b'd', 0.5)

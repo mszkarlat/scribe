@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::document::{Block, Doc, parse_code};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
-use crate::explorer::status::{ChangeKind, ChangeList, head_source};
+use crate::explorer::status::{ChangeKind, ChangeList};
 use crate::layout::Line;
 use crate::nav::changes::NoMarks;
 use crate::nav::diff::{diff_lines, split_lines};
@@ -23,8 +23,8 @@ const GREP_MIN_CHARS: usize = 2;
 /// A HEAD copy with a NUL in its first bytes is binary: there is nothing to line up against.
 const BINARY_SNIFF_BYTES: usize = 8000;
 
-/// A listing for the run loop to run on a thread; its result goes back through `take_changes` or
-/// `take_grep` with the same ticket.
+/// Work for the run loop to do on a thread; its result goes back through `take_changes`,
+/// `take_grep` or `take_base` with the same ticket or generation.
 pub enum Job {
     Changes {
         ticket: Ticket,
@@ -34,6 +34,13 @@ pub enum Job {
         ticket: Ticket,
         root: PathBuf,
         text: String,
+    },
+    /// `d`: read `path` as HEAD has it (`head_path` in the repo at `root`).
+    Base {
+        generation: u64,
+        path: PathBuf,
+        root: PathBuf,
+        head_path: String,
     },
 }
 
@@ -53,6 +60,8 @@ pub(crate) struct GitState {
     pub head_marks: bool,
     /// The file shown as HEAD has it ("" when HEAD has none); None while not read, and outside `d`.
     pub base: Option<String>,
+    /// Bumped by every read of `base`, so only the newest lands.
+    base_generation: u64,
     /// In `d`: each removed row → the current line it sat above, where `e` opens.
     pub removed_at: Option<HashMap<usize, usize>>,
     /// In `d`: the markdown shown parsed as its own source, cached by the source.
@@ -225,7 +234,7 @@ impl Viewer {
         explorer.marked = true;
         // Already listing the changes (`D`): mark the file shown; else listing them marks it.
         if explorer.showing_changes() {
-            self.load_base(now);
+            self.load_base();
             return Outcome::Paint;
         }
         self.show_explorer();
@@ -306,7 +315,7 @@ impl Viewer {
             && explorer.select(&path, Some(height))
         {
             // The file shown stays: what it differs from HEAD by may have changed.
-            self.load_base(now);
+            self.load_base();
             return Outcome::Paint;
         }
         if let Some(first) = explorer.first_file() {
@@ -314,14 +323,15 @@ impl Viewer {
             return Outcome::Select(first);
         }
         // Nothing differs from HEAD any more (a commit): the markers against the old HEAD go.
-        self.load_base(now);
+        self.load_base();
         Outcome::Paint
     }
 
-    /// `d`: read the file shown as HEAD has it, then mark everything it differs from it by. A
-    /// file HEAD does not have is all new; one git does not list as changed, a notice, or a
-    /// deleted one (shown from HEAD already) has nothing to mark.
-    pub(super) fn load_base(&mut self, now: Instant) {
+    /// `d`: read the file shown as HEAD has it (on a thread), then mark everything it differs
+    /// from it by. A file HEAD does not have is all new; one git does not list as changed, a
+    /// notice, or a deleted one (shown from HEAD already) has nothing to mark.
+    pub(super) fn load_base(&mut self) {
+        self.git.base_generation += 1;
         self.git.base = None;
         if !self.git.head_marks {
             return;
@@ -334,37 +344,65 @@ impl Viewer {
         };
         let change = explorer.change_of(&path).cloned();
         let root = explorer.root().to_path_buf();
-        let mut base = self.source.clone();
-        if let Some(change) = change
-            && !self.git.shown_notice
-        {
-            base = match change.head_path {
-                None => String::new(),
-                Some(head_path) => match head_source(&root, &head_path) {
-                    Ok(text) => text,
-                    Err(e) => {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.notify(
-                            &format!(
-                                "cannot read {} from HEAD: {}",
-                                one_line(&name),
-                                one_line(&e)
-                            ),
-                            4000,
-                            now,
-                        );
-                        return;
-                    }
-                },
-            };
+        let generation = self.git.base_generation;
+        match change {
+            Some(change) if !self.git.shown_notice => match change.head_path {
+                None => self.set_base(String::new()),
+                Some(head_path) => self.git.jobs.push(Job::Base {
+                    generation,
+                    path,
+                    root,
+                    head_path,
+                }),
+            },
+            _ => {
+                let source = self.source.clone();
+                self.set_base(source);
+            }
         }
+    }
+
+    /// The HEAD copy landed. Dropped when another read started since, or another file is shown.
+    pub fn take_base(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        result: Result<String, String>,
+        now: Instant,
+    ) -> Outcome {
+        if generation != self.git.base_generation || self.path.as_deref() != Some(path) {
+            return Outcome::Ignore;
+        }
+        match result {
+            Ok(base) => self.set_base(base),
+            Err(e) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.notify(
+                    &format!(
+                        "cannot read {} from HEAD: {}",
+                        one_line(&name),
+                        one_line(&e)
+                    ),
+                    4000,
+                    now,
+                );
+            }
+        }
+        Outcome::Paint
+    }
+
+    /// Mark everything the file shown differs from `base` by.
+    fn set_base(&mut self, base: String) {
+        // A binary HEAD copy: there is nothing to line up against.
         let sniff = &base.as_bytes()[..base.len().min(BINARY_SNIFF_BYTES)];
-        if sniff.contains(&0) {
-            base = self.source.clone();
-        }
+        let base = if sniff.contains(&0) {
+            self.source.clone()
+        } else {
+            base
+        };
         let hunks = diff_lines(&base, &self.source);
         self.git.base = Some(base);
         self.no_marks = if hunks.is_empty() {

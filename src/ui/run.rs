@@ -70,6 +70,8 @@ enum Event {
     Changes(Ticket, Result<Option<ChangeList>, String>),
     /// The files containing the content search's text.
     Grep(Ticket, Result<Option<GrepResult>, String>),
+    /// `d`: the file shown as HEAD has it, read for this generation.
+    Base(u64, PathBuf, Result<String, String>),
     /// A `!` command ended.
     CommandDone(Result<CommandResult, String>),
     /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
@@ -532,6 +534,12 @@ impl Session {
                         Flow::Go { paint: p } => paint |= p,
                     }
                 }
+                Ok(Event::Base(generation, path, result)) => {
+                    let outcome = self
+                        .viewer
+                        .take_base(generation, &path, result, Instant::now());
+                    paint |= outcome == Outcome::Paint;
+                }
                 Ok(Event::CommandDone(result)) => {
                     let outcome = self.viewer.command_finished(result, Instant::now());
                     match self.act(outcome)? {
@@ -590,6 +598,17 @@ impl Session {
                         let _ = events.send(Event::Changes(ticket, result));
                     });
                 }
+                Job::Base {
+                    generation,
+                    path,
+                    root,
+                    head_path,
+                } => {
+                    thread::spawn(move || {
+                        let result = head_source(&root, &head_path);
+                        let _ = events.send(Event::Base(generation, path, result));
+                    });
+                }
                 Job::Grep { ticket, root, text } => {
                     thread::spawn(move || {
                         let result =
@@ -608,7 +627,7 @@ impl Session {
             Outcome::Paint => Ok(Flow::Go { paint: true }),
             Outcome::Ignore => Ok(Flow::Go { paint: false }),
             Outcome::Reload => {
-                self.reload();
+                self.reload()?;
                 Ok(Flow::Go { paint: true })
             }
             Outcome::Edit => self.edit(),
@@ -765,6 +784,11 @@ impl Session {
     /// Browse mode: show another file. The position in the old one is remembered, the new one
     /// opens where it was left, and the watcher follows.
     fn show(&mut self, path: PathBuf) -> io::Result<()> {
+        self.show_with(path, PREVIEW_MAX_BYTES)
+    }
+
+    /// `show`, reading at most `max_bytes` (a larger file is a notice).
+    fn show_with(&mut self, path: PathBuf, max_bytes: u64) -> io::Result<()> {
         self.remember_position();
         let highlighter = self.highlighter.clone();
         let known = |ext: &str| highlighter.knows_extension(ext);
@@ -772,7 +796,7 @@ impl Session {
         // (not watched, no position remembered).
         let deleted = self.viewer.deleted_in_work_tree(&path);
         let loaded = match &deleted {
-            None => load_file(&path, PREVIEW_MAX_BYTES, known),
+            None => load_file(&path, max_bytes, known),
             Some((root, head_path)) => match head_source(root, head_path) {
                 Ok(source) => {
                     let bytes = source.len() as u64;
@@ -960,15 +984,21 @@ impl Session {
         if !self.shown_text {
             return Ok(());
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            return Ok(());
+        // While browsing the path may have become anything (a FIFO, a folder): read it the safe way.
+        let source = if self.viewer.browsing() {
+            let highlighter = self.highlighter.clone();
+            let loaded = load_file(&path, u64::MAX, |ext| highlighter.knows_extension(ext));
+            loaded.text.then_some(loaded.source)
+        } else {
+            let Ok(bytes) = std::fs::read(&path) else {
+                return Ok(());
+            };
+            Some(String::from_utf8_lossy(&bytes).into_owned())
         };
-        let source = String::from_utf8_lossy(&bytes).into_owned();
-        if source == self.viewer.source() {
+        if source.as_deref() == Some(self.viewer.source()) {
             return Ok(());
         }
-        self.reload();
-        Ok(())
+        self.reload()
     }
 
     /// Put `text` on the clipboard: OSC 52 to the terminal, and the platform tool on a thread,
@@ -995,13 +1025,16 @@ impl Session {
     }
 
     /// `r`: read the file again and show it.
-    fn reload(&mut self) {
+    fn reload(&mut self) -> io::Result<()> {
         let now = Instant::now();
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             self.viewer
                 .notify("nothing to reload: the text came from stdin", NOTE_MS, now);
-            return;
+            return Ok(());
         };
+        if self.viewer.browsing() {
+            return self.reload_browsed(path, now);
+        }
         match std::fs::read(&path) {
             Ok(bytes) => {
                 let source = String::from_utf8_lossy(&bytes).into_owned();
@@ -1016,6 +1049,27 @@ impl Session {
                 .viewer
                 .notify(&format!("reload failed: {e}"), NOTE_MS, now),
         }
+        Ok(())
+    }
+
+    /// `r` while browsing. A notice (a large file, say) or a file shown from HEAD is loaded
+    /// afresh, without the size limit; a path that is no longer a readable regular text file is
+    /// shown afresh as a notice (never read blindly: it may be a FIFO now).
+    fn reload_browsed(&mut self, path: PathBuf, now: Instant) -> io::Result<()> {
+        if !self.shown_text {
+            return self.show_with(path, u64::MAX);
+        }
+        let highlighter = self.highlighter.clone();
+        let loaded = load_file(&path, u64::MAX, |ext| highlighter.knows_extension(ext));
+        if !loaded.text {
+            return self.show_with(path, u64::MAX);
+        }
+        if let Some(w) = &self.watcher {
+            w.prime(&loaded.source);
+        }
+        self.viewer
+            .apply_content(loaded.doc, loaded.source, "reloaded", "reloaded", now);
+        Ok(())
     }
 
     /// `e`: hand the terminal to the editor at the line being read, take it back, re-read the
