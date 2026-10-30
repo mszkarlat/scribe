@@ -415,7 +415,10 @@ impl Viewer {
         self.explorer_focused = explorer.is_some();
         self.explorer = explorer;
         self.explorer_width = explorer_width;
-        self.relayout(None);
+        // The explorer narrows the document's pane; without one the layout stands.
+        if self.explorer.is_some() {
+            self.relayout(None);
+        }
     }
 
     /// The terminal's background colour, from the probe.
@@ -450,10 +453,13 @@ impl Viewer {
         max_width: Option<usize>,
         keys: HashMap<String, String>,
     ) {
+        let relayout = (wrap, max_width) != (self.wrap, self.max_width);
         self.wrap = wrap;
         self.max_width = max_width;
         self.keys = keys;
-        self.relayout(None);
+        if relayout {
+            self.relayout(None);
+        }
     }
 
     fn body_height(&self) -> usize {
@@ -588,7 +594,10 @@ impl Viewer {
     pub fn set_diagrams(&mut self, service: Option<DiagramService>, text: DiagramText) {
         self.diagrams = service;
         self.diagram_text = text;
-        self.relayout(None);
+        // Only diagram rows change: a big document without any is not laid out again.
+        if self.lines.iter().any(|l| l.kind == LineKind::Diagram) {
+            self.relayout(None);
+        }
     }
 
     /// A finished render; true when the document should be laid out again.
@@ -630,15 +639,38 @@ impl Viewer {
 
     /// The highlight thread's progress; true when the document should be laid out again.
     pub fn take_highlight(&mut self, progress: Progress, now: Instant) -> bool {
+        // A file shown whole as code: a chunk wholly off screen waits for the next layout (the
+        // last chunk always makes one), so a big file colouring in does not re-lay out under the
+        // keys. Its source lines are the chunk's lines, counted from 1.
+        let off_screen = match &progress {
+            Progress::Lines {
+                from, lines, done, ..
+            } if !done && self.laid_out_bare_code() => {
+                let (first, last) = self.visible_source_lines();
+                *from + lines.len() < first || *from + 1 > last
+            }
+            _ => false,
+        };
         let Some(highlights) = self.highlights.as_mut() else {
             return false;
         };
         match highlights.take(progress) {
-            Ok(changed) => changed,
+            Ok(changed) => changed && !off_screen,
             Err(e) => {
                 self.notify(&format!("highlighting stopped on a line: {e}"), 4000, now);
                 true
             }
+        }
+    }
+
+    /// The first and last source lines on screen (0, 0 when none are).
+    fn visible_source_lines(&self) -> (usize, usize) {
+        let end = (self.top + self.body_height()).min(self.lines.len());
+        let exact = exact_lines(&self.lines[self.top..end]);
+        let lines = exact.iter().flatten();
+        match (lines.clone().min(), lines.max()) {
+            (Some(&first), Some(&last)) => (first, last),
+            _ => (0, 0),
         }
     }
 

@@ -149,6 +149,8 @@ fn options() -> Options<'static> {
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.footnotes = true;
+    // Layout collects the definitions itself; comrak would drop the ones nothing references (TS lists them last).
+    options.parse.leave_footnote_definitions = true;
     options
 }
 

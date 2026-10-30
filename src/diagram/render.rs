@@ -165,6 +165,12 @@ fn strip_images(svg: &str) -> String {
     out
 }
 
+/// The width to rasterise a drawing of natural size `nw` × `nh` at, for a box `box_w` px wide:
+/// twice the box for sharpness, within the pixel budget however tall and thin the drawing is.
+pub fn raster_width(box_w: f64, nw: f64, nh: f64) -> f64 {
+    (box_w * 2.0).min((MAX_PIXELS * nw / nh).sqrt()).max(1.0)
+}
+
 pub fn render_diagram(req: &RenderRequest) -> Result<Rendered, String> {
     let fonts = fonts();
     let options = RenderOptions {
@@ -199,7 +205,7 @@ pub fn render_diagram(req: &RenderRequest) -> Result<Rendered, String> {
     // Twice the cell box for crisp text on dense displays, within the pixel budget. The drawing
     // fills the width; the terminal stretches the image to the box, so the raster takes the box's
     // aspect, the drawing at its top.
-    let raster_w = (box_w * 2.0).min((MAX_PIXELS * nw / nh).sqrt()).max(1.0);
+    let raster_w = raster_width(box_w, nw, nh);
     let scale = raster_w / nw;
     let raster_h = (box_h * raster_w / box_w).max(nh * scale).ceil();
     let mut pixmap =

@@ -1,6 +1,7 @@
 // Case-insensitive substring search over the visible text of the laid-out lines.
 use crate::layout::{Line, LineKind};
 use crate::style::cells::to_cells;
+use unicode_width::UnicodeWidthChar;
 
 /// One occurrence: the line and its cell range [start, end).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,9 +34,23 @@ pub fn find_matches(lines: &[Line], query: &str) -> Vec<Match> {
         return Vec::new();
     }
     let needle: Vec<char> = query.chars().map(fold).collect();
+    let needle_text: String = needle.iter().collect();
     let mut out = Vec::new();
+    let mut text = String::new();
     for (li, line) in lines.iter().enumerate() {
         if line.segs.is_empty() || is_placeholder_row(line) {
+            continue;
+        }
+        // Without zero-width characters, the text searched below is the line's characters
+        // folded one by one: when that lacks the query, the line has no match, and splitting it
+        // into cells can be skipped.
+        text.clear();
+        let mut zero_width = false;
+        for c in line.segs.iter().flat_map(|s| s.text.chars()) {
+            zero_width |= c.width().is_none_or(|w| w == 0);
+            text.push(fold(c));
+        }
+        if !zero_width && !text.contains(&needle_text) {
             continue;
         }
         // The line's characters, each with the cell range of the grapheme it belongs to.
@@ -84,4 +99,25 @@ pub fn match_status(query: &str, count: usize, current: usize) -> String {
         return format!("no matches for \"{query}\"");
     }
     format!("{}/{count}", current + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::parse_markdown;
+    use crate::layout::{LayoutOptions, layout};
+
+    fn found(md: &str, query: &str) -> usize {
+        find_matches(&layout(&parse_markdown(md), &LayoutOptions::new(80)), query).len()
+    }
+
+    #[test]
+    fn finds_matches_ignoring_case_on_plain_wide_and_combining_lines() {
+        assert_eq!(found("Alpha NEEDLE and needle", "needle"), 2);
+        assert_eq!(found("plain text", "needle"), 0);
+        // Non-ASCII around the match: box drawing, a wide character.
+        assert_eq!(found("| 表 | Needle |\n|---|---|\n| a | b |", "needle"), 1);
+        // A line with a zero-width character (a combining accent) is searched cell by cell.
+        assert_eq!(found("cafe\u{301} needle", "needle"), 1);
+    }
 }

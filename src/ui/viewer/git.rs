@@ -155,6 +155,11 @@ impl Viewer {
         }
     }
 
+    /// Whether what is laid out is a file shown whole as code (the document, or its source in `d`).
+    pub(super) fn laid_out_bare_code(&self) -> bool {
+        is_bare_code(self.layout_doc())
+    }
+
     /// What is laid out: the source parse in `d` (see `refresh_source_doc`), else the document.
     pub(super) fn layout_doc(&self) -> &Doc {
         match &self.git.source_doc {
