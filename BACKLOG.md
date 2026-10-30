@@ -1,6 +1,13 @@
 # scribe backlog
 
-Parked ideas and known limitations, moved out of `TODO.md` on 2026-10-02 so that file holds only what is planned next. Nothing here is scheduled. Each item was checked against the source on that date; pull one back into `TODO.md` when real use shows it matters. What is built, and why, is in `PLAN.md`.
+Parked ideas and known limitations. Nothing here is scheduled; pull an item into `PLAN.md` when real use shows it matters. The list was written for the TypeScript version and carried over to the Rust one on 2026-10-29 (the TS code is at the `archive/ts-reference` tag): the port kept its behaviour, so each limitation is expected to hold in Rust too, but only the items marked so were checked again. File names point at the Rust modules.
+
+## Next, after the port
+
+- [ ] Memory on very large files (PLAN.md S5): a 64 MB code file peaks at 2.3 GB (37× the file; the target is under 4×) because every row keeps styled segments. Store rows as runs over the source text (PLAN.md §1, the run-based row) and style only the rows drawn
+- [ ] Highlighting re-lays out the whole document when a chunk lands on screen: the first chunk of a huge code file holds keys for one layout (64 MB: ~1 s), and a large markdown file re-lays out when its code blocks finish colouring (8 MB: `j` p95 171 ms). Restyle the affected rows in place instead (off-screen chunks of a code file already wait, since M9)
+- [ ] `d` / `D` refresh live while git's state changes: watch the work tree, `.git/index` and `.git/HEAD`, debounced, so a commit or an agent's new file shows without `r` (PLAN.md §6)
+- [ ] Publish the first release: the cargo-dist config and release workflow are in the repository; the `v0.1.0` tag, the GitHub release and the `mszkarlat/homebrew-tap` repository are not made yet
 
 ## Navigation
 
@@ -40,7 +47,7 @@ All six items from the first list are done (Phase 4 in `PLAN.md`): mouse selecti
 ## Other files
 
 - [x] More languages by extension: any extension shiki knows, plus Dockerfile, Makefile and CMakeLists.txt by name (2026-10-21)
-- [ ] A file over 128 KB is shown plain (the per-block highlight cap, raised from 64 KB with the WASM engine on 2026-10-28); highlight a whole-file view in chunks, the rows on screen first
+- [x] A file over 128 KB was shown plain; the Rust version highlights any size on its own thread (2026-10-29)
 
 ## Reading
 
@@ -81,8 +88,7 @@ Change markers, jump-to-change mode (`J`, was `C`) and `{` / `}` are done (Phase
 - [ ] tmux passthrough for images (`allow-passthrough on`), and re-upload on pane focus
 - [ ] SSH: detect a remote session and prefer the text fallback unless the outer terminal is known
 - [ ] Windows support: the editor is run through `sh -c`, links go to `xdg-open`, there is no clipboard tool, and the font lookup has one Windows path
-- [ ] Homebrew tap or a single-file build (Node SEA) so it installs without npm
-- [ ] Run Spike A (`spikes/kitty-scroll.mjs`) in a bare Ghostty window; images are confirmed only inside herdr so far
+- [ ] Confirm the images in a bare Ghostty window; they were checked inside herdr and Ghostty with herdr
 
 ## From the code review (2026-10-01, lower priority)
 
@@ -96,9 +102,9 @@ Diagrams (the worker crash and cache version items were fixed on 2026-10-16):
 
 The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-02)"). Left over:
 
-- [ ] A combining mark after a wide character is lost when a style change sits between them (`src/style/cells.ts`)
+- [ ] A combining mark after a wide character is lost when a style change sits between them (`src/style/cells.rs`)
 - [ ] A large selection sent only by OSC 52 (`SCRIBE_CLIPBOARD=osc52`, or no clipboard tool) can be dropped by the terminal or multiplexer while the status still says `copied` (a clipboard tool that is missing or fails is reported since 2026-10-16)
-- [ ] A code range can have start > end on a row truncated by very deep nesting (`src/layout/index.ts`)
+- [ ] A code range can have start > end on a row truncated by very deep nesting (`src/layout/mod.rs`)
 - [ ] A crash saves no position (SIGHUP does, since 2026-10-16)
 - [ ] A terminal reply split right after its first ESC, with the halves more than 50 ms apart, still reads as Escape plus typed text (indistinguishable from a real Escape; replies split by the kernel arrive back to back)
 - [ ] A held sequence dropped after 500 ms whose tail arrives later still has that tail typed (same class as the 50 ms limit above; needs a link slower than half a second mid-sequence)
@@ -108,19 +114,17 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 
 ## Engineering
 
-- [ ] remark is super-linear on some input: a list nested 2,000 deep parses in about two minutes, 100k flat items (1.3 MB) in 24 s (`mdast-util-from-markdown`, not micromark, is the slow step), and 120k table rows in 14 s; layout flattens deep nesting and survives huge blocks, but parsing has no timeout. Cap the document size or parse off the main thread, and report upstream
+- [ ] Parsing has no time limit: remark was super-linear on a list nested 2,000 deep or 100k flat items; comrak has not been timed on that corpus yet. Time it, and cap the document size or parse off the main thread if it is slow
 - [ ] Mermaid fences ignore no-wrap mode: the source still wraps with `↳` while other code blocks keep their width
 
 - [ ] Incremental layout: re-layout only the blocks whose source changed on reload
-- [ ] Startup: defer shiki until the first code block is on screen; cache compiled grammars so the highlighted second paint lands faster
-- [x] CI: `.github/workflows/ci.yml` runs typecheck, tests and the build on Node 22 and 24 (2026-10-16); `spikes/startup-bench.sh` over the fixture corpus is not run there
-- [ ] Rust pivot evaluation if the performance budget in `PLAN.md` section 6 is missed
+- [x] CI: `.github/workflows/ci.yml` runs fmt, clippy, the tests, a release build and the pseudo-terminal smoke test on ubuntu and macOS; the benchmark suite (`bench/bench.py`) is not run there
 
 ## Security, deferred (review of 2026-10-16)
 
 - [ ] The path handed to `open` is checked and then opened a moment later; a local attacker racing in a writable directory could swap it for a directory or bundle in between (re-check right before the spawn, or accept)
 - [ ] Transmit only the images near the viewport: every image the layout shows is sent in one frame, so a document with dozens of multi-megabyte diagrams builds a very large string at paint (bounded today by the 8 MB per-image cap)
-- [ ] A FIFO or device named as the document, or swapped in under the watcher, blocks a read for ever (`stat` and refuse anything but a regular file)
+- [ ] A FIFO or device named as the document, or swapped in under the watcher, blocks a read for ever (`stat` and refuse anything but a regular file). Browse mode and `r` while browsing already refuse them (`explorer/load.rs`)
 - [ ] Invisible characters (zero-width joiners, U+FEFF, U+00AD) still pass through and ride along in copied code; cosmetic, since the bidi controls are now stripped
 
 ## From the second code review (2026-10-16, lower priority)
@@ -128,8 +132,8 @@ The ten main findings of this review are fixed (PLAN.md, "Review fixes (2026-10-
 - [ ] Highlighting blocks skipped by the per-layout budget stay plain until the next re-layout; schedule one when the budget was hit
 - [ ] A fence that appears twice in one layout at two widths (nested in a list) makes the queue's stale-width drop discard each other's job; it converges, but wastes renders
 - [ ] The outline and README key table do not mention Backspace and Ctrl-U in the `/` prompt, or j/k/Enter/q inside the outline
-- [ ] `topPosition()` drops the anchor's `lead`, so a session that ends with a blank separator row at the top reopens one row lower
-- [ ] test/fixtures holds documents from other projects (architecture.md, readme-*.md); confirm they can be public before the repository is
+- [ ] `top_position()` drops the anchor's `lead`, so a session that ends with a blank separator row at the top reopens one row lower
+- [ ] tests/fixtures holds documents from other projects (architecture.md, readme-*.md); confirm they can be public before the repository is
 - [ ] Browse mode: follow mode stays on (or paused) across file switches; decide whether a new file should reset it
 - [ ] Browse mode: at a window height of 2 rows or less, the explorer shows only its header (the cursor is not visible)
 - [ ] Browse mode: the explorer does not watch folders; `r` in the explorer reads them again

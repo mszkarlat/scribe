@@ -1,5 +1,4 @@
-// Shared by the integration tests: fixtures and rendering. The fixtures stay in ts/test/fixtures
-// while the TypeScript reference exists (PLAN.md §6), so both implementations read the same files.
+// Shared by the integration tests: the fixtures in tests/fixtures, and rendering them.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
@@ -8,7 +7,7 @@ use scribe_md::document::parse_markdown;
 use scribe_md::layout::{LayoutOptions, Line, layout};
 
 pub fn fixtures_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ts/test/fixtures")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
 /// The markdown fixtures, sorted by name.

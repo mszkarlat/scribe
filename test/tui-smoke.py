@@ -5,7 +5,7 @@ link hints, no-wrap mode, numbered search results, the remembered position, and 
 an editor (`e`) with a fake editor script.
 
 The same checks drive any implementation: the command is $SCRIBE_CMD (default
-`node ts/bin/scribe.js`), split like a shell would, relative paths taken from the repo root.
+`target/debug/scribe`), split like a shell would, relative paths taken from the repo root.
 
 Two kinds of checks:
 - protocol checks read the raw bytes (`out`): alt screen, synchronized-output frames, Kitty
@@ -31,7 +31,7 @@ def resolve_cmd(words):
         if os.path.exists(os.path.join(REPO, w)): resolved.append(os.path.join(REPO, w))
         else: resolved.append(w)
     return resolved
-SCRIBE = resolve_cmd(shlex.split(os.environ.get('SCRIBE_CMD', 'node ts/bin/scribe.js')))
+SCRIBE = resolve_cmd(shlex.split(os.environ.get('SCRIBE_CMD', 'target/debug/scribe')))
 
 ALL_SECTIONS = ['viewer', 'reload', 'diagrams', 'small-diagram', 'slow-probe', 'no-images', 'navigation',
                 'numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command']
@@ -42,7 +42,7 @@ if unknown:
 def section(name):
     return not wanted or name in wanted
 
-src = sys.argv[1] if len(sys.argv) > 1 else 'ts/test/fixtures/edge-cases.md'
+src = sys.argv[1] if len(sys.argv) > 1 else 'tests/fixtures/edge-cases.md'
 tmpdir = tempfile.mkdtemp(prefix='scribe-smoke-')
 file = os.path.join(tmpdir, 'doc.md')
 shutil.copy(src, file)
@@ -244,7 +244,7 @@ def nav_quit():
 def alive():
     try: return waitpid(pid, os.WNOHANG) == (0, 0)
     except ChildProcessError: return False
-ESC_HINT = 'press q to quit'                       # ts/src/viewer.ts ESC_HINT: Esc never quits
+ESC_HINT = 'press q to quit'
 def mouse(b, x, y, release=False):
     os.write(fd, b'\x1b[<%d;%d;%d%s' % (b, x, y, b'm' if release else b'M')); drain(0.08)
 def copies(): return [base64.b64decode(m).decode() for m in re.findall(rb'\x1b\]52;c;([A-Za-z0-9+/=]*)\x07', out)]
@@ -369,7 +369,7 @@ if section('reload'):
 
 # ---- diagrams: play a Kitty-capable terminal (answer the probe), expect image transmissions ----
 if section('diagrams'):
-    spawn(['ts/test/fixtures/architecture.md', '--no-restore'], 40, 100)
+    spawn(['tests/fixtures/architecture.md', '--no-restore'], 40, 100)
     answered = False
     end = time.time() + 12
     while time.time() < end:
@@ -408,7 +408,7 @@ if section('small-diagram'):
 
 # ---- slow-probe: replies arrive 700 ms after the query, long after the probe timed out ----
 if section('slow-probe'):
-    spawn(['ts/spikes/visual-check.md', '--no-cache', '--no-restore'], 40, 100)
+    spawn(['tests/visual-check.md', '--no-cache', '--no-restore'], 40, 100)
     answered = False
     asked_at = None
     end = time.time() + 15
@@ -425,7 +425,7 @@ if section('slow-probe'):
 
 # ---- no-images: text listings instead ----
 if section('no-images'):
-    spawn(['ts/test/fixtures/architecture.md', '--no-images', '--no-restore'], 40, 100)
+    spawn(['tests/fixtures/architecture.md', '--no-images', '--no-restore'], 40, 100)
     drain(1.5)
     key(b'q', 0.5)
     waitpid(pid, 0)
@@ -739,7 +739,7 @@ if section('review'):
 
     # item 3b: a reply split between the ESC and the backslash of its terminator, before the timeout
     # (a long document, so a leaked `G` would visibly jump to the bottom)
-    start(['ts/test/fixtures/architecture.md', '--no-cache', '--no-restore'], rows=40, cols=100)
+    start(['tests/fixtures/architecture.md', '--no-cache', '--no-restore'], rows=40, cols=100)
     end = time.time() + 6
     while time.time() < end and b'\x1b[c' not in out: drain(0.02)
     drain(0.05)
@@ -882,7 +882,7 @@ if section('review'):
     checks['args: --width 40 still works'] = code == 0 and max(len(l) for l in so.split('\n')) <= 40
 
 # ---- changes: change markers, jump to change (z), stepping ({ }), --no-watch ----
-CHG_MARK, DEL_ABOVE = '▎', '▔'                     # ts/src/nav/changes.ts markGlyph, column 0
+CHG_MARK, DEL_ABOVE = '▎', '▔'
 def P(i): return f'Paragraph {i:02d} of the change test.'
 chg = os.path.join(tmpdir, 'changes.md')
 chg_base = '# Changes\n\n' + '\n\n'.join(P(i) for i in range(60)) + '\n'

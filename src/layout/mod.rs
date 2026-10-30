@@ -649,6 +649,9 @@ fn alert_marker(text: &str) -> Option<(String, usize)> {
     Some((kind, 2 + close + 1 + blanks))
 }
 
+/// The narrowest a quote's text gets: deeper quotes draw no more bars.
+const MIN_QUOTE_TEXT: usize = 10;
+
 fn blockquote(children: &[Block], width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
     let mut bar_style = theme::QUOTE_BAR;
     let mut out: Vec<SLine> = Vec::new();
@@ -686,7 +689,12 @@ fn blockquote(children: &[Block], width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine>
         ));
     }
     let body = rewritten.as_deref().unwrap_or(children);
-    out.extend(blocks(body, width.saturating_sub(2).max(1), ctx, false));
+    // Absurdly deep quotes would leave no room for their text: past that, no more bars.
+    if width < MIN_QUOTE_TEXT + 2 {
+        out.extend(blocks(body, width, ctx, false));
+        return out;
+    }
+    out.extend(blocks(body, width - 2, ctx, false));
     let bar = seg("▌ ", &bar_style);
     let bare_bar = seg("▌", &bar_style);
     out.into_iter()
@@ -863,4 +871,25 @@ fn render_footnotes(width: usize, ctx: &mut Ctx<'_>) -> Vec<SLine> {
         i += 1;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::parse_markdown;
+
+    #[test]
+    fn a_quote_too_deep_for_its_bars_still_shows_its_text_within_the_width() {
+        let md = format!("{} deep text kept", "> ".repeat(30));
+        let lines = layout(&parse_markdown(&md), &LayoutOptions::new(40));
+        let text: String = lines
+            .iter()
+            .map(|l| l.render(false))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for word in ["deep", "text", "kept"] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert!(lines.iter().all(|l| l.width <= 40));
+    }
 }

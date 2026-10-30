@@ -1,6 +1,6 @@
 # Where the Rust render differs from the TypeScript one, on purpose
 
-`tests/snapshots.rs` compares every plain render with `ts/test/__snapshots__/snapshots.test.ts.snap`.
+`tests/snapshots.rs` compares every plain render with `tests/snapshots/reference/snapshots.snap` (the TS snapshots, kept from the `archive/ts-reference` tag).
 A file in `accepted/` replaces the TS snapshot for that fixture and width; each one is listed here.
 
 ## Text-presentation emoji are one cell wide
@@ -30,3 +30,15 @@ differs in 4 examples: CommonMark 294 and 307 (the bullet width above), and:
 its source (piped output, or a type with no text listing) is plain in Rust. Every other fence in the
 fixtures (TypeScript, YAML, bash) is highlighted byte for byte as TS does, colours included
 (`tests/snapshots.rs`, the colour test).
+
+## Quotes nested deeper than the width
+
+Each quote level takes two columns for its bar. TS kept drawing bars past the width, so a quote
+nested deeper than about half the width lost its text to the right edge. Rust stops drawing bars once
+fewer than 10 columns would be left, and the text shows (`layout::blockquote`, found by the
+invariants test over `visual-check.md`). No fixture snapshot nests that deep.
+
+## Unreferenced footnote definitions
+
+Not a divergence any more: comrak dropped footnote definitions nothing references, which TS lists
+last. The parser now keeps them (`leave_footnote_definitions`), as `tests/security.rs` checks.

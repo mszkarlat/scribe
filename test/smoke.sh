@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the pseudo-terminal smoke test (test/tui-smoke.py) from the repo root, in a venv with pyte.
-#   SCRIBE_CMD='target/release/scribe' test/smoke.sh       the command under test (default: node ts/bin/scribe.js)
+#   SCRIBE_CMD='target/release/scribe' test/smoke.sh       the command under test (default: target/debug/scribe)
 #   SMOKE_SECTIONS=viewer,reload test/smoke.sh             only these sections (default: all)
 set -eu
 # an optional FILE.md is given relative to the caller's directory: make it absolute before the cd

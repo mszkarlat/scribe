@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "A terminal markdown reader: glow-style rendering, framed code blocks, mermaid diagrams, live reload"
 license = "MIT"
+repository = "https://github.com/mszkarlat/scribe"
+homepage = "https://github.com/mszkarlat/scribe"
+readme = "README.md"
 
 [[bin]]
 name = "scribe"
@@ -35,3 +38,7 @@ url = "2"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The profile release archives are built with (dist): the release profile as measured (PLAN.md S9)
+[profile.dist]
+inherits = "release"

@@ -1,0 +1,72 @@
+# Architecture
+
+scribe is one Rust crate, `scribe-md`: a library (`src/lib.rs`) with the binary `scribe` (`src/main.rs`) on top. This file says how the parts fit, where the boundaries are, and the rules that hold across them. `PLAN.md` says why each choice was made and records the port from TypeScript; the TypeScript implementation is kept at the `archive/ts-reference` tag.
+
+## The pipeline
+
+```
+file / stdin ──► document ──► layout ──► Line[] ──► viewer ──► ui::paint ──► terminal
+  (bytes)        (Doc tree)   (styled rows)          (state,      (ratatui frame,
+                                                      keys)        one sync update)
+```
+
+1. **`document/`** parses the text into a `Doc`: markdown through comrak (with source line ranges on every block, which the whole line model keys on), or a file shown whole as code: one bare code block, one row per source line. Front matter is split off first. Every string that reaches a `Doc` is sanitised (`style::text::sanitise`: controls, C1, bidi overrides and the Kitty placeholder character removed).
+2. **`layout/`** turns a `Doc` into `Vec<Line>` at a width: wrapped paragraphs, framed code blocks, tables, lists, footnotes at the end, mermaid fences as image rows or text listings. A `Line` is styled segments plus what navigation needs: its source lines, its block id, its kind, link ranges, the code's cell range, and where no-wrap scrolling starts. Layout is pure: highlighting and diagram status come in as lookups (`HighlightFn`, `DiagramFn`).
+3. **`ui/viewer/`** holds the reader's state (the lines, the top row, the mode, the search, the selection, the change markers, the explorer) and turns each key into an `Outcome` for the run loop. It never does I/O that can block for long: work that can is queued (`Outcome`, `Job`) for the run loop.
+4. **`ui/paint.rs`** draws a `Frame` (body rows and the status bar) through ratatui, as one synchronised update.
+
+Piped output (`main.rs`, stdout not a terminal) stops after step 2 and prints the lines.
+
+## Threads and processes
+
+`ui/run.rs` owns the terminal and all state on the main thread. Everything else reports back as an `Event` on one channel:
+
+| Where | What | Back as |
+|---|---|---|
+| input thread | reads raw bytes from its own non-blocking `/dev/tty`; paused while a child (the editor, the shell) has the terminal | `Event::Input` (decoded on the main thread by `term::input::KeyDecoder`) |
+| signal thread | SIGWINCH, SIGTERM, SIGHUP, SIGINT | `Event::Resize`, `Event::Terminate` |
+| highlight thread (`highlight/worker.rs`) | colours the blocks the latest layout needs (a newer set replaces an older one), in chunks, the first one early | `Event::Highlight`; the viewer re-lays out at most every 100 ms (or twice a layout's cost), and not for chunks wholly off screen in a code file |
+| watcher (`watch.rs`, `notify` on kqueue / inotify) | the file shown and its folder | `Event::Watch` with the new contents |
+| diagram worker **process** (`scribe --render-diagram`, `diagram/worker.rs`) | renders one mermaid fence at a time to PNG (mermaid-rs-renderer, resvg) | `Event::Diagram`; killed and restarted when a render passes 20 s, so one bad fence fails alone |
+| listing threads (one per job) | git and disk listings for browse mode: ignored paths, the file list, `git status`, `git grep`, a file as HEAD has it | `Event::Files`, `Ignored`, `Changes`, `Grep`, `Base` |
+| command thread (`nav/command.rs`) | a `!` command in its own session, output captured | `Event::CommandDone` |
+| clipboard thread | the platform tool (`pbcopy`, `wl-copy`, `xclip`) | `Event::CopyProblem` when it fails |
+
+A listing carries a `Ticket` from the explorer pane (or, for the HEAD copy, a generation number): a result whose ticket was superseded (a newer request, another folder browsed, another file shown) is dropped, so a slow answer never lands on the wrong view.
+
+## Modules, by domain
+
+| Module | Role |
+|---|---|
+| `args.rs`, `config.rs`, `health.rs`, `main.rs` | the command line, `config.toml` (strict: an unknown setting stops scribe), `--health`, and starting the right mode |
+| `document/` | parsing, and reading a file that may not be a regular one (`read.rs`: stat, then a non-blocking open and fstat, so a FIFO or device is never read) |
+| `layout/` | `Doc` → `Line[]`: inline phrasing, wrapping, framed code, tables |
+| `style/` | segments and their ANSI rendering, display widths (graphemes, `unicode-width`), cell-accurate edits, and the theme from the terminal's 16 colours |
+| `highlight/` | syntect with two-face's syntaxes (Oniguruma), scopes mapped onto the 16 colours, and the highlight thread |
+| `nav/` | the reader's features as pure functions over lines: the reading anchor, search and numbered results, outline, link hints and link resolution, selection, line diff and change markers, removed lines for `d`, saved positions, the editor, shell and `!` command hand-offs |
+| `explorer/` | browse mode's left pane: the tree, git and disk listings, `git status` / `git grep` / HEAD copies, the finder, icons, the info strip, loading a picked file |
+| `diagram/` | mermaid: type detection, the render request and worker process, the disk cache, Kitty transmission and placeholders, text listings (C4 parsed for them) |
+| `term/` | raw mode and the alternate screen, the key decoder (terminal replies are never keys, whole or split), the capability probe, running a child on the terminal |
+| `ui/` | the run loop, the viewer's state and keys (`viewer/mod.rs`; browse mode in `viewer/browse.rs`, `d` / `D` / `s` in `viewer/git.rs`, `!` in `viewer/command.rs`), the highlight cache, painting |
+| `watch.rs`, `atomic.rs` | file watching; private files written atomically with mode 0600 |
+
+## Contracts that cross modules
+
+- **Source lines.** Every `Line` that shows document text carries the source lines it came from; code rows carry their exact line. The reading anchor (`nav/anchor.rs`), change markers, `e`, `{` / `}`, the remembered position and `d`'s removed rows all key on them, so the reader stays on the same content across reloads, resizes and re-layouts. Rows with no source line (removed lines in `d`, rules, blank lines) map to a neighbouring line where one is needed.
+- **Nothing raw reaches the terminal.** Document text, file names, git output and command output are sanitised before they become segments; the status bar and notes go through the same path. Only scribe's own escape sequences (SGR, Kitty graphics, OSC 52, the probe) are written raw.
+- **Keys and replies.** `term::input` separates terminal replies (APC, OSC, DCS, cursor and cell reports, DA1) from keys; the probe reads replies whenever they arrive. A paste is capped at 64 KB and a held sequence at 4 KB; the rest is discarded, never typed.
+- **Git is run the safe way** (`explorer/files.rs::run_git`, `explorer/status.rs::head_source`): `--no-optional-locks`, `core.fsmonitor=false`, the repo-redirecting variables removed, stdin closed, output capped.
+- **Links** are canonicalised before the desktop gets them (`nav/links.rs`): web and mail links rebuilt from their parsed parts, local files resolved through symlinks and limited to documents and images, and the opener run from `/`.
+- **Files scribe writes**: the remembered positions and the diagram cache are written atomically and private (0600), and read back as a miss when damaged; `--config` writes its template only where no file exists.
+
+## Tests
+
+| Where | What |
+|---|---|
+| unit tests in each module | the pure rules |
+| `tests/snapshots.rs` | parity: the plain renders must equal the TS snapshots (`tests/snapshots/reference`), except the cases in `tests/snapshots/accepted` (`DIVERGENCES.md` says why each differs) |
+| `tests/invariants.rs` | every CommonMark and GFM example: no text dropped, no line wider than the width |
+| `tests/explorer.rs`, `tests/cli.rs` | the explorer's tree and listings; the binary with a config file |
+| `tests/security.rs` | the security checklist (PLAN.md §7) |
+| `test/tui-smoke.py` (`test/smoke.sh`) | the binary in a pseudo-terminal: the screen through pyte, the protocol bytes raw; every feature, including git (`d`, `D`, `--diff`, `s`) in a temporary repository |
+| `bench/bench.py` | timings and memory from the outside, for any two builds; results in `bench/results` |

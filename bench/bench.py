@@ -2,13 +2,15 @@
 """Benchmark scribe binaries against each other, from the outside.
 
 usage (from the repo root):
-  python3 bench/bench.py --target ts="node ts/bin/scribe.js" --target rust=target/release/scribe
-  python3 bench/bench.py --target ts="node ts/bin/scribe.js" --quick --only startup,piped
-  python3 bench/bench.py --target ... --json bench/results/2026-10-29.json
+  python3 bench/bench.py --target rust=target/release/scribe
+  python3 bench/bench.py --target rust=target/release/scribe --quick --only startup,piped
+  python3 bench/bench.py --target old=/path/to/old/scribe --target new=target/release/scribe --json bench/results/DATE.json
 
-Each --target is NAME=COMMAND, run from the repo root. Build first: `npm run build` in ts/,
-`cargo build --release` at the root. Every benchmark drives the binary as a user would
-(a pseudo-terminal, keys, files on disk), so the same run measures both implementations.
+Each --target is NAME=COMMAND, run from the repo root; build first (`cargo build --release`).
+Every benchmark drives the binary as a user would (a pseudo-terminal, keys, files on disk), so
+the same run measures any two builds. The TypeScript implementation it was first compared with
+is at the `archive/ts-reference` tag (`npm run build` in its ts/, then `node ts/bin/scribe.js`);
+its numbers are in bench/results.
 
 Benchmarks (see BENCHMARKS for what each measures):
   startup piped first-paint highlight scroll search reload explorer diagram sweep

@@ -1,12 +1,12 @@
 ---
 title: scribe visual check
 purpose: one document that exercises every rendering case and every code-review fix
-run: scribe spikes/visual-check.md
+run: scribe tests/visual-check.md
 ---
 
 # scribe visual check
 
-Open this file with `scribe spikes/visual-check.md` and scroll through it. Every section says what you should see. Above this heading there should be a dimmed front-matter block with a `yaml front matter` label, and this H1 should be bold, coloured, with a rule under it.
+Open this file with `scribe tests/visual-check.md` and scroll through it. Every section says what you should see. Above this heading there should be a dimmed front-matter block with a `yaml front matter` label, and this H1 should be bold, coloured, with a rule under it.
 
 Keys to try while you are here. `Alt-j` (or `Option-j`) must do nothing, not quit. `Esc` never quits: it clears a selection or search, or closes a box or prompt, and with nothing left to dismiss the status bar says `press q to quit` while the reader stays open. Quit with `q` or `Ctrl-C`. Open help with `?`, then press `Ctrl-C`: it must quit, not just close the box. Scroll fast with the mouse wheel: nothing should quit or print garbage. Resize the window: the text re-wraps and the same section stays at the top.
 
@@ -327,10 +327,10 @@ Reference-style [link][ref] and an undefined [missing][nope] reference shown lit
 With this file open in scribe, append a line to it from another pane:
 
 ```bash
-echo "Appended at $(date +%T)" >> spikes/visual-check.md
+echo "Appended at $(date +%T)" >> tests/visual-check.md
 ```
 
-The status bar shows `updated HH:MM:SS` and your position does not move. Press `F`, append again: the view jumps to the end and stays there. Press `k`: the badge reads `follow paused`. Save the file from an editor that writes via rename (vim, VS Code): same result, no blank screen. Remember to remove the appended lines afterwards, or `git checkout spikes/visual-check.md`.
+The status bar shows `updated HH:MM:SS` and your position does not move. Press `F`, append again: the view jumps to the end and stays there. Press `k`: the badge reads `follow paused`. Save the file from an editor that writes via rename (vim, VS Code): same result, no blank screen. Remember to remove the appended lines afterwards, or `git checkout tests/visual-check.md`.
 
 ### 9.1 Change markers and jump to change
 
@@ -338,11 +338,11 @@ Every change is compared line by line with what was on screen, and the rows it t
 
 ```bash
 # 1. change one line in the middle (section 12.2): the view does not move
-sed -i '' 's/^A needle, a NEEDLE and a Needle\.$/A needle, a NEEDLE and a Needle, EDITED./' spikes/visual-check.md
+sed -i '' 's/^A needle, a NEEDLE and a Needle\.$/A needle, a NEEDLE and a Needle, EDITED./' tests/visual-check.md
 # 2. change one code line (the python block in section 6)
-sed -i '' 's/Docstring is a string, so green\./Docstring EDITED, still green./' spikes/visual-check.md
+sed -i '' 's/Docstring is a string, so green\./Docstring EDITED, still green./' tests/visual-check.md
 # 3. delete one line (the "A thematic break:" paragraph in section 8)
-sed -i '' '/^A thematic break:$/d' spikes/visual-check.md
+sed -i '' '/^A thematic break:$/d' tests/visual-check.md
 ```
 
 What to expect:
@@ -351,7 +351,7 @@ What to expect:
 2. Only the docstring line of the python block is marked, not the whole block. The first marker from step 1 is gone: markers always show the difference from the last content shown.
 3. The status says `1 line removed`. The paragraph is gone, and the row just below the gap (the thematic break's `─` rule) carries a red `▔`.
 
-Press `J`: the status bar shows `JUMP`. Run the first command again with another word (for example `s/EDITED\./EDITED TWICE./`): this time the view scrolls to the change by itself. Edit a line that is already on screen: the view does not move. Press `F`: `FOLLOW` replaces `JUMP` (only one of the two is ever on). Press `Esc` with markers shown: they disappear and scribe stays open; `}` then says the marks were cleared. Undo everything with `git checkout spikes/visual-check.md`.
+Press `J`: the status bar shows `JUMP`. Run the first command again with another word (for example `s/EDITED\./EDITED TWICE./`): this time the view scrolls to the change by itself. Edit a line that is already on screen: the view does not move. Press `F`: `FOLLOW` replaces `JUMP` (only one of the two is ever on). Press `Esc` with markers shown: they disappear and scribe stays open; `}` then says the marks were cleared. Undo everything with `git checkout tests/visual-check.md`.
 
 ## 10. Footnote
 
@@ -428,8 +428,8 @@ Press `f`: the links on screen get numbers drawn over their first characters, an
 
 ### 12.6 Remembered position
 
-Scroll to this section and quit with `q`. Run `scribe spikes/visual-check.md` again: it opens here, and the status bar says `back at line N, where you left off`. The position is exact: scroll so that a middle line of a long code block is at the top, quit, reopen, and that same code line is at the top; inside a long paragraph the same row is. `scribe --no-restore spikes/visual-check.md` opens at the top and does not save its position. Positions are stored in `~/.local/state/scribe/positions.json` (or under `$XDG_STATE_HOME`).
+Scroll to this section and quit with `q`. Run `scribe tests/visual-check.md` again: it opens here, and the status bar says `back at line N, where you left off`. The position is exact: scroll so that a middle line of a long code block is at the top, quit, reopen, and that same code line is at the top; inside a long paragraph the same row is. `scribe --no-restore tests/visual-check.md` opens at the top and does not save its position. Positions are stored in `~/.local/state/scribe/positions.json` (or under `$XDG_STATE_HOME`).
 
 ### 12.7 Edit this file (`e`)
 
-Scroll so that a line in the middle of the TypeScript block in section 6 is the top line on screen, then press `e`. scribe hands the terminal to `$VISUAL`, or `$EDITOR`, or `vi`, opened on exactly that code line of this file. Inside a code block the line is exact; in a paragraph it is the paragraph's first line. Clicking a line first makes `e` open at that line instead, as long as it is still on screen. In the editor, change a word in this paragraph and save and quit. scribe comes back at the same place with the change rendered and `edited` in the status bar. Quit without saving and it says `no changes`. Diagrams come back as images. Try `EDITOR=nosuchcmd scribe spikes/visual-check.md` and press `e`: you get `editor not found: "nosuchcmd"` and the viewer keeps working. VS Code, Sublime, Zed and helix get `FILE:LINE` (with `--wait` where needed), everything else gets `+LINE FILE`.
+Scroll so that a line in the middle of the TypeScript block in section 6 is the top line on screen, then press `e`. scribe hands the terminal to `$VISUAL`, or `$EDITOR`, or `vi`, opened on exactly that code line of this file. Inside a code block the line is exact; in a paragraph it is the paragraph's first line. Clicking a line first makes `e` open at that line instead, as long as it is still on screen. In the editor, change a word in this paragraph and save and quit. scribe comes back at the same place with the change rendered and `edited` in the status bar. Quit without saving and it says `no changes`. Diagrams come back as images. Try `EDITOR=nosuchcmd scribe tests/visual-check.md` and press `e`: you get `editor not found: "nosuchcmd"` and the viewer keeps working. VS Code, Sublime, Zed and helix get `FILE:LINE` (with `--wait` where needed), everything else gets `+LINE FILE`.

@@ -1,4 +1,5 @@
-// Parity with the TypeScript renderer: every plain snapshot in ts/test/__snapshots__ must come out
+// Parity with the TypeScript renderer: every plain snapshot it recorded (tests/snapshots/reference,
+// copied from the TS tests at the archive/ts-reference tag) must come out
 // byte for byte, except the cases in tests/snapshots/accepted/, where the Rust output is the
 // expectation and DIVERGENCES.md says why.
 mod common;
@@ -57,7 +58,7 @@ fn accepted_dir() -> PathBuf {
 
 #[test]
 fn plain_renders_match_the_typescript_snapshots() {
-    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/snapshots.test.ts.snap");
+    let snapshots = read_vitest_snapshots("tests/snapshots/reference/snapshots.snap");
     let mut failures = Vec::new();
     let mut checked = 0;
     for name in fixture_files() {
@@ -95,7 +96,7 @@ fn a_shell_script_is_shown_whole_as_the_typescript_snapshot_has_it() {
     use scribe_md::document::parse_file;
     use scribe_md::layout::{LayoutOptions, layout};
 
-    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/files.test.ts.snap");
+    let snapshots = read_vitest_snapshots("tests/snapshots/reference/files.snap");
     let expected = snapshot_string(
         &snapshots["shell script > keeps comments as comments and lines as they are 1"],
     )
@@ -138,7 +139,7 @@ fn the_colour_render_matches_the_typescript_snapshot_outside_mermaid() {
     use scribe_md::layout::{Highlighted, LayoutOptions, layout};
     use std::sync::Arc;
 
-    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/snapshots.test.ts.snap");
+    let snapshots = read_vitest_snapshots("tests/snapshots/reference/snapshots.snap");
     let expected =
         snapshot_string(&snapshots["snapshots > architecture.md @80 with colour 1"]).to_string();
     let highlighter = Highlighter::new();
@@ -196,7 +197,7 @@ fn listing_text(source: &str) -> String {
 
 #[test]
 fn diagram_listings_match_the_typescript_snapshots() {
-    let snapshots = read_vitest_snapshots("ts/test/__snapshots__/diagram.test.ts.snap");
+    let snapshots = read_vitest_snapshots("tests/snapshots/reference/diagram.snap");
     let fences = architecture_fences();
     let state = snapshot_string(
         &snapshots["text listings > lists every state transition grouped by source state 1"],

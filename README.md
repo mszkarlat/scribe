@@ -2,26 +2,29 @@
 
 A terminal markdown reader in the spirit of [glow](https://github.com/charmbracelet/glow), with three things glow lacks: rendered mermaid diagrams, code blocks that read as blocks, and live reload of the file on disk. Colours come from your terminal's own palette, so it matches any Ghostty theme.
 
-The file name decides how a file is shown. Files ending in `.md` (or `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are rendered as markdown. Any other file is shown whole as code, without the frame a code block gets, with search, selection, no-wrap, live reload, change markers and `e` working line by line: highlighted in the language its extension names, for any extension shiki knows (`.py`, `.ts`, `.rs`, `.go`, `.json`, `.yml`, `.toml`, `.sh` and some 240 more); `Dockerfile`, `Makefile`, `CMakeLists.txt` and shell startup files (`.bashrc`, `.bash_profile`, `.zshrc`, `.zshenv`, `.profile`, `.envrc` and the like) by their name; files whose first line is a shell `#!` line as shell; as plain text otherwise.
+The file name decides how a file is shown. Files ending in `.md` (or `.markdown`, `.mdown`, `.mkd`, `.mkdn`) are rendered as markdown. Any other file is shown whole as code, without the frame a code block gets, with search, selection, no-wrap, live reload, change markers and `e` working line by line: highlighted in the language its extension names, for any of some 200 languages (`.py`, `.ts`, `.rs`, `.go`, `.json`, `.yml`, `.toml`, `.sh` and the rest of syntect's and bat's syntax sets), the whole file however large; `Dockerfile`, `Makefile`, `CMakeLists.txt` and shell startup files (`.bashrc`, `.bash_profile`, `.zshrc`, `.zshenv`, `.profile`, `.envrc` and the like) by their name; files whose first line is a shell `#!` line as shell; as plain text otherwise.
 
 Give a folder instead (`scribe docs/`), or no argument at all for the working folder, to browse it: an explorer on the left lists every file and folder, hidden ones included (in a git repo, what `.gitignore` ignores is greyed), and the file under its cursor is shown on the right as you move, so you can flip through a folder with `j` / `k`. The explorer is drawn a shade darker than the document, from the background colour the terminal reports (when it reports none, or it is black, the two match). Binary files, files over 2 MB (press `r` to show one anyway) and files that cannot be read show a one-line notice instead.
 
 Pipe markdown in (`cat FILE.md | scribe`, or `scribe -`) to read it from stdin. It is always read as markdown, the keys come from the terminal, and there is no file behind it: it is not watched, `r` and `e` say so, and no position is remembered. With no argument, stdin is read only when it is a pipe or a file (`scribe < notes.md`); `/dev/null` or a socket a program left open prints the usage instead of waiting, and `scribe -` reads any stdin. `scribe -- -` reads a file named `-`.
 
-Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. What is planned next is in [TODO.md](https://github.com/mszkarlat/scribe/blob/main/TODO.md); parked ideas and known limitations are in [BACKLOG.md](https://github.com/mszkarlat/scribe/blob/main/BACKLOG.md).
+Status: the reader, live reload with follow mode, change markers and jump-to-change mode, mermaid diagrams as images, and navigation (mouse selection with copy, search with numbered results, outline, link hints, no-wrap mode, remembered position), and a hand-off to your editor (`e`) are implemented. Ideas and known limitations are in [BACKLOG.md](https://github.com/mszkarlat/scribe/blob/main/BACKLOG.md). scribe is one Rust binary (about 10 MB) with no runtime to install; it was first written in TypeScript, kept at the `archive/ts-reference` tag.
 
 ## Install
 
-Needs Node 22 or newer, on macOS or Linux (links open with `open` or `xdg-open`, the editor runs through `sh`, and keys come from `/dev/tty`). The package is `scribe-md`; the command it installs is `scribe`.
+macOS or Linux (links open with `open` or `xdg-open`, the editor runs through `sh`, and keys come from `/dev/tty`); Windows is not supported. The crate is `scribe-md`; the command it installs is `scribe`. With a Rust toolchain:
 
 ```
-npm install -g scribe-md
+cargo install --git https://github.com/mszkarlat/scribe scribe-md
+```
+
+Release archives for macOS and Linux, a shell installer and a Homebrew tap (`brew install mszkarlat/tap/scribe`) come with the first tagged release.
+
+```
 scribe FILE.md
 scribe --color FILE.md | less -R    # or pipe: prints text when stdout is not a terminal (colour only with --color)
 curl -s https://example.com/README.md | scribe    # markdown from stdin
 ```
-
-To try it without installing: `npx scribe-md FILE.md`.
 
 ## Use
 
@@ -77,7 +80,7 @@ The file is watched: edits from an editor or an agent show up in place with an `
 
 Every change (a save on disk, `r`, or coming back from `e`) is compared line by line with what was on screen, and the rows it touched flash green for a moment, then keep a marker in the left margin: a green `▎` for added or modified lines, a red `▔` on the row just below lines that were only deleted (`▁` on the last row when the end of the file was deleted). Code blocks are marked line by line; a paragraph, list item, table, quote, front matter or diagram is marked whole. The status says what changed and where, for example `updated 12:03:07, 3 lines changed below`. Markers stay until the next change replaces them or `Esc` clears them; the first load shows none. `{` / `}` step between them, the change stepped to drawn on a faint tint of the terminal's background (grey when the terminal does not report it), until the next step or change, and jump mode (`z`) scrolls to them on every change.
 
-Mermaid fences (flowcharts, state, sequence, class, ER, and C4 context/container/component diagrams) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere in the viewer, or with `--no-images`, flowcharts, state, sequence and C4 diagrams become a structured text listing (transitions grouped by state, elements grouped by boundary, one line per message); class and ER diagrams, and piped output, show the fence's source. Rendered images are cached under `$XDG_CACHE_HOME/scribe/`, which defaults to `~/.cache/scribe/`.
+Mermaid fences (flowcharts, state, sequence, class, ER, C4 context/container/component and more, drawn by mermaid-rs-renderer in a helper process, so a diagram that takes too long fails alone) render as images through the Kitty graphics protocol in terminals that support it, such as Ghostty and herdr with `kitty_graphics = true`, coloured with the terminal's own foreground and background. Elsewhere in the viewer, or with `--no-images`, flowcharts, state, sequence and C4 diagrams become a structured text listing (transitions grouped by state, elements grouped by boundary, one line per message); class and ER diagrams, and piped output, show the fence's source. Rendered images are cached under `$XDG_CACHE_HOME/scribe/`, which defaults to `~/.cache/scribe/`.
 
 Copying uses OSC 52 and also `pbcopy` (macOS) or, on Linux, `wl-copy` under Wayland (`$WAYLAND_DISPLAY`) or `xclip` under X (`$DISPLAY`), because multiplexers often block OSC 52. Set `SCRIBE_CLIPBOARD=osc52` to use OSC 52 only. Selecting inside a code block copies the code without its frame. Each wide block keeps its own sideways offset in no-wrap mode; a horizontal wheel scrolls the block under the pointer.
 
@@ -87,7 +90,7 @@ Options: `--diff` (start a folder in `d`, the changed files with every change ag
 
 ### Config file
 
-`~/.config/scribe/config.toml` (under `$XDG_CONFIG_HOME` when that is set) holds what you want every time. `scribe --config` opens it in `$VISUAL` / `$EDITOR`, first writing one with every setting commented out at its default when there is none (it never overwrites one, and opens a broken one too, so it can be fixed). `scribe --health` checks what scribe uses: node, the config, `git`, your editor, the clipboard tool, `$SHELL`, the diagram renderer and, run in a terminal, whether it shows images and reports its background colour; it prints a sample icon to show whether your font has them, and exits with status 1 only when scribe cannot run. Every setting is optional:
+`~/.config/scribe/config.toml` (under `$XDG_CONFIG_HOME` when that is set) holds what you want every time. `scribe --config` opens it in `$VISUAL` / `$EDITOR`, first writing one with every setting commented out at its default when there is none (it never overwrites one, and opens a broken one too, so it can be fixed). `scribe --health` checks what scribe uses: the config, `git`, your editor, the clipboard tool, `$SHELL`, the font diagrams are drawn in (a system sans-serif, else a bundled DejaVu Sans subset) and, run in a terminal, whether it shows images and reports its background colour; it prints a sample icon to show whether your font has them, and exits with status 1 only when scribe cannot run. Every setting is optional:
 
 ```toml
 mouse = true      # false: as --no-mouse
@@ -109,16 +112,14 @@ A flag can only turn a preference off, so `--no-mouse` wins over `mouse = true`.
 ## Develop
 
 ```
-npm install
-npm run build
-npm link                 # a `scribe` command that runs this checkout
-npm test                 # invariants over the CommonMark and GFM corpora, snapshots, perf budget
-npm run typecheck
-npm run dev -- FILE.md   # run from source with tsx
-npm run smoke                        # builds, then drives the viewer in a pseudo-terminal (python3)
-sh spikes/startup-bench.sh           # Spike B: piped render time (module load, parse, languages, layout)
-node spikes/kitty-scroll.mjs         # Spike A: images in Ghostty / herdr (run by hand)
-scribe spikes/visual-check.md        # one document that shows every rendering case, with what to expect
+cargo build --release              # target/release/scribe
+cargo install --path .             # a `scribe` command from this checkout
+cargo test                         # unit tests, CommonMark and GFM invariants, parity with the TS snapshots, the security checklist
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+test/smoke.sh                      # drives the viewer in a pseudo-terminal (python3 with pyte, set up in target/smoke-venv)
+python3 bench/bench.py --target rust=target/release/scribe   # startup, first paint, highlight, scroll, search, reload, explorer, diagrams, size sweep
+scribe tests/visual-check.md                        # one document that shows every rendering case, with what to expect
 ```
 
-Layout: `src/explorer/` is browse mode (the file tree, the explorer pane, loading a picked file, the find-a-file box with its file lister, and the content search through `git grep`), `src/document.ts` parses (remark + GFM + front matter), `src/layout/` turns mdast into pre-rendered lines, `src/highlight.ts` maps shiki's TextMate scopes onto the 16 terminal colours, `src/viewer.ts` is the pager, `src/nav/` holds the navigation pieces (selection, search, search-result numbers, outline, link hints, row overlays, clipboard, saved positions), `src/style/cells.ts` edits rendered lines cell by cell, `src/term/` handles the screen, keys, the capability probe and running the editor or shell on the terminal, and `src/diagram/` turns mermaid fences into Kitty images (with a C4-to-flowchart translator and text listings as the fallback).
+How the code is laid out, and why, is in [ARCHITECTURE.md](ARCHITECTURE.md).
