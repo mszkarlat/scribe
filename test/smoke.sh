@@ -9,8 +9,10 @@ if [ $# -gt 0 ]; then
 fi
 cd "$(dirname "$0")/.."
 venv=target/smoke-venv
-# A venv half-restored by a build cache (CI keeps target/) has python but no pip: start over.
-if ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
+# A venv half-restored by a build cache (CI keeps target/) may run as the system python, or have
+# no pip: start over unless python really runs inside the venv, with pip.
+if ! "$venv/bin/python" -c 'import sys; sys.exit(sys.prefix == sys.base_prefix)' 2>/dev/null ||
+  ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
   rm -rf "$venv"
   python3 -m venv "$venv"
 fi
