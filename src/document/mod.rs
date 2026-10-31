@@ -412,7 +412,10 @@ fn deep_text<'a>(node: &'a AstNode<'a>) -> String {
 const MARKDOWN_EXTENSIONS: [&str; 5] = ["md", "markdown", "mdown", "mkd", "mkdn"];
 
 /// Files known by their whole name, which have no telling extension: shell startup files
-/// (seldom with a `#!` line), and build files.
+/// (seldom with a `#!` line), build files, and Firebase security rules (`.rules` is claimed by no
+/// bundled grammar, and by other formats elsewhere, so only these names map). The rules language
+/// has no grammar of its own; TypeScript's colours it closely and reads `match /path/` as division,
+/// where JavaScript's takes it for a regex.
 fn language_by_name(name: &str) -> Option<&'static str> {
     let lang = match name {
         ".bashrc" | ".bash_profile" | ".bash_login" | ".bash_logout" | ".bash_aliases"
@@ -422,6 +425,7 @@ fn language_by_name(name: &str) -> Option<&'static str> {
         "Dockerfile" | "Containerfile" => "docker",
         "Makefile" | "makefile" | "GNUmakefile" => "make",
         "CMakeLists.txt" => "cmake",
+        "firestore.rules" | "storage.rules" => "ts",
         _ => return None,
     };
     Some(lang)
@@ -560,6 +564,10 @@ mod tests {
         assert_eq!(
             code_language(Path::new("x/Makefile"), "", none),
             Some("make".into())
+        );
+        assert_eq!(
+            code_language(Path::new("x/firestore.rules"), "", none),
+            Some("ts".into())
         );
         assert_eq!(code_language(Path::new("a.md"), "", none), None);
         assert_eq!(

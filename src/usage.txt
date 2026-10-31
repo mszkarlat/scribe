@@ -7,7 +7,8 @@ usage: scribe [options] FILE
 
   FILE ending in .md (or .markdown) is rendered as markdown. Any other file is shown whole as code,
   highlighted in the language its extension names (.py, .ts, .json, .yml, .sh ...); Dockerfile,
-  Makefile and startup files such as .bashrc by name; shell for a shell #! line; plain text otherwise
+  Makefile, firestore.rules and startup files such as .bashrc by name; shell for a shell #! line;
+  plain text otherwise
 
   - (or no argument with something piped in) reads markdown from stdin; it is not watched
 

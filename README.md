@@ -3,7 +3,7 @@
 A terminal markdown reader in the spirit of [glow](https://github.com/charmbracelet/glow), with three things glow lacks: rendered mermaid diagrams, code blocks that read as blocks, and live reload of the file on disk. Colours come from your terminal's own palette, so it matches any theme. Built to watch and review what a coding agent writes.
 
 - **Markdown** (`.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`) is rendered.
-- **Any other file** is shown whole as code, highlighted by extension (some 200 languages), by name (`Dockerfile`, `Makefile`, `CMakeLists.txt`, `.bashrc`, `.zshrc`, `.envrc` and the like) or by a shell `#!` line; plain text otherwise. Search, selection, no-wrap, live reload, change markers and `e` work line by line.
+- **Any other file** is shown whole as code, highlighted by extension (some 200 languages), by name (`Dockerfile`, `Makefile`, `CMakeLists.txt`, `firestore.rules`, `.bashrc`, `.zshrc`, `.envrc` and the like) or by a shell `#!` line; plain text otherwise. Search, selection, no-wrap, live reload, change markers and `e` work line by line.
 - **A folder** (`scribe docs/`, or `scribe` alone for the working folder) is browsed: an explorer on the left, the file under its cursor on the right. Binary files, files over 2 MB (`r` shows one anyway) and unreadable files show a one-line notice.
 - **stdin** (`cat FILE.md | scribe`, or `scribe -`) is read as markdown; it is not watched and no position is remembered. With no argument, stdin is read only when it is a pipe or a file. `scribe -- -` reads a file named `-`.
 
