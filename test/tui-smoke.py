@@ -1177,6 +1177,16 @@ if section('command'):
     key(b'm', 0.5)
     checks['m: with the explorer hidden, one ls -la line'] = '-rw' in screen_rows()[-1] and 'bytes' in screen_rows()[-1]
     key(b't', 0.5)
+    # The finder outside git skips the skip-folders (node_modules by default); Tab searches all.
+    os.makedirs(os.path.join(cdir, 'node_modules'))
+    with open(os.path.join(cdir, 'node_modules', 'SKIPPED-PKG.md'), 'w') as f: f.write('x\n')
+    key(b'p', 0.5)
+    for c in b'SKIPPED': key(bytes([c]), 0.01)
+    time.sleep(0.5)
+    checks['p: outside git, a skipped folder is not searched'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
+    key(b'\t', 1.0)
+    checks['p: Tab searches all files, the query kept'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
+    key(b'\x1b', 0.3)
     checks['command run: exit status 0'] = nav_quit()
 
 ok = True

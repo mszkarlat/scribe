@@ -14,7 +14,7 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use super::files::FileList;
+use super::files::{FileList, FileScope};
 use super::grep::GrepResult;
 use super::icons::icon_for;
 use super::status::{ChangeKind, ChangeList, ChangedFile};
@@ -67,6 +67,13 @@ pub struct ChangeCount {
 pub struct Ticket {
     id: u64,
     pub cancel: Arc<AtomicBool>,
+}
+
+/// One scope's file list for the finder, and the listing running for it.
+#[derive(Debug, Default)]
+struct FileListing {
+    list: Option<FileList>,
+    ticket: Option<Ticket>,
 }
 
 /// What became of a listing's result.
@@ -262,9 +269,10 @@ pub struct Explorer {
     /// The last search's matching files, kept while the next search runs.
     grep_hits: Option<GrepHits>,
     grep_ticket: Option<Ticket>,
-    /// Every file under the root, for the find-a-file box: listed once, again after `refresh`.
-    file_list: Option<FileList>,
-    files_ticket: Option<Ticket>,
+    /// The files under the root for the find-a-file box, one listing per scope: each listed the
+    /// first time the box asks for it, again after `refresh`.
+    usual_files: FileListing,
+    all_files: FileListing,
     /// What git ignores under the root (relative paths), drawn dim.
     ignored: HashSet<String>,
     ignored_ticket: Option<Ticket>,
@@ -306,8 +314,8 @@ impl Explorer {
             grep_text: None,
             grep_hits: None,
             grep_ticket: None,
-            file_list: None,
-            files_ticket: None,
+            usual_files: FileListing::default(),
+            all_files: FileListing::default(),
             ignored: HashSet::new(),
             ignored_ticket: None,
         }
@@ -592,32 +600,46 @@ impl Explorer {
 
     // ---- every file (`p`) and what git ignores ----
 
-    /// Every file under the root, once listed.
-    pub fn files(&self) -> Option<&FileList> {
-        self.file_list.as_ref()
+    fn listing_mut(&mut self, scope: FileScope) -> &mut FileListing {
+        match scope {
+            FileScope::Usual => &mut self.usual_files,
+            FileScope::All => &mut self.all_files,
+        }
     }
 
-    /// Ask for the file list: None when it is listed already, or a listing is running; else the
-    /// caller lists `root()` with this ticket and hands the list to `take_files`.
-    pub fn request_files(&mut self) -> Option<Ticket> {
-        if self.file_list.is_some() || self.files_ticket.is_some() {
+    /// The files under the root in `scope`, once listed.
+    pub fn files(&self, scope: FileScope) -> Option<&FileList> {
+        match scope {
+            FileScope::Usual => self.usual_files.list.as_ref(),
+            FileScope::All => self.all_files.list.as_ref(),
+        }
+    }
+
+    /// Ask for the files in `scope`: None when they are listed already, or a listing is running;
+    /// else the caller lists `root()` with this ticket and hands the list to `take_files`. A
+    /// listing of the other scope keeps running: switching back finds it done.
+    pub fn request_files(&mut self, scope: FileScope) -> Option<Ticket> {
+        let listing = self.listing_mut(scope);
+        if listing.list.is_some() || listing.ticket.is_some() {
             return None;
         }
         let ticket = self.ticket();
-        self.files_ticket = Some(ticket.clone());
+        self.listing_mut(scope).ticket = Some(ticket.clone());
         Some(ticket)
     }
 
     /// A file listing's result. A failed listing is not kept: the next request tries again.
     pub fn take_files(
         &mut self,
+        scope: FileScope,
         ticket: &Ticket,
         result: Result<FileList, String>,
     ) -> Result<Fetched, String> {
-        if !is_current(&mut self.files_ticket, ticket) {
+        let listing = self.listing_mut(scope);
+        if !is_current(&mut listing.ticket, ticket) {
             return Ok(Fetched::Superseded);
         }
-        self.file_list = Some(result?);
+        listing.list = Some(result?);
         Ok(Fetched::Shown)
     }
 
@@ -674,8 +696,10 @@ impl Explorer {
     /// Stop the listings in flight and forget the file list. The search's text stays: the caller
     /// searches again when it reads the folders again.
     pub fn stop_listing(&mut self) {
-        cancel(&mut self.files_ticket);
-        self.file_list = None;
+        for listing in [&mut self.usual_files, &mut self.all_files] {
+            cancel(&mut listing.ticket);
+            listing.list = None;
+        }
         cancel(&mut self.ignored_ticket);
         cancel(&mut self.grep_ticket);
     }
@@ -861,7 +885,7 @@ impl Explorer {
     /// listing was running: it is stopped, and the caller asks for the files again.
     pub fn refresh(&mut self, height: usize) -> bool {
         let at = self.current().map(|r| r.path);
-        let was_listing = self.files_ticket.is_some();
+        let was_listing = self.usual_files.ticket.is_some() || self.all_files.ticket.is_some();
         self.tree.refresh();
         self.stop_listing();
         self.place_cursor(at.as_deref());

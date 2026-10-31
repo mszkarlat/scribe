@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use scribe::explorer::files::{
-    FILE_LIMIT, ListError, git_files, ignored_paths, list_files, walk_files,
+    FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, list_files, walk_files,
 };
 use scribe::explorer::pane::{Explorer, ExplorerAction, fit_name, indent_of};
 use scribe::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
@@ -493,10 +493,22 @@ fn a_refresh_that_stops_a_file_listing_says_so_and_the_files_can_be_asked_for_ag
     let f = Fixture::new("relist");
     let mut e = Explorer::new(f.root.clone(), false);
     assert!(!e.refresh(20), "no listing was running");
-    let stopped = e.request_files().expect("a first listing");
-    assert!(e.refresh(20), "the running listing was stopped");
+    let stopped = e.request_files(FileScope::Usual).expect("a first listing");
+    // Each scope has its own listing: asking for all files does not stop the usual ones.
+    let all = e
+        .request_files(FileScope::All)
+        .expect("a listing of all files");
+    assert!(
+        e.request_files(FileScope::Usual).is_none(),
+        "already running"
+    );
+    assert!(e.refresh(20), "the running listings were stopped");
     assert!(stopped.cancel.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(e.request_files().is_some(), "a new listing can start");
+    assert!(all.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(
+        e.request_files(FileScope::Usual).is_some(),
+        "a new listing can start"
+    );
 }
 
 #[test]
@@ -605,8 +617,23 @@ fn in_a_git_repo_lists_what_git_does() {
             .partial
     );
     // A folder git ignores lists nothing from git: it is walked instead.
-    let walked = list_files(&f.path("node_modules"), &no_cancel(), FILE_LIMIT).unwrap();
+    let walked = list_files(
+        &f.path("node_modules"),
+        FileScope::Usual,
+        &[],
+        &no_cancel(),
+        FILE_LIMIT,
+    )
+    .unwrap();
     assert_eq!(walked.paths, ["pkg/readme.md"]);
+    // All files: what git ignores too, `.git` still left out.
+    let mut all = list_files(&f.root, FileScope::All, &[], &no_cancel(), FILE_LIMIT)
+        .unwrap()
+        .paths;
+    all.sort();
+    assert!(all.contains(&".env".to_string()));
+    assert!(all.contains(&"node_modules/pkg/readme.md".to_string()));
+    assert!(!all.iter().any(|p| p.starts_with(".git/")));
 }
 
 #[test]
@@ -628,19 +655,29 @@ fn leaves_out_deleted_files_and_nested_repos() {
 #[test]
 fn reports_a_browsed_folder_that_is_gone() {
     let f = Fixture::new("gone-root");
-    let result = list_files(&f.path("gone"), &no_cancel(), FILE_LIMIT);
+    let result = list_files(
+        &f.path("gone"),
+        FileScope::Usual,
+        &[],
+        &no_cancel(),
+        FILE_LIMIT,
+    );
     assert!(matches!(result, Err(ListError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
 }
 
 #[test]
-fn outside_a_repo_walks_skipping_git_and_node_modules_up_to_the_limit() {
+fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
     let f = Fixture::new("walk");
     std::os::unix::fs::symlink(f.path("docs"), f.path("linked")).unwrap();
     std::fs::create_dir(f.path("node_modules")).unwrap();
     std::fs::write(f.path("node_modules/x.md"), "").unwrap();
+    std::fs::create_dir_all(f.path("docs/.cache")).unwrap();
+    std::fs::write(f.path("docs/.cache/y.md"), "").unwrap();
     std::fs::write(f.path(".git/config"), "").unwrap();
     assert_eq!(git_files(&f.root, 1000, &no_cancel()).unwrap(), None);
-    let list = walk_files(&f.root, 1000, &no_cancel()).unwrap();
+    // A skipped name is skipped at any depth.
+    let skip = ["node_modules".to_string(), ".cache".to_string()];
+    let list = list_files(&f.root, FileScope::Usual, &skip, &no_cancel(), 1000).unwrap();
     assert_eq!(
         list.paths,
         [
@@ -652,7 +689,12 @@ fn outside_a_repo_walks_skipping_git_and_node_modules_up_to_the_limit() {
             "docs/deep/x.sh"
         ]
     );
-    let cut = walk_files(&f.root, 3, &no_cancel()).unwrap();
+    // All files: the skipped folders too, `.git` never.
+    let all = list_files(&f.root, FileScope::All, &skip, &no_cancel(), 1000).unwrap();
+    assert!(all.paths.contains(&"node_modules/x.md".to_string()));
+    assert!(all.paths.contains(&"docs/.cache/y.md".to_string()));
+    assert!(!all.paths.iter().any(|p| p.starts_with(".git/")));
+    let cut = walk_files(&f.root, 3, &skip, &no_cancel()).unwrap();
     assert_eq!(
         (cut.paths.as_slice(), cut.partial),
         (
@@ -662,7 +704,7 @@ fn outside_a_repo_walks_skipping_git_and_node_modules_up_to_the_limit() {
     );
     // Stopped (scribe quitting): the walk ends instead of reading on.
     assert!(matches!(
-        walk_files(&f.root, 1000, &AtomicBool::new(true)),
+        walk_files(&f.root, 1000, &skip, &AtomicBool::new(true)),
         Err(ListError::Cancelled)
     ));
 }

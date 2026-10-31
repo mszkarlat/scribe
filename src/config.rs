@@ -1,7 +1,7 @@
 // The config file: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml).
 // Preferences that are also flags (a flag can only turn one off), a width cap, the explorer's
-// width, and key remaps. Checked strictly: an unknown setting or a wrong type is an error naming
-// the file, never ignored.
+// width, the folders the finder skips outside git, and key remaps. Checked strictly: an unknown
+// setting or a wrong type is an error naming the file, never ignored.
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -23,9 +23,25 @@ pub struct Config {
     pub max_width: Option<usize>,
     /// The explorer's width in columns at start; None: a quarter of the window.
     pub explorer_width: Option<usize>,
+    /// Folder names the finder does not walk into outside a git repo (Tab in the finder lists them
+    /// too).
+    pub skip_folders: Vec<String>,
     /// Remapped keys: the key pressed → the built-in key it acts as.
     pub keys: HashMap<String, String>,
 }
+
+/// `skip-folders` unless the config sets it: caches, toolchains, build output and the macOS
+/// Library, which make up most of a home folder and hold nothing worth finding by name.
+pub const DEFAULT_SKIP_FOLDERS: [&str; 8] = [
+    "Library",
+    ".cache",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".Trash",
+    "node_modules",
+    "target",
+];
 
 impl Default for Config {
     fn default() -> Config {
@@ -38,13 +54,14 @@ impl Default for Config {
             icons: true,
             max_width: None,
             explorer_width: None,
+            skip_folders: DEFAULT_SKIP_FOLDERS.iter().map(|s| s.to_string()).collect(),
             keys: HashMap::new(),
         }
     }
 }
 
 const SWITCHES: [&str; 6] = ["mouse", "images", "watch", "restore", "wrap", "icons"];
-pub const SETTINGS: [&str; 9] = [
+pub const SETTINGS: [&str; 10] = [
     "mouse",
     "images",
     "watch",
@@ -53,6 +70,7 @@ pub const SETTINGS: [&str; 9] = [
     "icons",
     "max-width",
     "explorer-width",
+    "skip-folders",
     "keys",
 ];
 
@@ -86,6 +104,8 @@ pub const CONFIG_TEMPLATE: &str = r#"# scribe's config. Every setting is optiona
 # icons = true      # false: no file-type icons in the explorer (they need a Nerd Font; scribe --health shows one)
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
 # explorer-width = 30  # the explorer's width in columns at start (default: a quarter of the window); < and > change it
+# skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
+#                   # folder names the finder (p, o, l) does not search outside a git repo; Tab in the finder searches all
 
 # [keys]            # a key = the built-in key it acts as
 # x = "q"           # x quits
@@ -174,6 +194,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             columns(value).ok_or("explorer-width must be a positive whole number of columns")?;
         config.explorer_width = Some(width);
     }
+    if let Some(value) = table.get("skip-folders") {
+        config.skip_folders = parse_skip_folders(value)?;
+    }
     if let Some(value) = table.get("keys") {
         config.keys = parse_keys(value)?;
     }
@@ -184,6 +207,27 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
 fn columns(value: &toml::Value) -> Option<usize> {
     let n = value.as_integer()?;
     usize::try_from(n).ok().filter(|&n| n >= 1)
+}
+
+/// `skip-folders`: a list of folder names, each one name (no `/`); empty skips none.
+fn parse_skip_folders(value: &toml::Value) -> Result<Vec<String>, String> {
+    let wrong = "skip-folders must be a list of folder names, such as [\"Library\", \"target\"]";
+    let Some(items) = value.as_array() else {
+        return Err(wrong.into());
+    };
+    let mut names = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str() else {
+            return Err(wrong.into());
+        };
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+            return Err(format!(
+                "skip-folders: \"{name}\" is not a folder name (one name, no /)"
+            ));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
 }
 
 /// `[keys]`: each entry is `pressed = "acts-as"`, for example `x = "q"` makes x quit.
@@ -264,6 +308,14 @@ mod tests {
             .collect();
         assert_eq!(c.keys, keys);
         assert_eq!(parse_config("").unwrap(), Config::default());
+        let skipped = parse_config("skip-folders = [\"build\", \".venv\"]").unwrap();
+        assert_eq!(skipped.skip_folders, ["build", ".venv"]);
+        assert!(
+            parse_config("skip-folders = []")
+                .unwrap()
+                .skip_folders
+                .is_empty()
+        );
         // The template is all commented out: it changes nothing.
         assert_eq!(parse_config(CONFIG_TEMPLATE).unwrap(), Config::default());
     }
@@ -283,6 +335,9 @@ mod tests {
                 "{w}"
             );
         }
+        assert!(err("skip-folders = \"target\"").contains("must be a list of folder names"));
+        assert!(err("skip-folders = [1]").contains("must be a list of folder names"));
+        assert!(err("skip-folders = [\"a/b\"]").contains("is not a folder name"));
         assert!(err("keys = \"q\"").contains("keys must be a table"));
         assert!(err("[keys]\nxy = \"q\"").contains("\"xy\" is not a key"));
         assert!(err("[keys]\nx = 1").contains("keys.x must be a key name"));

@@ -1,7 +1,9 @@
-// Every file under the browsed folder, for the find-a-file box (`o` / `p`). In a git work tree git
-// lists them, skipping what `.gitignore` ignores (node_modules, build output, caches); elsewhere
-// the folders are walked, skipping `.git` and `node_modules`. Either way at most `limit` files.
-// The listings run on a thread; setting the `cancel` flag stops one (git is killed, a walk ends).
+// Every file under the browsed folder, for the find-a-file box (`o` / `p`). The usual files: in a
+// git work tree git lists them, skipping what `.gitignore` ignores (node_modules, build output,
+// caches); elsewhere the folders are walked, skipping `.git` and the config's `skip-folders`.
+// All files (Tab in the box): the folders walked, skipping only `.git`. Either way at most `limit`
+// files. The listings run on a thread; setting the `cancel` flag stops one (git is killed, a walk
+// ends).
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read};
 use std::path::Path;
@@ -52,8 +54,17 @@ impl From<io::Error> for ListError {
 /// Most files listed: a bound on memory and time for a huge folder (a home folder, a monorepo).
 pub const FILE_LIMIT: usize = 200_000;
 
-/// Folders never walked outside a git repo: too large to be worth a search.
-const SKIPPED: [&str; 2] = [".git", "node_modules"];
+/// Never walked: git's own store, not files anyone opens.
+const GIT_STORE: &str = ".git";
+
+/// Which files the finder lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileScope {
+    /// git's files in a work tree; elsewhere a walk skipping the `skip-folders` names.
+    Usual,
+    /// Every file, ignored ones and those in skipped folders included: a walk skipping only `.git`.
+    All,
+}
 
 /// A submodule's entry in git's index: a folder, not a file.
 const GITLINK_MODE: &str = "160000";
@@ -76,15 +87,25 @@ fn check(cancel: &AtomicBool) -> Result<(), ListError> {
     }
 }
 
-/// The browsed folder's files: git's list, or a walk when git lists none (outside a work tree,
-/// or a folder git ignores, such as a package under node_modules).
-pub fn list_files(root: &Path, cancel: &AtomicBool, limit: usize) -> Result<FileList, ListError> {
+/// The browsed folder's files in `scope`. The usual ones: git's list, or a walk skipping the
+/// folders named in `skip` when git lists none (outside a work tree, or a folder git ignores, such
+/// as a package under node_modules).
+pub fn list_files(
+    root: &Path,
+    scope: FileScope,
+    skip: &[String],
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Result<FileList, ListError> {
+    if scope == FileScope::All {
+        return walk_files(root, limit, &[], cancel);
+    }
     if let Some(from_git) = git_files(root, limit, cancel)?
         && !from_git.paths.is_empty()
     {
         return Ok(from_git);
     }
-    walk_files(root, limit, cancel)
+    walk_files(root, limit, skip, cancel)
 }
 
 /// A path git printed, relative to the browsed folder, made only of plain names: a crafted index
@@ -380,7 +401,13 @@ pub fn run_git(
 }
 
 /// Breadth first, so a limit reached leaves out the deepest files rather than whole top folders.
-pub fn walk_files(root: &Path, limit: usize, cancel: &AtomicBool) -> Result<FileList, ListError> {
+/// Folders named `.git` or in `skip` are not entered, at any depth.
+pub fn walk_files(
+    root: &Path,
+    limit: usize,
+    skip: &[String],
+    cancel: &AtomicBool,
+) -> Result<FileList, ListError> {
     let mut paths: Vec<String> = Vec::new();
     let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
     while let Some(rel) = queue.pop_front() {
@@ -417,7 +444,7 @@ pub fn walk_files(root: &Path, limit: usize, cancel: &AtomicBool) -> Result<File
             };
             let kind = e.file_type()?;
             if kind.is_dir() {
-                if !SKIPPED.contains(&name.as_str()) {
+                if name != GIT_STORE && !skip.contains(&name) {
                     queue.push_back(path);
                 }
                 continue;

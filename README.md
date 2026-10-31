@@ -62,11 +62,11 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `Tab` | move the keys between the explorer and the file (a click does the same) |
 | `t` | hide or show the explorer (hidden under 50 columns) |
 | `<` `>` | narrow or widen the explorer |
-| `o` `p` | find a file by name (`o` in the explorer, `p` anywhere). In a git repo, git's files only. At most 200,000 |
+| `o` `p` | find a file by name (`o` in the explorer, `p` anywhere). In a git repo, git's files only; elsewhere every file outside the `skip-folders` (see Config file). `Tab` in the box searches all files instead, and back. At most 200,000 |
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |
 | `←` | close a folder, or go to its parent |
-| `l` | `cd` into any folder below, picked from a narrowing list |
+| `l` | `cd` into any folder below, picked from a narrowing list (`Tab` in it: all folders) |
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
 | `D` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `D` again or `Esc` lists every file |
@@ -112,6 +112,8 @@ wrap = true          # false: start in no-wrap mode
 max-width = 100      # lay the document out at most this wide (piped too, unless --width)
 icons = true         # false: no file icons in the explorer (they need a Nerd Font)
 explorer-width = 30  # the explorer's width at start (default: a quarter of the window)
+skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
+                     # folder names the finder (o, p, l) skips outside a git repo; Tab in it searches all
 
 [keys]               # a key = the built-in key it acts as
 x = "q"              # x quits

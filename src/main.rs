@@ -166,6 +166,7 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
         wrap: config.wrap,
         max_width: config.max_width,
         keys: config.keys,
+        skip_folders: config.skip_folders,
         restore: args.restore,
         watch: args.watch,
         images: args.images,

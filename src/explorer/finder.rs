@@ -1,11 +1,12 @@
 // The find-a-file box (`o` / `p` in browse mode) and the cd box (`l` in the explorer): a query,
-// the files (or folders) whose name contains it, and the selected one. Drawing and keys are the
-// viewer's; this holds only the state.
+// which files it searches (the usual ones or all, Tab switches), the files (or folders) whose name
+// contains the query, and the selected one. Drawing and keys are the viewer's; this holds only
+// the state.
 use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::files::FileList;
+use super::files::{FileList, FileScope};
 
 /// A name as compared: composed (macOS may store `é` as `e` plus an accent, a typed one is one
 /// character) and lower-cased.
@@ -43,6 +44,7 @@ pub enum FinderKind {
 #[derive(Clone, Debug)]
 pub struct Finder {
     pub kind: FinderKind,
+    pub scope: FileScope,
     pub query: String,
     /// Index into `matches` of the selected entry.
     pub sel: usize,
@@ -62,6 +64,7 @@ impl Finder {
     pub fn new(kind: FinderKind) -> Finder {
         Finder {
             kind,
+            scope: FileScope::Usual,
             query: String::new(),
             sel: 0,
             scroll: 0,
@@ -80,6 +83,21 @@ impl Finder {
             .collect();
         self.list = Some(list);
         self.filter();
+    }
+
+    /// Search the other scope: the list is gone until the caller hands over that scope's. The
+    /// query stays.
+    pub fn switch_scope(&mut self) {
+        self.scope = match self.scope {
+            FileScope::Usual => FileScope::All,
+            FileScope::All => FileScope::Usual,
+        };
+        self.list = None;
+        self.error = None;
+        self.names.clear();
+        self.matches.clear();
+        self.sel = 0;
+        self.scroll = 0;
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -150,6 +168,19 @@ mod tests {
         assert_eq!(found, ["docs/guide.md", "GUIDE-2.md"]);
         f.move_by(5);
         assert_eq!(f.selected(), Some("GUIDE-2.md"));
+    }
+
+    #[test]
+    fn switching_scope_keeps_the_query_and_waits_for_the_other_list() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(list(&["guide.md"]));
+        f.set_query("guide");
+        f.switch_scope();
+        assert_eq!(f.scope, FileScope::All);
+        assert_eq!((f.query.as_str(), f.list.is_none()), ("guide", true));
+        assert_eq!(f.selected(), None);
+        f.set_list(list(&["guide.md", "target/guide.md"]));
+        assert_eq!(f.matches.len(), 2);
     }
 
     #[test]

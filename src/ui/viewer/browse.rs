@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
-use crate::explorer::files::FileList;
+use crate::explorer::files::{FileList, FileScope};
 use crate::explorer::finder::{Finder, FinderKind, folder_list};
 use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
@@ -561,56 +561,68 @@ impl Viewer {
     // ---- finding a file or a folder ----
 
     fn open_finder(&mut self, kind: FinderKind) -> Outcome {
-        let mut finder = Finder::new(kind);
-        if let Some(list) = self.explorer.as_ref().and_then(|e| e.files()).cloned() {
-            finder.set_list(if kind == FinderKind::Folder {
-                folder_list(&list)
-            } else {
-                list
-            });
-        }
-        let listed = finder.list.is_some();
-        self.finder = Some(finder);
+        self.finder = Some(Finder::new(kind));
         self.set_mode(Mode::Finder);
-        if listed {
-            Outcome::Paint
-        } else {
-            Outcome::ListFiles
-        }
+        self.fill_finder()
     }
 
-    /// For the run loop: a ticket for listing the browsed folder's files, if one is needed.
-    pub fn request_files(&mut self) -> Option<(Ticket, PathBuf)> {
+    /// Tab in the finder: search the other scope (the usual files or all), keeping the query.
+    fn switch_finder_scope(&mut self) -> Outcome {
+        let Some(finder) = self.finder.as_mut() else {
+            return Outcome::Ignore;
+        };
+        finder.switch_scope();
+        self.fill_finder()
+    }
+
+    /// Hand the finder its scope's list when it is listed; else ask the run loop to list it.
+    fn fill_finder(&mut self) -> Outcome {
+        let Some(finder) = self.finder.as_mut() else {
+            return Outcome::Paint;
+        };
+        let listed = self.explorer.as_ref().and_then(|e| e.files(finder.scope));
+        let Some(list) = listed.cloned() else {
+            return Outcome::ListFiles;
+        };
+        finder.set_list(if finder.kind == FinderKind::Folder {
+            folder_list(&list)
+        } else {
+            list
+        });
+        Outcome::Paint
+    }
+
+    /// For the run loop: a ticket for listing the browsed folder's files in the open finder's
+    /// scope, if one is needed.
+    pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope)> {
+        let scope = self.finder.as_ref()?.scope;
         let explorer = self.explorer.as_mut()?;
         let root = explorer.root().to_path_buf();
-        Some((explorer.request_files()?, root))
+        Some((explorer.request_files(scope)?, root, scope))
     }
 
-    /// The listing landed.
-    pub fn take_files(&mut self, ticket: &Ticket, result: Result<FileList, String>) {
+    /// The listing landed; the open finder gets it when it searches that scope.
+    pub fn take_files(
+        &mut self,
+        scope: FileScope,
+        ticket: &Ticket,
+        result: Result<FileList, String>,
+    ) {
         let Some(explorer) = self.explorer.as_mut() else {
             return;
         };
-        match explorer.take_files(ticket, result) {
-            Ok(Fetched::Shown) => {}
-            Ok(_) => return,
-            Err(e) => {
-                if let Some(f) = self.finder.as_mut() {
-                    f.error = Some(e);
-                }
-                return;
-            }
-        }
-        let Some(list) = explorer.files().cloned() else {
+        let fetched = explorer.take_files(scope, ticket, result);
+        let Some(finder) = self.finder.as_mut().filter(|f| f.scope == scope) else {
             return;
         };
-        if let Some(f) = self.finder.as_mut() {
-            let kind = f.kind;
-            f.set_list(if kind == FinderKind::Folder {
-                folder_list(&list)
-            } else {
-                list
-            });
+        match fetched {
+            Ok(Fetched::Shown) => {
+                self.fill_finder();
+            }
+            Ok(_) => {}
+            Err(e) => {
+                finder.error = Some(e);
+            }
         }
     }
 
@@ -640,6 +652,7 @@ impl Viewer {
                 self.mode = Mode::Normal;
             }
             "enter" => return self.pick_found(),
+            "tab" => return self.switch_finder_scope(),
             "down" => finder.move_by(1),
             "up" => finder.move_by(-1),
             "pgdn" => finder.move_by(page),
@@ -754,7 +767,13 @@ impl Viewer {
             }
             (None, None) => format!("listing {noun}…"),
         };
-        let label = if folders { " cd: " } else { " find: " };
+        let all = finder.scope == FileScope::All;
+        let label = match (folders, all) {
+            (true, false) => " cd: ",
+            (true, true) => " cd (all): ",
+            (false, false) => " find: ",
+            (false, true) => " find (all): ",
+        };
         let room = inner
             .saturating_sub(text_width(label) + 1 + 1 + text_width(&count) + 2)
             .max(1);
@@ -784,10 +803,11 @@ impl Viewer {
                 _ => rows.push(line("", &theme::HELP_BOX)),
             }
         }
-        let footer = if folders {
-            " ↑/↓ move  Enter browse it  Esc close"
-        } else {
-            " ↑/↓ move  Enter open  Esc close"
+        let footer = match (folders, all) {
+            (true, false) => " ↑/↓ move  Enter browse it  Tab all folders  Esc close",
+            (true, true) => " ↑/↓ move  Enter browse it  Tab usual folders  Esc close",
+            (false, false) => " ↑/↓ move  Enter open  Tab all files  Esc close",
+            (false, true) => " ↑/↓ move  Enter open  Tab usual files  Esc close",
         };
         rows.push(line(footer, &theme::HELP_BOX));
         rows

@@ -23,7 +23,7 @@ use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
-use crate::explorer::files::{FILE_LIMIT, FileList, ignored_paths, list_files};
+use crate::explorer::files::{FILE_LIMIT, FileList, FileScope, ignored_paths, list_files};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
@@ -67,8 +67,8 @@ enum Event {
     TreeChanged,
     /// A diagram render finished in the worker.
     Diagram(Finished),
-    /// The browsed folder's files, listed for the finder.
-    Files(Ticket, Result<FileList, String>),
+    /// The browsed folder's files in a scope, listed for the finder.
+    Files(FileScope, Ticket, Result<FileList, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
     /// What differs from HEAD in the browsed folder (`d`, `D`).
@@ -115,6 +115,8 @@ pub struct ViewerOptions {
     pub max_width: Option<usize>,
     /// Remapped keys: the key pressed → the built-in key it acts as.
     pub keys: HashMap<String, String>,
+    /// Folder names the finder does not walk into outside a git repo.
+    pub skip_folders: Vec<String>,
 }
 
 /// The terminal keys are read from: always a fresh /dev/tty, as `less` does, also when stdin is
@@ -320,6 +322,8 @@ struct Session {
     tree_watcher: Option<TreeWatcher>,
     /// The explorer's listing version the tree watcher was last given.
     tree_seen: u64,
+    /// Config `skip-folders`, for the finder's usual listing.
+    skip_folders: Vec<String>,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
     probe: Probe,
@@ -445,6 +449,7 @@ pub fn run_viewer(
         watcher: None,
         tree_watcher,
         tree_seen: 0,
+        skip_folders: options.skip_folders.clone(),
         events: tx,
         probe: Probe::default(),
         probe_state: ProbeState::Done { late: None },
@@ -604,8 +609,8 @@ impl Session {
                         paint = true;
                     }
                 }
-                Ok(Event::Files(ticket, result)) => {
-                    self.viewer.take_files(&ticket, result);
+                Ok(Event::Files(scope, ticket, result)) => {
+                    self.viewer.take_files(scope, &ticket, result);
                     paint = true;
                 }
                 Ok(Event::Ignored(ticket, result)) => {
@@ -1026,13 +1031,15 @@ impl Session {
 
     /// List the browsed folder's files for the finder, in the background.
     fn list_files(&mut self) {
-        let Some((ticket, root)) = self.viewer.request_files() else {
+        let Some((ticket, root, scope)) = self.viewer.request_files() else {
             return;
         };
         let events = self.events.clone();
+        let skip = self.skip_folders.clone();
         thread::spawn(move || {
-            let result = list_files(&root, &ticket.cancel, FILE_LIMIT).map_err(|e| e.to_string());
-            let _ = events.send(Event::Files(ticket, result));
+            let result = list_files(&root, scope, &skip, &ticket.cancel, FILE_LIMIT)
+                .map_err(|e| e.to_string());
+            let _ = events.send(Event::Files(scope, ticket, result));
         });
     }
 
