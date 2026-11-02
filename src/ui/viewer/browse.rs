@@ -113,7 +113,40 @@ impl Viewer {
     ) {
         // Relative links resolve from the file's own folder.
         self.link_base = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
-        self.path = Some(path);
+        self.replace_shown(Some(path), loaded);
+        if let Some(pos) = initial {
+            self.open_at(pos);
+            self.notify(
+                &format!("back at line {}, where you left off", pos.line),
+                NOTE_MS,
+                now,
+            );
+        }
+        // The kept search counts from where the new file opened; a content search's file opens
+        // at its first match.
+        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
+            self.set_matches(&query, true);
+            self.reveal_grep_match();
+        }
+        if self.git.head_marks {
+            self.load_base(now);
+        }
+    }
+
+    /// Browse mode: show a notice with no file behind it (an empty folder, or nothing for `d` to
+    /// show).
+    pub fn open_notice(&mut self, loaded: Loaded) {
+        self.replace_shown(None, loaded);
+        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
+            self.set_matches(&query, true);
+        }
+    }
+
+    /// What `open` and `open_notice` share: the new text in, everything tied to the old one out.
+    fn replace_shown(&mut self, path: Option<PathBuf>, loaded: Loaded) {
+        self.git.step_armed = None;
+        self.git.drop_landing_unless(path.as_deref());
+        self.path = path;
         self.doc = loaded.doc;
         self.source = loaded.source;
         self.git.shown_notice = !loaded.text;
@@ -137,37 +170,6 @@ impl Viewer {
             self.mode = Mode::Normal;
         }
         // Nothing of the old file may anchor the new one's position.
-        self.lines.clear();
-        self.top = 0;
-        self.relayout(None);
-        if let Some(pos) = initial {
-            self.open_at(pos);
-            self.notify(
-                &format!("back at line {}, where you left off", pos.line),
-                NOTE_MS,
-                now,
-            );
-        }
-        // The kept search counts from where the new file opened; a content search's file opens
-        // at its first match.
-        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
-            self.set_matches(&query, true);
-            self.reveal_grep_match();
-        }
-        if self.git.head_marks {
-            self.load_base();
-        }
-    }
-
-    /// Browse mode: show a notice with no file behind it (an empty folder).
-    pub fn open_notice(&mut self, loaded: Loaded) {
-        self.path = None;
-        self.doc = loaded.doc;
-        self.source = loaded.source;
-        self.git.shown_notice = true;
-        self.git.base = None;
-        self.changes = None;
-        self.marks = None;
         self.lines.clear();
         self.top = 0;
         self.relayout(None);
@@ -247,7 +249,8 @@ impl Viewer {
             self.explorer_focused = false;
         }
         if let Some(dir) = action.step {
-            return self.step_change(dir > 0, now);
+            let armed = self.git.step_armed.take();
+            return self.step_change(dir > 0, armed, now);
         }
         match action.preview {
             Some(path) if Some(&path) != self.path.as_ref() => Outcome::Select(path),

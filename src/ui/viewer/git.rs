@@ -11,11 +11,11 @@ use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
 use crate::explorer::status::{ChangeKind, ChangeList, LineCount};
 use crate::layout::Line;
-use crate::nav::changes::NoMarks;
+use crate::nav::changes::{NoMarks, edge_message, no_marks_message, step_message};
 use crate::nav::diff::{diff_lines, split_lines};
 use crate::nav::removed::{RemovedOptions, RemovedView, with_removed};
 
-use super::{MARGIN, Mode, Outcome, Viewer, one_line};
+use super::{MARGIN, Mode, NOTE_MS, Outcome, Viewer, one_line};
 
 /// The content search runs once typing pauses this long, with at least this much typed.
 const GREP_DEBOUNCE: Duration = Duration::from_millis(150);
@@ -77,7 +77,26 @@ pub(crate) struct GitState {
     pub search_target: SearchTarget,
     /// The content search waiting for typing to pause: when, and the text.
     pub grep_due: Option<(Instant, String)>,
+    /// `{` / `}` stopped at the file's first / last change, going forward (true) or back: the
+    /// same step as the very next key goes on to the next / previous file.
+    pub step_armed: Option<bool>,
+    /// The file `{` / `}` went on to, and whether it opens at its first change (true) or its
+    /// last, once its diff against HEAD is in.
+    landing: Option<(PathBuf, bool)>,
     jobs: Vec<Job>,
+}
+
+impl GitState {
+    /// Another file (or a notice, None) opens: a landing meant for a different one is dropped.
+    pub fn drop_landing_unless(&mut self, path: Option<&Path>) {
+        if self
+            .landing
+            .as_ref()
+            .is_some_and(|(p, _)| Some(p.as_path()) != path)
+        {
+            self.landing = None;
+        }
+    }
 }
 
 /// A file shown whole as code: one code block without the frame a fence gets.
@@ -271,8 +290,7 @@ impl Viewer {
         explorer.marked = true;
         // Already listing the changes (`D`): mark the file shown; else listing them marks it.
         if explorer.showing_changes() {
-            self.load_base();
-            return Outcome::Paint;
+            return self.show_listed_file(now);
         }
         self.show_explorer();
         self.queue_changes();
@@ -286,7 +304,8 @@ impl Viewer {
         }
     }
 
-    /// Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown.
+    /// Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown;
+    /// with none shown (`d` had nothing to show), the first file is.
     pub(super) fn show_every_file(&mut self, now: Instant) -> Outcome {
         self.stop_head_marks();
         let height = self.explorer_height();
@@ -295,14 +314,21 @@ impl Viewer {
             return Outcome::Ignore;
         };
         explorer.hide_changes();
-        if let Some(path) = path {
-            explorer.select(&path, Some(height));
-        }
         let note = match explorer.grep_query() {
             None => "showing every file".to_string(),
             Some(text) => format!("showing every file containing \"{}\"", one_line(text)),
         };
-        self.say(&note, now)
+        if let Some(path) = path {
+            explorer.select(&path, Some(height));
+            return self.say(&note, now);
+        }
+        let Some(first) = explorer.first_file() else {
+            return self.say(&note, now);
+        };
+        explorer.select(&first, Some(height));
+        // About the listing, so it stays when the file opens.
+        self.notify_folder(&note, NOTE_MS, now);
+        Outcome::Select(first)
     }
 
     /// Leave `d`: markers go back to showing the last change only (none until the next one).
@@ -316,6 +342,8 @@ impl Viewer {
         }
         self.git.base = None;
         self.git.base_generation += 1;
+        self.git.step_armed = None;
+        self.git.landing = None;
         if self.changes.is_some() {
             self.clear_changes();
         }
@@ -323,15 +351,13 @@ impl Viewer {
         self.relayout(None);
     }
 
-    /// The changed files were listed. The cursor goes to the file shown, or, when that one has no
-    /// changes, to the first changed file, which is shown (`Select`).
+    /// The changed files were listed: `show_listed_file`.
     pub fn take_changes(
         &mut self,
         ticket: &Ticket,
         result: Result<Option<ChangeList>, String>,
         now: Instant,
     ) -> Outcome {
-        let height = self.explorer_height();
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
@@ -349,26 +375,39 @@ impl Viewer {
             }
             Ok(Fetched::Shown) => {}
         }
+        self.show_listed_file(now)
+    }
+
+    /// The changed files are listed: the file shown stays when it is one of them, else the first
+    /// one is shown. With none, `d` shows a notice (it has no file to diff); `D` keeps the file.
+    fn show_listed_file(&mut self, now: Instant) -> Outcome {
+        let height = self.explorer_height();
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
         if let Some(path) = self.path.clone()
             && explorer.select(&path, Some(height))
         {
             // The file shown stays: what it differs from HEAD by may have changed.
-            self.load_base();
+            self.load_base(now);
             return Outcome::Paint;
         }
         if let Some(first) = explorer.first_file() {
             explorer.select(&first, Some(height));
             return Outcome::Select(first);
         }
+        if self.git.head_marks && self.path.is_some() {
+            return Outcome::Notice("nothing differs from HEAD");
+        }
         // Nothing differs from HEAD any more (a commit): the markers against the old HEAD go.
-        self.load_base();
+        self.load_base(now);
         Outcome::Paint
     }
 
     /// `d`: read the file shown as HEAD has it (on a thread), then mark everything it differs
     /// from it by. A file HEAD does not have is all new; one git does not list as changed, a
     /// notice, or a deleted one (shown from HEAD already) has nothing to mark.
-    pub(super) fn load_base(&mut self) {
+    pub(super) fn load_base(&mut self, now: Instant) {
         self.git.base_generation += 1;
         self.git.base = None;
         if !self.git.head_marks {
@@ -385,7 +424,7 @@ impl Viewer {
         let generation = self.git.base_generation;
         match change {
             Some(change) if !self.git.shown_notice => match change.head_path {
-                None => self.set_base(String::new()),
+                None => self.set_base(String::new(), now),
                 Some(head_path) => self.git.jobs.push(Job::Base {
                     generation,
                     path,
@@ -395,7 +434,7 @@ impl Viewer {
             },
             _ => {
                 let source = self.source.clone();
-                self.set_base(source);
+                self.set_base(source, now);
             }
         }
     }
@@ -413,8 +452,9 @@ impl Viewer {
             return Outcome::Ignore;
         }
         match result {
-            Ok(base) => self.set_base(base),
+            Ok(base) => self.set_base(base, now),
             Err(e) => {
+                self.git.landing = None;
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -434,7 +474,7 @@ impl Viewer {
     }
 
     /// Mark everything the file shown differs from `base` by.
-    fn set_base(&mut self, base: String) {
+    fn set_base(&mut self, base: String, now: Instant) {
         // A binary HEAD copy: there is nothing to line up against.
         let sniff = &base.as_bytes()[..base.len().min(BINARY_SNIFF_BYTES)];
         let base = if sniff.contains(&0) {
@@ -453,6 +493,69 @@ impl Viewer {
         self.marks = None;
         self.change_current = None;
         self.relayout(None);
+        self.land(now);
+    }
+
+    // ---- `{` / `}` across the listed files ----
+
+    /// In `d` with its files listed, `{` / `}` go on past a file's first / last change.
+    pub(super) fn steps_across_files(&self) -> bool {
+        self.git.head_marks && self.explorer.as_ref().is_some_and(|e| e.tree().filtered())
+    }
+
+    /// `d`: `{` / `}` with no change before / after the one shown. The first press stops and
+    /// says so; the same step again (`armed`) goes to the previous / next listed file, which
+    /// opens at its last / first change. A file with no changes to step through is left at once,
+    /// but not one whose diff is still being read: a quick press must not skip it unseen.
+    pub(super) fn step_past_edge(&mut self, forward: bool, armed: bool, now: Instant) -> Outcome {
+        let has_changes = self.marks.as_ref().is_some_and(|m| !m.targets.is_empty());
+        let reading = self.git.base.is_none() && !self.git.shown_notice;
+        let neighbour = match (&self.path, &self.explorer) {
+            (Some(path), Some(explorer)) => explorer.neighbour_file(path, forward),
+            _ => None,
+        };
+        let Some(next) = neighbour else {
+            if !has_changes {
+                return self.say(no_marks_message(self.no_marks), now);
+            }
+            return self.say(edge_message(forward, false), now);
+        };
+        if (has_changes || reading) && !armed {
+            self.git.step_armed = Some(forward);
+            let note = if has_changes {
+                edge_message(forward, true)
+            } else if forward {
+                "changes not read yet: press again for the next file"
+            } else {
+                "changes not read yet: press again for the previous file"
+            };
+            return self.say(note, now);
+        }
+        let height = self.explorer_height();
+        if let Some(explorer) = self.explorer.as_mut() {
+            explorer.select(&next, Some(height));
+        }
+        self.git.landing = Some((next.clone(), forward));
+        Outcome::Select(next)
+    }
+
+    /// The diff of a file `{` / `}` went on to is in: go to its first change (stepping forward)
+    /// or its last.
+    fn land(&mut self, now: Instant) {
+        let Some((path, forward)) = self.git.landing.take() else {
+            return;
+        };
+        if self.path.as_ref() != Some(&path) {
+            return;
+        }
+        let count = self.marks.as_ref().map_or(0, |m| m.targets.len());
+        if count == 0 {
+            return;
+        }
+        let index = if forward { 0 } else { count - 1 };
+        self.change_current = Some(index);
+        self.reveal_target(index);
+        self.notify(&step_message(index, count, false, forward), NOTE_MS, now);
     }
 
     /// Browse mode: the file shown was deleted in the work tree and `d` / `D` lists it: the

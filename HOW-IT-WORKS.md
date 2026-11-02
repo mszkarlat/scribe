@@ -95,7 +95,7 @@ sequenceDiagram
 ```
 
 - A **Reply** goes only to the capability probe, never to `Viewer`. All other `Key` variants—key presses, mouse clicks and drags, scroll-wheel ticks, and bracketed pastes—go to `Viewer::handle`.
-- An **Outcome** tells the event loop what `Viewer` needs from outside: paint, ignore, quit, reload the file, open the editor, copy text to the clipboard, open an external link, select a browsed file, list files for the finder, run a `!` command, or open a shell.
+- An **Outcome** tells the event loop what `Viewer` needs from outside: paint, ignore, quit, reload the file, open the editor, copy text to the clipboard, open an external link, select a browsed file, show a notice in place of the file, list files for the finder, run a `!` command, or open a shell.
 - Escape sequences split across reads are held until the remaining bytes arrive (and never expired while unread input chunks wait in the channel). A lone `ESC` becomes `Escape` after 50 ms. Any other unfinished sequence held past 500 ms—or exceeding 4 KB—is dropped, and its trailing bytes are skipped up to its terminator (or a new `ESC`), never typed.
 
 `KeyDecoder` state transitions for bracketed pastes and dropped sequences:

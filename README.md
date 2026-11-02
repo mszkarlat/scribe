@@ -44,7 +44,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | mouse drag | select; copied on release. Double-click: word, triple-click: line |
 | `F` | follow mode: jump to the end on every change; scrolling up pauses it |
 | `z` | jump-to-change mode (`JUMP`): on every change, scroll to the first changed place unless it is on screen |
-| `{` `}`, mouse back / forward | previous, next changed place |
+| `{` `}`, mouse forward / back | previous, next changed place |
 | `e` | edit in `$VISUAL` / `$EDITOR` (default `vi`) at the line being read (the last clicked line, else the top line); back at the same place on exit |
 | `r` | reload now |
 | `m` | browsing: show or hide an info strip with the row's permissions, owner, size, date and symlink target. Without the explorer, the same in one `ls -la` line |
@@ -70,7 +70,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
 | `D` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `D` again or `Esc` lists every file |
-| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines; `{` `}` or its arrows step through them. Markdown is shown as source while `d` is on. `scribe --diff DIR` starts here |
+| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines; `{` `}` or its arrows step through them, and past the first or last change the same step again goes on to the previous or next file, opened at its last or first change. Markdown is shown as source while `d` is on; with nothing changed, no file is shown. `scribe --diff DIR` starts here |
 | `/` `s` | content search (`/` in the explorer, `s` anywhere): the explorer lists only files containing the text, with a count; `j` `k` flip through them, each opened at its first match with `n` `N` set. Needs git; in `d` / `D` only changed files are searched. `Esc` ends it |
 
 Every other key acts on the file shown. A search stays when another file is shown.

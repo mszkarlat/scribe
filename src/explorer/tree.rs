@@ -409,6 +409,32 @@ impl FileTree {
         self.only.is_some()
     }
 
+    /// Every file `show_only` lists, in the tree's order, closed folders included; none when the
+    /// tree lists the disk.
+    pub fn listed_files(&self) -> Vec<PathBuf> {
+        let Some(only) = &self.only else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        // Depth first without recursion, as `build_rows`.
+        let mut stack: Vec<(&Path, usize)> = vec![(self.root.as_path(), 0)];
+        while let Some((dir, index)) = stack.last().copied() {
+            let entries = only.get(dir).map(Vec::as_slice).unwrap_or_default();
+            let Some(entry) = entries.get(index) else {
+                stack.pop();
+                continue;
+            };
+            let last = stack.len() - 1;
+            stack[last].1 += 1;
+            if entry.dir {
+                stack.push((entry.path.as_path(), 0));
+            } else {
+                out.push(entry.path.clone());
+            }
+        }
+        out
+    }
+
     /// Read the folders again (files added or removed since); open folders stay open while they
     /// exist.
     pub fn refresh(&mut self) {

@@ -451,6 +451,15 @@ impl Explorer {
         self.changes_wanted
     }
 
+    /// The listed file after `from` (`forward`) or before it, in the tree's order, closed folders
+    /// included; None past the last or first one, or when the tree lists the disk.
+    pub fn neighbour_file(&self, from: &Path, forward: bool) -> Option<PathBuf> {
+        let files = self.tree.listed_files();
+        let at = files.iter().position(|p| p == from)?;
+        let index = if forward { at + 1 } else { at.checked_sub(1)? };
+        files.get(index).cloned()
+    }
+
     /// How `path` (absolute) differs from HEAD; None when it does not, or the mode is off.
     pub fn change_of(&self, path: &Path) -> Option<&ChangedFile> {
         self.changes.as_ref()?.by_path.get(path)

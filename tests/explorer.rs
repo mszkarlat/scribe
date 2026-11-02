@@ -267,8 +267,14 @@ fn show_only_lists_the_given_files_and_their_folders_open() {
         "docs/deep/gone.md".to_string(),
     ]));
     assert_eq!(names(&mut t), ["docs"]);
+    // `{` / `}` go through every listed file in the tree's order, closed folders included.
+    assert_eq!(
+        t.listed_files(),
+        [f.path("docs/deep/gone.md"), f.path("docs/a.md")]
+    );
     t.show_only(None);
     assert!(names(&mut t).contains(&"file2.md".to_string()));
+    assert!(t.listed_files().is_empty());
 }
 
 // ---- the pane ----

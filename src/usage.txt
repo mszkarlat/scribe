@@ -30,7 +30,7 @@ usage: scribe [options] FILE
 
 keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
       o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
-      F follow mode, z jump-to-change mode, c copy the whole file, { / } (or the mouse's back / forward)
+      F follow mode, z jump-to-change mode, c copy the whole file, { / } (or the mouse's forward / back)
       previous/next change, e edit in $VISUAL / $EDITOR (default vi) at the line being read, r reload,
       ? help, q quit; drag with the mouse to select and copy. Lines changed on disk are marked in the
       left margin until Esc

@@ -479,10 +479,7 @@ pub fn run_viewer(
         session.viewer.queue_ignored();
         match session.viewer.initial_file() {
             Some(first) => session.show(first)?,
-            None => {
-                let empty = notice("this folder is empty");
-                session.viewer.open_notice(empty);
-            }
+            None => session.show_notice("this folder is empty"),
         }
         if start_in_diff {
             session.viewer.start_in_diff(Instant::now());
@@ -752,6 +749,10 @@ impl Session {
                 self.show(path)?;
                 Ok(Flow::Go { paint: true })
             }
+            Outcome::Notice(message) => {
+                self.show_notice(message);
+                Ok(Flow::Go { paint: true })
+            }
             Outcome::ListFiles => {
                 self.list_files();
                 Ok(Flow::Go { paint: true })
@@ -946,6 +947,16 @@ impl Session {
         }
         self.watch_shown();
         Ok(())
+    }
+
+    /// Browse mode: show a notice in place of the file. The position in the old one is
+    /// remembered and the watcher stops.
+    fn show_notice(&mut self, message: &str) {
+        self.remember_position();
+        self.shown_text = false;
+        self.opened_at = None;
+        self.viewer.open_notice(notice(message));
+        self.watch_shown();
     }
 
     fn saved_position(&mut self, file: &Path, now: Instant) -> Option<SavedPosition> {
