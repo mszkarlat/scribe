@@ -17,7 +17,7 @@ use crate::style::theme;
 use super::files::{FileList, FileScope};
 use super::grep::GrepResult;
 use super::icons::icon_for;
-use super::status::{ChangeKind, ChangeList, ChangedFile};
+use super::status::{ChangeKind, ChangeList, ChangedFile, LineCount};
 use super::tree::{DiskFs, FileTree, RowKind, TreeRow};
 
 /// What a key or click in the explorer asks the viewer to do.
@@ -54,11 +54,14 @@ impl ExplorerAction {
     }
 }
 
-/// The shown file's changes, for the `d` banner: how many, and which one `{` / `}` last went to.
+/// The shown file's changes, for the `d` banner: how many, which one `{` / `}` last went to, and
+/// the lines they add and remove, from the file as shown (None when it is not diffed as text:
+/// the listing's count is used).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChangeCount {
     pub total: usize,
     pub current: Option<usize>,
+    pub lines: Option<LineCount>,
 }
 
 /// A listing handed to the caller to run. Setting `cancel` stops the work (the pane sets it when
@@ -89,6 +92,8 @@ pub enum Fetched {
 /// The `d` banner, and the arrows under it: a click on one steps through the document's changes.
 const DIFF_LABEL: &str = "File Diff";
 const ARROWS_GAP: usize = 2;
+/// Cells a header row's text keeps before the line counts after it are dropped.
+const HEADER_MIN_TEXT: usize = 6;
 
 /// A name as one row: control characters removed (ESC included), and line breaks and tabs,
 /// which `sanitise` keeps for documents, shown as `?`.
@@ -120,12 +125,43 @@ fn diff_banner(count: Option<ChangeCount>) -> String {
         Some(ChangeCount {
             total,
             current: Some(c),
+            ..
         }) => format!(" {DIFF_LABEL} ({}/{total})", c + 1),
         Some(ChangeCount {
             total,
             current: None,
+            ..
         }) => format!(" {DIFF_LABEL} ({total})"),
     }
+}
+
+/// " +12 -3": the lines added in the added colour, those removed in the deleted one.
+fn line_count_segments(lines: LineCount) -> Vec<Segment> {
+    vec![
+        seg(
+            format!(" +{}", group_thousands(lines.added)),
+            &theme::explorer_status(ChangeKind::A),
+        ),
+        seg(
+            format!(" -{}", group_thousands(lines.removed)),
+            &theme::explorer_status(ChangeKind::D),
+        ),
+    ]
+}
+
+/// A header row exactly `width` cells: `text` in `style`, then `tail` right after it. The text is
+/// cut to keep the tail; with too little room for both, the tail goes.
+fn header_line(text: &str, style: &Style, tail: Vec<Segment>, width: usize) -> Vec<Segment> {
+    let tail_width = segments_width(&tail);
+    let tail_fits = !tail.is_empty() && tail_width + HEADER_MIN_TEXT <= width;
+    let text_room = if tail_fits { width - tail_width } else { width };
+    let mut row = vec![seg(fit_text(text, text_room), style)];
+    if tail_fits {
+        row.extend(tail);
+    }
+    let pad = width.saturating_sub(segments_width(&row));
+    row.push(seg(" ".repeat(pad), style));
+    row
 }
 
 /// The arrows' labels: "↑ prev" / "↓ next" when they fit in `width`, else "↑" / "↓".
@@ -730,6 +766,36 @@ impl Explorer {
             .is_some_and(|c| !c.by_path.is_empty() && !c.partial)
     }
 
+    /// In `d`: the lines every listed file adds and removes, the shown file's from `count` (its
+    /// diff as shown, which follows edits the listing has not seen). None outside `d` and while
+    /// the banner is not shown.
+    fn total_lines(&self, shown: Option<&Path>, count: Option<ChangeCount>) -> Option<LineCount> {
+        if !self.shows_arrows() {
+            return None;
+        }
+        let changes = self.changes.as_ref()?;
+        let live = count.and_then(|c| c.lines);
+        let mut total = LineCount::default();
+        for (path, file) in &changes.by_path {
+            let lines = match live {
+                Some(live) if shown == Some(path.as_path()) => Some(live),
+                _ => file.lines,
+            };
+            if let Some(lines) = lines {
+                total = total.plus(lines);
+            }
+        }
+        Some(total)
+    }
+
+    /// The shown file's lines for the `d` banner: its diff as shown, else the listing's count.
+    fn shown_lines(&self, shown: Option<&Path>, count: Option<ChangeCount>) -> Option<LineCount> {
+        if let Some(lines) = count.and_then(|c| c.lines) {
+            return Some(lines);
+        }
+        self.change_of(shown?)?.lines
+    }
+
     /// Rows available for the tree under the header.
     fn visible(&self, height: usize) -> usize {
         height.saturating_sub(self.header_rows()).max(1)
@@ -926,14 +992,32 @@ impl Explorer {
             Some(name) => format!(" {}/", one_line(&name.to_string_lossy())),
             None => format!(" {}", one_line(&root.to_string_lossy())),
         };
-        let mut out = vec![line(&title, &theme::EXPLORER_HEADER)];
+        let title_tail = self
+            .total_lines(shown, count)
+            .map(line_count_segments)
+            .unwrap_or_default();
+        let mut out = vec![header_line(
+            &title,
+            &theme::EXPLORER_HEADER,
+            title_tail,
+            width,
+        )];
         if header >= 2 && height >= 2 {
-            let note = if self.shows_arrows() {
-                diff_banner(count)
+            if self.shows_arrows() {
+                let tail = self
+                    .shown_lines(shown, count)
+                    .map(line_count_segments)
+                    .unwrap_or_default();
+                out.push(header_line(
+                    &diff_banner(count),
+                    &theme::EXPLORER_NOTE,
+                    tail,
+                    width,
+                ));
             } else {
-                format!(" {}", self.filter_note())
-            };
-            out.push(line(&note, &theme::EXPLORER_NOTE));
+                let note = format!(" {}", self.filter_note());
+                out.push(line(&note, &theme::EXPLORER_NOTE));
+            }
         }
         if self.shows_arrows() && height >= 3 {
             out.push(line(&arrows_row(width), &theme::EXPLORER_NOTE));

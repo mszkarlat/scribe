@@ -229,7 +229,7 @@ sequenceDiagram
     U->>V: press d
     V->>V: explorer.request_changes, ticket
     V-->>L: queue Job Changes
-    L->>G: git status with filters cleared
+    L->>G: git status and diff --numstat, filters cleared
     G-->>L: Event Changes with ticket
     L->>V: take_changes
     V->>V: check ticket is still current
@@ -291,7 +291,7 @@ What can be hostile, and where scribe stops it.
 |---|---|---|
 | document text, file and folder names, git and command output | C0 controls (except `\n` and `\t`), DEL, C1 codes, bidi overrides and isolates, and the Kitty placeholder character removed before layout or status rendering | `style::text::sanitise` |
 | paths git prints (a crafted index) | accepted only when non-empty and every path component is a plain name (rejecting `..`, `.`, and a leading `/`) | `explorer::files::is_inside` |
-| the browsed repository's git config | `--no-optional-locks`, `core.fsmonitor=false`, `GIT_NO_LAZY_FETCH=1`, and repo-redirecting variables cleared; every configured filter driver blanked for `git status` | `explorer::files::safe_git`, `explorer::status` |
+| the browsed repository's git config | `--no-optional-locks`, `core.fsmonitor=false`, `GIT_NO_LAZY_FETCH=1`, and repo-redirecting variables cleared; every configured filter driver blanked for `git status` and `git diff --numstat`, which also runs no external diff or textconv | `explorer::files::safe_git`, `explorer::status` |
 | bytes from the terminal | terminal replies separated from keys; pastes capped at 64 KB and held sequences at 4 KB or 500 ms, with trailing bytes skipped to their terminator | `term::input::KeyDecoder` |
 | links in a document | web and mailto links rebuilt from parsed parts (mailto fields allowlisted); local paths resolved through symlinks and restricted to document and image extensions | `nav::links` |
 | FIFOs, devices and huge files | in the viewer, checked by `stat`, opened with `O_NONBLOCK`, re-checked with `fstat`, and capped (2 MB for browse previews; CLI file arguments still allow `<(cmd)` pipes) | `document::read::read_regular` |

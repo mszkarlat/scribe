@@ -1,8 +1,12 @@
-// What differs from HEAD (`d` / `D`): `git status` read as changes against HEAD, and a file as
-// HEAD has it.
+// What differs from HEAD (`d` / `D`): `git status` read as changes against HEAD, each with the
+// lines it adds and removes, and a file as HEAD has it.
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::document::read::{Regular, read_regular};
+use crate::nav::diff::split_lines;
 
 use super::files::{
     FILE_LIMIT, ListError, MAX_GIT_STDERR, is_inside, read_capped_text, reap, run_git, safe_git,
@@ -36,6 +40,25 @@ pub struct ChangedFile {
     /// Its path in HEAD, relative to the repo root (for `git show HEAD:<path>`); None when HEAD
     /// has none.
     pub head_path: Option<String>,
+    /// The lines it adds and removes against HEAD; None when not counted (a binary file, or a new
+    /// one past the reading limits).
+    pub lines: Option<LineCount>,
+}
+
+/// Lines added and removed against HEAD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineCount {
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl LineCount {
+    pub fn plus(self, other: LineCount) -> LineCount {
+        LineCount {
+            added: self.added + other.added,
+            removed: self.removed + other.removed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +71,12 @@ pub struct ChangeList {
 
 /// The largest file read from HEAD; past it the read fails and the caller says so.
 const HEAD_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// New files git does not track are counted from disk: each at most this large, and together at
+/// most `NEW_FILES_MAX_BYTES`; past either they are not counted.
+const NEW_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const NEW_FILES_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// A file with a NUL in its first bytes is binary: it has no lines to count.
+const BINARY_SNIFF_BYTES: usize = 8000;
 
 /// What differs from HEAD under `root`; None when `root` is not in a git work tree. Submodules are
 /// left out, and git takes no optional lock, so listing never writes `.git/index`.
@@ -61,15 +90,8 @@ pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeLi
         .first()
         .map(|p| p.trim_end_matches('\n').to_string())
         .unwrap_or_default();
-    // `git status` runs a clean filter on a file whose timestamp changed: a browsed repository's
-    // own config must not run a program, so every filter it names is set to nothing.
-    let mut args: Vec<String> = Vec::new();
-    for name in filter_names(root, cancel)? {
-        for part in ["clean=", "smudge=", "process=", "required=false"] {
-            args.push("-c".into());
-            args.push(format!("filter.{name}.{part}"));
-        }
-    }
+    let blank_filters = blank_filter_args(root, cancel)?;
+    let mut args = blank_filters.clone();
     args.extend(
         [
             "status",
@@ -86,10 +108,152 @@ pub fn changed_files(root: &Path, cancel: &AtomicBool) -> Result<Option<ChangeLi
     let Some(status) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
         return Ok(None);
     };
+    let files = parse_status(&status.entries, &prefix);
+    let tracked = tracked_line_counts(root, &blank_filters, cancel)?;
+    let files = with_line_counts(files, &tracked, &prefix, root, cancel)?;
     Ok(Some(ChangeList {
-        files: parse_status(&status.entries, &prefix),
+        files,
         partial: status.partial,
     }))
+}
+
+/// `-c` settings that set every filter driver git's config names to nothing. `git status` and
+/// `git diff` run a clean filter on a file whose timestamp changed: a browsed repository's own
+/// config must not run a program.
+fn blank_filter_args(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
+    let mut args: Vec<String> = Vec::new();
+    for name in filter_names(root, cancel)? {
+        for part in ["clean=", "smudge=", "process=", "required=false"] {
+            args.push("-c".into());
+            args.push(format!("filter.{name}.{part}"));
+        }
+    }
+    Ok(args)
+}
+
+/// The lines each tracked file under `root` adds and removes against HEAD, by repo-relative path
+/// (`git diff --numstat`); none before the first commit. No diff driver, external diff or
+/// textconv the repository configures is run.
+fn tracked_line_counts(
+    root: &Path,
+    blank_filters: &[String],
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, LineCount>, ListError> {
+    // Exit 1: HEAD is unborn (no commit yet), so nothing is tracked against it.
+    let head = run_git(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD"],
+        1,
+        cancel,
+        &[0, 1],
+    )?;
+    if head.is_none_or(|run| run.code != 0) {
+        return Ok(HashMap::new());
+    }
+    let mut args = blank_filters.to_vec();
+    args.extend(
+        [
+            "diff",
+            "HEAD",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--ignore-submodules=all",
+            "--",
+            ".",
+        ]
+        .map(String::from),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Some(run) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
+        return Err(ListError::Git("git diff found no repository".into()));
+    };
+    Ok(parse_numstat(&run.entries))
+}
+
+/// `git diff --numstat -z` entries ("added\tremoved\tpath"; a rename has an empty path, then its
+/// old and new paths as entries of their own) as counts by repo-relative path, a rename by its
+/// new one. A binary file ("-\t-") has no count.
+fn parse_numstat(entries: &[String]) -> HashMap<String, LineCount> {
+    let mut counts = HashMap::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let entry = &entries[i];
+        i += 1;
+        let mut fields = entry.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            // Cut off by the listing limit before its new path.
+            let Some(new_path) = entries.get(i + 1) else {
+                break;
+            };
+            i += 2;
+            new_path.clone()
+        } else {
+            path.to_string()
+        };
+        let (Ok(added), Ok(removed)) = (added.parse(), removed.parse()) else {
+            continue;
+        };
+        counts.insert(path, LineCount { added, removed });
+    }
+    counts
+}
+
+/// The changes with their line counts: from `tracked` (by repo path), else, for a new file git
+/// does not track yet, its lines read from disk.
+fn with_line_counts(
+    files: Vec<ChangedFile>,
+    tracked: &HashMap<String, LineCount>,
+    prefix: &str,
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<ChangedFile>, ListError> {
+    let mut budget = NEW_FILES_MAX_BYTES;
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ListError::Cancelled);
+        }
+        let lines = match tracked.get(&format!("{prefix}{}", file.path)) {
+            Some(count) => Some(*count),
+            None if file.kind == ChangeKind::A => {
+                new_file_lines(&root.join(&file.path), &mut budget)
+            }
+            None => None,
+        };
+        out.push(ChangedFile { lines, ..file });
+    }
+    Ok(out)
+}
+
+/// A new file's lines, all added: read from disk only when it is a regular, non-binary file within
+/// the limits, its size taken from `budget`. Not counted otherwise: it is left out of the totals,
+/// as git leaves out a binary file.
+fn new_file_lines(path: &Path, budget: &mut u64) -> Option<LineCount> {
+    if *budget == 0 {
+        return None;
+    }
+    let max = NEW_FILE_MAX_BYTES.min(*budget);
+    let Ok(Regular::Text { source, size }) = read_regular(path, max) else {
+        return None;
+    };
+    *budget = budget.saturating_sub(size);
+    let sniff = &source.as_bytes()[..source.len().min(BINARY_SNIFF_BYTES)];
+    if sniff.contains(&0) {
+        return None;
+    }
+    Some(LineCount {
+        added: split_lines(&source).len(),
+        removed: 0,
+    })
 }
 
 /// The filter drivers git's config names (`filter.<name>.<setting>`), from every config file
@@ -200,6 +364,7 @@ pub fn parse_status(entries: &[String], prefix: &str) -> Vec<ChangedFile> {
             path: path.to_string(),
             kind,
             head_path,
+            lines: None,
         };
         // Deleted from the index but still on disk (`git rm --cached`): listed again as untracked.
         if let Some(earlier) = by_path.get_mut(path)
@@ -309,6 +474,32 @@ mod tests {
     }
 
     #[test]
+    fn numstat_counts_by_path_a_rename_by_its_new_path_and_binary_uncounted() {
+        let counts = parse_numstat(&entries(&[
+            "3\t1\tdocs/a.md",
+            "2\t0\t",
+            "docs/old.md",
+            "docs/new.md",
+            "-\t-\tlogo.png",
+        ]));
+        assert_eq!(
+            counts.get("docs/a.md"),
+            Some(&LineCount {
+                added: 3,
+                removed: 1
+            })
+        );
+        assert_eq!(
+            counts.get("docs/new.md"),
+            Some(&LineCount {
+                added: 2,
+                removed: 0
+            })
+        );
+        assert_eq!(counts.len(), 2);
+    }
+
+    #[test]
     fn filter_names_come_from_their_keys() {
         assert_eq!(
             parse_filter_names(&entries(&[
@@ -344,7 +535,7 @@ mod tests {
             assert!(ok, "{args:?}");
         };
         std::fs::write(dir.join("f.txt"), "a\n").unwrap();
-        std::fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+        std::fs::write(dir.join(".gitattributes"), "* filter=evil diff=evil\n").unwrap();
         git(&["init", "-q"]);
         git(&["add", "."]);
         git(&["commit", "-qm", "x"]);
@@ -359,11 +550,68 @@ mod tests {
             "filter.evil.clean",
             &format!("touch {}; cat", marker.display()),
         ]);
-        // Same content, a newer timestamp: git must look at the file again.
+        // The line counts' `git diff` must not run the repository's diff drivers either.
+        for setting in ["diff.evil.command", "diff.evil.textconv", "diff.external"] {
+            git(&[
+                "config",
+                setting,
+                &format!("touch {}; cat", marker.display()),
+            ]);
+        }
+        // Same content, a newer timestamp: git must look at the file again. A change to diff.
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(dir.join("f.txt"), "a\n").unwrap();
-        changed_files(&dir, &AtomicBool::new(false)).unwrap();
-        assert!(!marker.exists(), "a filter ran");
+        std::fs::write(dir.join(".gitattributes"), "* filter=evil diff=evil\n#\n").unwrap();
+        let list = changed_files(&dir, &AtomicBool::new(false)).unwrap();
+        assert!(!marker.exists(), "a filter or diff driver ran");
+        assert!(list.is_some_and(|l| l.files.iter().any(|f| f.lines.is_some())));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changes_carry_the_lines_they_add_and_remove() {
+        let dir = std::env::temp_dir().join(format!("scribe-numstat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        std::fs::write(dir.join("edited.md"), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.join("gone.md"), "x\ny\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        std::fs::write(dir.join("edited.md"), "a\nB\nc\nd\n").unwrap();
+        std::fs::remove_file(dir.join("gone.md")).unwrap();
+        std::fs::write(dir.join("new.md"), "1\n2\n3\n").unwrap();
+        std::fs::write(dir.join("blob.bin"), b"\0\x01").unwrap();
+        let list = changed_files(&dir, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let got: Vec<(&str, Option<LineCount>)> = list
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.lines))
+            .collect();
+        let count = |added, removed| Some(LineCount { added, removed });
+        assert_eq!(
+            got,
+            [
+                ("blob.bin", None),
+                ("edited.md", count(2, 1)),
+                ("gone.md", count(0, 2)),
+                ("new.md", count(3, 0)),
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

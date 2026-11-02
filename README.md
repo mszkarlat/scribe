@@ -70,7 +70,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
 | `D` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `D` again or `Esc` lists every file |
-| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The "File Diff" banner counts the changes; `{` `}` or its arrows step through them. Markdown is shown as source while `d` is on. `scribe --diff DIR` starts here |
+| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines; `{` `}` or its arrows step through them. Markdown is shown as source while `d` is on. `scribe --diff DIR` starts here |
 | `/` `s` | content search (`/` in the explorer, `s` anywhere): the explorer lists only files containing the text, with a count; `j` `k` flip through them, each opened at its first match with `n` `N` set. Needs git; in `d` / `D` only changed files are searched. `Esc` ends it |
 
 Every other key acts on the file shown. A search stays when another file is shown.

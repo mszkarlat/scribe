@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::document::{Block, Doc, parse_code};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
-use crate::explorer::status::{ChangeKind, ChangeList};
+use crate::explorer::status::{ChangeKind, ChangeList, LineCount};
 use crate::layout::Line;
 use crate::nav::changes::NoMarks;
 use crate::nav::diff::{diff_lines, split_lines};
@@ -216,13 +216,29 @@ impl Viewer {
             return Some(ChangeCount {
                 total: marks.targets.len(),
                 current: self.change_current,
+                lines: self.shown_lines(),
             });
         }
         // No marks: the file is as HEAD has it, or its diff is still being read.
         (self.no_marks == NoMarks::SameAsHead).then_some(ChangeCount {
             total: 0,
             current: None,
+            lines: self.shown_lines(),
         })
+    }
+
+    /// The lines the file shown adds and removes against HEAD, from its hunks; None when it is not
+    /// diffed as text (a notice, or a deleted file shown from HEAD).
+    fn shown_lines(&self) -> Option<LineCount> {
+        if self.git.shown_notice || self.git.base.is_none() {
+            return None;
+        }
+        let mut lines = LineCount::default();
+        for hunk in self.changes.iter().flatten() {
+            lines.added += hunk.new_count;
+            lines.removed += hunk.old_count;
+        }
+        Some(lines)
     }
 
     // ---- `d` and `D` ----

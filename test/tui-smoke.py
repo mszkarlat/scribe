@@ -1073,6 +1073,9 @@ if section('git'):
     old, new = row_of('OLDLINE'), row_of('NEWLINE')
     checks['git: d shows the removed line just above its replacement'] = 'doc.md' in fr[-1] and old >= 0 and new == old + 1
     checks['git: d marks the removed line - and the new one +'] = old >= 0 and '-' in fr[old].split('│')[-1][:2] and '+' in fr[new].split('│')[-1][:2]
+    # doc.md 1 for 1, added.md (untracked) 1 new, gone.md 1 removed
+    checks['git: d totals the lines added and removed beside the folder name'] = 'gitrepo/ +2 -2' in fr[0]
+    checks['git: d shows the shown file\'s lines beside File Diff'] = any('File Diff (1) +1 -1' in r for r in fr)
     checks['git: d shows markdown as source (the # stays)'] = row_of('# Doc') >= 0
     key(b'}', 0.3)
     checks['git: } steps to the change'] = 'change 1/1' in screen_rows()[-1]
@@ -1080,6 +1083,7 @@ if section('git'):
         if 'gone.md' in screen_rows()[-1]: break
         key(b'j', 0.6)
     checks['git: a deleted file is shown from HEAD'] = row_of('GONE-FILE') >= 0
+    checks['git: a deleted file\'s lines come from the listing'] = any('File Diff (0) +0 -1' in r for r in screen_rows())
     key(b'r', 0.6)
     checks['git: r keeps a deleted file shown from HEAD, no failure'] = row_of('GONE-FILE') >= 0 and 'failed' not in screen_rows()[-1]
     key(b'\t', 0.2); key(b'e', 0.3)
