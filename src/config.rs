@@ -75,7 +75,7 @@ pub const SETTINGS: [&str; 10] = [
 ];
 
 /// Keys with a name, as the key decoder names them; any other key is one printable character.
-const NAMED_KEYS: [&str; 13] = [
+const NAMED_KEYS: [&str; 15] = [
     "up",
     "down",
     "left",
@@ -89,6 +89,9 @@ const NAMED_KEYS: [&str; 13] = [
     "enter",
     "tab",
     "backspace",
+    // The mouse's back / forward buttons.
+    "back",
+    "forward",
 ];
 
 /// What `scribe --config` writes when there is no config file: every setting, commented out at

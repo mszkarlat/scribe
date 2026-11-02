@@ -94,7 +94,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F", "follow mode: jump to the end on every change"),
             ("z", "jump mode: scroll to the change on every change"),
-            ("{ }", "previous / next change (the current one on grey)"),
+            (
+                "{ }, mouse back/fwd",
+                "previous / next change (the current one on grey)",
+            ),
             ("r", "reload the file"),
         ],
     ),
@@ -1182,8 +1185,8 @@ impl Viewer {
             }
             "F" => self.toggle_follow(now),
             "z" => self.toggle_jump(now),
-            "}" => self.step_change(true, now),
-            "{" => self.step_change(false, now),
+            "}" | "forward" => self.step_change(true, now),
+            "{" | "back" => self.step_change(false, now),
             "r" => Outcome::Reload,
             "e" => {
                 // Shown as HEAD has it: the editor would make a new file, hidden behind HEAD's copy.

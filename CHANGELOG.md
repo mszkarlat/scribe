@@ -6,7 +6,7 @@ First release: a terminal markdown reader, one Rust binary with nothing to insta
 
 - **Reading:** framed code blocks; mermaid diagrams as Kitty images, text listings elsewhere; search with numbered results, outline, link hints, no-wrap mode, mouse selection and copy, `c` to copy the whole file; remembered positions; `e` hands off to `$EDITOR`.
 - **Any file:** non-markdown files are shown whole as code, highlighted in some 200 languages, however large, on a thread of their own.
-- **Live reload:** changes flash green and leave margin markers; follow (`F`) and jump-to-change (`z`) modes; `{` `}` step through changes.
+- **Live reload:** changes flash green and leave margin markers; follow (`F`) and jump-to-change (`z`) modes; `{` `}` (or the mouse's back / forward buttons) step through changes.
 - **Browse a folder:** `scribe DIR` shows an explorer beside the file; find by name (`o` / `p`), content search (`/` / `s`, through `git grep`), `cd` with `l` / `h`, an info strip (`m`), Nerd Font icons, gitignored files greyed.
 - **Review changes:** `D` lists only the files that differ from `HEAD`; `d` also shows the file as a diff against `HEAD`, removed lines back in red, with lines added and removed for the shown file and for all changes; `scribe --diff DIR` starts there.
 - **Commands:** `!` runs a shell command in the folder under the cursor with `$f` set to its path.

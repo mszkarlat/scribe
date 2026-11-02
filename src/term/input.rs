@@ -516,9 +516,9 @@ pub fn decode_mouse(b: u32, x: u16, y: u16, release: bool) -> Option<Key> {
         ctrl: b & 16 != 0,
     };
     let button = (b & 3) as u8;
-    // Buttons 8-11 (back / forward): not used.
+    // Buttons 8-11: back (8) and forward (9) are keys, acting on the press only.
     if b & 128 != 0 {
-        return None;
+        return extra_button(button, b & 32 != 0 || release, mods);
     }
     if b & 64 != 0 {
         if release {
@@ -563,6 +563,24 @@ pub fn decode_mouse(b: u32, x: u16, y: u16, release: bool) -> Option<Key> {
         x,
         y,
         mods,
+    })
+}
+
+/// The mouse's back / forward button as the key `back` / `forward`; its release, a drag with it
+/// held, and buttons 10-11 are not used.
+fn extra_button(button: u8, release_or_drag: bool, mods: Mods) -> Option<Key> {
+    if release_or_drag {
+        return None;
+    }
+    let name = match button {
+        0 => "back",
+        1 => "forward",
+        _ => return None,
+    };
+    Some(Key::Key {
+        name: name.to_string(),
+        ctrl: mods.ctrl,
+        alt: mods.alt,
     })
 }
 
@@ -666,6 +684,11 @@ mod tests {
                 y: 4,
                 mods: Mods::default()
             }]
+        );
+        // Back / forward are keys on the press; their release and a drag with one held are not.
+        assert_eq!(
+            decode("\x1b[<128;3;4M\x1b[<128;3;4m\x1b[<129;3;4M\x1b[<160;3;4M"),
+            [Key::named("back"), Key::named("forward")]
         );
         let mut d = KeyDecoder::default();
         let bytes = "é".as_bytes();

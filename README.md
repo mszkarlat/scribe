@@ -44,7 +44,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | mouse drag | select; copied on release. Double-click: word, triple-click: line |
 | `F` | follow mode: jump to the end on every change; scrolling up pauses it |
 | `z` | jump-to-change mode (`JUMP`): on every change, scroll to the first changed place unless it is on screen |
-| `{` `}` | previous, next changed place |
+| `{` `}`, mouse back / forward | previous, next changed place |
 | `e` | edit in `$VISUAL` / `$EDITOR` (default `vi`) at the line being read (the last clicked line, else the top line); back at the same place on exit |
 | `r` | reload now |
 | `m` | browsing: show or hide an info strip with the row's permissions, owner, size, date and symlink target. Without the explorer, the same in one `ls -la` line |
@@ -120,7 +120,7 @@ x = "q"              # x quits
 space = "J"          # space scrolls half a page
 ```
 
-A flag can only turn a preference off. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`; remaps apply outside prompts, `q` keeps working, and Ctrl, Alt and digits are never remapped. An unknown setting or a wrong type stops scribe with the reason (exit status 2).
+A flag can only turn a preference off. In `[keys]` a key is one character, `space`, or one of `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `escape`, `enter`, `tab`, `backspace`, `back`, `forward` (the mouse's side buttons); remaps apply outside prompts, `q` keeps working, and Ctrl, Alt and digits are never remapped. An unknown setting or a wrong type stops scribe with the reason (exit status 2).
 
 ## Performance
 
