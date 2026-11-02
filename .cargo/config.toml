@@ -1,0 +1,3 @@
+[alias]
+# Build and install this checkout's binary over the current one.
+i = "install --path . --force"
