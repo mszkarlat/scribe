@@ -9,7 +9,10 @@ jobs:
       # Both systems report, even when one fails.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Linux on every push. GitHub's macOS runners are often short, and a
+        # job that waits too long fails without running, so macOS runs only
+        # on pull requests and release tags, where a re-run is cheap.
+        os: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')) && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
