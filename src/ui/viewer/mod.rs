@@ -2404,6 +2404,7 @@ fn overlay_row(under: &[Segment], over: &[Segment], left: usize, width: usize) -
 mod tests {
     use super::*;
     use crate::document::parse_markdown;
+    use crate::explorer::test_repo::{temp_repo, test_commit};
 
     fn viewer(lines: usize) -> Viewer {
         let source: String = (0..lines).map(|i| format!("Paragraph {i}.\n\n")).collect();
@@ -2422,27 +2423,6 @@ mod tests {
         row.iter().map(|s| s.text.as_str()).collect()
     }
 
-    /// A real repo for the `B` tests: `git` runs in it with a fixed author, no signing.
-    fn temp_repo(tag: &str) -> (PathBuf, impl Fn(&[&str])) {
-        let root = std::env::temp_dir().join(format!("scribe-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let dir = root.clone();
-        let git = move |args: &[&str]| {
-            let ok = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
-        (root, git)
-    }
-
     /// The commits job `B` queued: its generation.
     fn commits_generation(v: &mut Viewer) -> u64 {
         v.take_jobs()
@@ -2456,7 +2436,6 @@ mod tests {
 
     #[test]
     fn a_file_listing_never_lands_in_the_commit_box() {
-        use crate::explorer::commits::Commit;
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::pane::Explorer;
         let (root, _git) = temp_repo("commit-box");
@@ -2471,15 +2450,10 @@ mod tests {
         v.handle(&Key::named("B"), now);
         assert!(v.request_files().is_none(), "the commit box lists no files");
         let generation = commits_generation(&mut v);
-        let commit = |c: char, subject: &str| Commit {
-            hash: c.to_string().repeat(40),
-            when: "now".into(),
-            subject: subject.into(),
-        };
         let commits = vec![
-            commit('a', "alpha"),
-            commit('b', "bravo"),
-            commit('c', "charlie"),
+            test_commit('a', "alpha"),
+            test_commit('b', "bravo"),
+            test_commit('c', "charlie"),
         ];
         v.take_commits(generation, Ok(Some(commits)), now);
         let files = FileList {
@@ -2540,6 +2514,13 @@ mod tests {
         };
         // Shown again, so the run loop reads it from the picked commit.
         assert_eq!(list_changes(&mut v), Some(Outcome::Select(g.clone())));
+        // As the run loop's `show_with` opens it, read from the picked commit.
+        v.open(
+            g.clone(),
+            crate::explorer::load::notice("as committed"),
+            None,
+            now,
+        );
         // Listed again (the folder watcher, `r`): the file stays where it is scrolled to.
         v.refresh_explorer();
         assert_eq!(list_changes(&mut v), Some(Outcome::Paint));

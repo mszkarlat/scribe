@@ -162,26 +162,7 @@ fn changes_since(
     tracked: &HashMap<String, Option<LineCount>>,
     cancel: &AtomicBool,
 ) -> Result<(Vec<ChangedFile>, bool), ListError> {
-    let mut args = blank_filters.to_vec();
-    args.extend(
-        [
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "-z",
-            "-M",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-relative",
-            "--ignore-submodules=all",
-            hash,
-            "--",
-            ".",
-        ]
-        .map(String::from),
-    );
+    let args = diff_args(blank_filters, hash, &["--raw", "--no-abbrev"]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let diff = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
     let untracked_args = [
@@ -234,10 +215,11 @@ fn drop_touched_binaries(
     for chunk in binary.chunks(HASH_CHUNK) {
         let mut args = vec!["hash-object", "--no-filters", "--"];
         args.extend_from_slice(chunk);
-        // Exit 128: a file went away or cannot be read (see above).
-        let Some(run) = run_git(root, &args, 1, cancel, &[0])? else {
+        let run = run_git_in_repo(root, &args, 1, cancel, &[0, 128])?;
+        // A file went away or cannot be read (see above).
+        if run.code == 128 {
             continue;
-        };
+        }
         // One hash per line, in the order of the paths.
         let on_disk = run.entries.concat();
         for (path, blob) in chunk.iter().zip(on_disk.lines()) {
@@ -304,28 +286,35 @@ fn tracked_line_counts(
         // HEAD is unborn (no commit yet): nothing is tracked against it.
         return Ok(HashMap::new());
     }
+    let args = diff_args(blank_filters, rev, &["--numstat"]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
+    Ok(parse_numstat(&run.entries))
+}
+
+/// `git diff <rev>` under `root` in `format` (`--numstat`, `--raw`), the safe way: every filter
+/// driver blanked, no diff driver, external diff or textconv run, and the index not refreshed
+/// (that writes `.git/index`, which runs a hook). Repo-relative paths, renames found, submodules
+/// left out.
+fn diff_args(blank_filters: &[String], rev: &str, format: &[&str]) -> Vec<String> {
     let mut args = blank_filters.to_vec();
+    args.extend(["-c", "diff.autoRefreshIndex=false", "diff"].map(String::from));
+    args.extend(format.iter().map(|f| f.to_string()));
     args.extend(
         [
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "diff",
-            rev,
-            "--numstat",
             "-z",
             "-M",
             "--no-ext-diff",
             "--no-textconv",
             "--no-relative",
             "--ignore-submodules=all",
+            rev,
             "--",
             ".",
         ]
         .map(String::from),
     );
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
-    Ok(parse_numstat(&run.entries))
+    args
 }
 
 /// `git diff --numstat -z` entries ("added\tremoved\tpath"; a rename has an empty path, then its
@@ -416,9 +405,7 @@ fn new_file_lines(path: &Path, budget: &mut u64) -> Option<LineCount> {
 fn filter_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
     let args = ["config", "-z", "--name-only", "--get-regexp", "^filter\\."];
     // Exit 1: no filter is configured.
-    let Some(run) = run_git(root, &args, FILE_LIMIT, cancel, &[0, 1])? else {
-        return Ok(Vec::new());
-    };
+    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0, 1])?;
     Ok(parse_filter_names(&run.entries))
 }
 
@@ -669,7 +656,7 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::explorer::test_repo::{temp_repo, test_commit};
 
     fn entries(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -733,27 +720,7 @@ mod tests {
 
     #[test]
     fn a_browsed_repository_cannot_run_its_filters_through_status() {
-        let dir = std::env::temp_dir().join(format!("scribe-filter-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("filter");
         std::fs::write(dir.join("f.txt"), "a\n").unwrap();
         std::fs::write(dir.join(".gitattributes"), "* filter=evil diff=evil\n").unwrap();
         git(&["init", "-q"]);
@@ -790,21 +757,7 @@ mod tests {
 
     #[test]
     fn changes_carry_the_lines_they_add_and_remove() {
-        let dir = std::env::temp_dir().join(format!("scribe-numstat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("numstat");
         std::fs::write(dir.join("edited.md"), "a\nb\nc\n").unwrap();
         std::fs::write(dir.join("gone.md"), "x\ny\n").unwrap();
         git(&["init", "-q"]);
@@ -898,21 +851,7 @@ mod tests {
 
     #[test]
     fn lists_and_reads_what_changed_since_an_older_commit() {
-        let dir = std::env::temp_dir().join(format!("scribe-since-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("since");
         std::fs::write(dir.join("edited.md"), "a\nb\n").unwrap();
         std::fs::write(dir.join("gone.md"), "x\n").unwrap();
         git(&["init", "-q"]);
@@ -958,21 +897,7 @@ mod tests {
 
     #[test]
     fn listing_never_writes_the_index_or_runs_a_hook() {
-        let dir = std::env::temp_dir().join(format!("scribe-hook-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("hook");
         std::fs::write(dir.join("same.md"), "a\n").unwrap();
         git(&["init", "-q"]);
         git(&["add", "."]);
@@ -1014,21 +939,8 @@ mod tests {
 
     #[test]
     fn a_binary_file_only_touched_since_a_commit_is_not_a_change() {
-        let dir = std::env::temp_dir().join(format!("scribe-touched-bin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (dir, git) = temp_repo("touched-bin");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
         // A name that would be a pattern if git read it as one.
         let touched = "sub/logo[1]*.png";
         std::fs::write(dir.join(touched), b"\x00png").unwrap();
@@ -1079,24 +991,12 @@ mod tests {
 
     #[test]
     fn a_commit_gone_from_the_repository_and_an_empty_one_say_so() {
-        let dir = std::env::temp_dir().join(format!("scribe-gone-commit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let ok = Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(&dir)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
+        let (dir, git) = temp_repo("gone-commit");
+        git(&["init", "-q"]);
         let cancel = AtomicBool::new(false);
         let commits = crate::explorer::commits::recent_commits(&dir, &cancel);
         assert!(matches!(commits, Err(ListError::Git(m)) if m == "no commits yet"));
-        let gone = Commit {
-            hash: "0".repeat(39) + "1",
-            when: String::new(),
-            subject: String::new(),
-        };
+        let gone = test_commit('1', "gone");
         let listed = changed_files(&dir, Some(&gone), &cancel);
         assert!(
             matches!(listed, Err(ListError::Git(m)) if m.contains("no longer in the repository"))
@@ -1106,21 +1006,7 @@ mod tests {
 
     #[test]
     fn git_failing_in_a_repository_says_why_rather_than_no_repository() {
-        let dir = std::env::temp_dir().join(format!("scribe-unreadable-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("unreadable");
         let file = dir.join("u.md");
         std::fs::write(&file, "a\n").unwrap();
         git(&["init", "-q"]);
@@ -1143,19 +1029,7 @@ mod tests {
 
     #[test]
     fn a_filter_driver_that_cannot_be_switched_off_stops_the_listing() {
-        let dir = std::env::temp_dir().join(format!("scribe-eqfilter-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
-        };
+        let (dir, git) = temp_repo("eqfilter");
         git(&["init", "-q"]);
         git(&["config", "filter.a=b.clean", "cat"]);
         let result = changed_files(&dir, None, &AtomicBool::new(false));

@@ -10,5 +10,7 @@ pub mod load;
 pub mod meta;
 pub mod pane;
 pub mod status;
+#[cfg(test)]
+pub mod test_repo;
 pub mod tree;
 pub mod watch;

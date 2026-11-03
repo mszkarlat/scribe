@@ -438,8 +438,8 @@ fn run(
         entries.push(String::from_utf8_lossy(&rest).into_owned());
     }
     let code = status.code();
-    // 128: not a git work tree (or one git will not read).
-    if code == Some(128) {
+    // 128: not a git work tree (or one git will not read), unless the caller reads it itself.
+    if code == Some(128) && !accept.contains(&128) {
         let message = match stderr_text.trim() {
             "" => "exit 128".to_string(),
             text => text.to_string(),

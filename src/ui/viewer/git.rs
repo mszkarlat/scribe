@@ -1,7 +1,8 @@
 // Browse mode's views from git: `d` (only the changed files listed, the file shown marked against
-// HEAD with its removed lines put back), `D` (only the changed files, each shown whole), `B` (both
-// against an older commit than HEAD) and the content search (`s`, `/` in the explorer). Listings run on the run loop's threads: the viewer
-// queues a `Job` carrying the explorer's ticket, and takes the result back.
+// the base with its removed lines put back), `D` (only the changed files, each shown whole), `B`
+// (the base: HEAD, or an older commit picked) and the content search (`s`, `/` in the explorer).
+// Listings run on the run loop's threads: the viewer queues a `Job` carrying the explorer's
+// ticket, and takes the result back.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,11 +25,11 @@ use super::{MARGIN, Mode, NOTE_MS, Outcome, Viewer, one_line};
 /// The content search runs once typing pauses this long, with at least this much typed.
 const GREP_DEBOUNCE: Duration = Duration::from_millis(150);
 const GREP_MIN_CHARS: usize = 2;
-/// A HEAD copy with a NUL in its first bytes is binary: there is nothing to line up against.
+/// A base copy with a NUL in its first bytes is binary: there is nothing to line up against.
 const BINARY_SNIFF_BYTES: usize = 8000;
 
 /// Work for the run loop to do on a thread; its result goes back through `take_changes`,
-/// `take_grep` or `take_base` with the same ticket or generation.
+/// `take_grep`, `take_base` or `take_commits` with the same ticket or generation.
 pub enum Job {
     /// What git ignores in the browsed folder (greyed in the explorer).
     Ignored { ticket: Ticket, root: PathBuf },
@@ -79,18 +80,19 @@ pub(crate) enum SearchTarget {
 
 #[derive(Default)]
 pub(crate) struct GitState {
-    /// `d`: markers measure the file shown against HEAD rather than against the last render.
+    /// `d`: markers measure the file shown against the base rather than against the last render.
     pub head_marks: bool,
     /// `B`: `d` / `D` compare against this commit rather than HEAD (None).
     pub since: Option<Commit>,
-    /// `since` changed: the next listing reads a deleted file shown again, from the new base;
-    /// cleared once a file is shown, as that read is against the new base already.
-    pub(super) reread_deleted: bool,
+    /// What `since` was when the file shown opened: a deleted file is read from it, so it is read
+    /// again once `since` is another.
+    pub(super) shown_from: Option<Commit>,
     /// Bumped by every listing of the commits for `B`, so only the newest lands.
     commits_generation: u64,
     /// Set to stop the running listing of the commits (its box closed or opened again).
     commits_cancel: Option<Arc<AtomicBool>>,
-    /// The file shown as HEAD has it ("" when HEAD has none); None while not read, and outside `d`.
+    /// The file shown as the base has it ("" when it has none); None while not read, and outside
+    /// `d`.
     pub base: Option<String>,
     /// Bumped by every read of `base`, so only the newest lands.
     base_generation: u64,
@@ -98,7 +100,7 @@ pub(crate) struct GitState {
     pub removed_at: Option<HashMap<usize, usize>>,
     /// In `d`: the markdown shown parsed as its own source, cached by the source.
     source_doc: Option<(String, Doc)>,
-    /// The file shown is a notice (a binary or large file) or a deleted file shown from HEAD:
+    /// The file shown is a notice (a binary or large file) or a deleted file shown from the base:
     /// not text to diff.
     pub shown_notice: bool,
     pub search_target: SearchTarget,
@@ -108,7 +110,7 @@ pub(crate) struct GitState {
     /// same step as the very next key goes on to the next / previous file.
     pub step_armed: Option<bool>,
     /// The file `{` / `}` went on to, and whether it opens at its first change (true) or its
-    /// last, once its diff against HEAD is in.
+    /// last, once its diff against the base is in.
     landing: Option<(PathBuf, bool)>,
     jobs: Vec<Job>,
 }
@@ -252,7 +254,8 @@ impl Viewer {
         Some(with_removed(lines, hunks, &split_lines(base), &options))
     }
 
-    /// The hunks against HEAD for new content in `d`; None outside it or before HEAD's copy is in.
+    /// The hunks against the base for new content in `d`; None outside it or before the base's
+    /// copy is in.
     pub(super) fn against_head(&self, source: &str) -> Option<Vec<crate::nav::diff::Hunk>> {
         let base = self.git.base.as_ref()?;
         Some(diff_lines(base, source))
@@ -278,8 +281,8 @@ impl Viewer {
         })
     }
 
-    /// The lines the file shown adds and removes against HEAD, from its hunks; None when it is not
-    /// diffed as text (a notice, or a deleted file shown from HEAD).
+    /// The lines the file shown adds and removes against the base, from its hunks; None when it
+    /// is not diffed as text (a notice, or a deleted file shown from the base).
     fn shown_lines(&self) -> Option<LineCount> {
         if self.git.shown_notice || self.git.base.is_none() {
             return None;
@@ -372,9 +375,6 @@ impl Viewer {
     pub(super) fn set_since(&mut self, since: Option<Commit>) {
         if let Some(explorer) = self.explorer.as_mut() {
             explorer.since = since.as_ref().map(|c| c.short().to_string());
-        }
-        if self.git.since != since {
-            self.git.reread_deleted = true;
         }
         self.git.since = since;
     }
@@ -518,7 +518,7 @@ impl Viewer {
     /// one is shown. With none, `d` shows a notice (it has no file to diff); `D` keeps the file.
     fn show_listed_file(&mut self, now: Instant) -> Outcome {
         let height = self.explorer_height();
-        let reread_deleted = std::mem::take(&mut self.git.reread_deleted);
+        let read_from_another_base = self.git.shown_from != self.git.since;
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
@@ -527,7 +527,7 @@ impl Viewer {
         {
             // A deleted file is shown from the base: read again once that is another commit,
             // not on every listing (that would scroll it back to the top).
-            if reread_deleted && self.deleted_in_work_tree(&path).is_some() {
+            if read_from_another_base && self.deleted_in_work_tree(&path).is_some() {
                 return Outcome::Select(path);
             }
             // The file shown stays: what it differs from the base by may have changed.
@@ -549,9 +549,10 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// `d`: read the file shown as HEAD has it (on a thread), then mark everything it differs
-    /// from it by. A file HEAD does not have is all new; one git does not list as changed, a
-    /// notice, or a deleted one (shown from HEAD already) has nothing to mark.
+    /// `d`: read the file shown as the base (HEAD, or the picked commit) has it (on a thread),
+    /// then mark everything it differs from it by. A file the base does not have is all new; one
+    /// git does not list as changed, a notice, or a deleted one (shown from the base already) has
+    /// nothing to mark.
     pub(super) fn load_base(&mut self, now: Instant) {
         self.git.base_generation += 1;
         self.git.base = None;
@@ -585,7 +586,7 @@ impl Viewer {
         }
     }
 
-    /// The HEAD copy landed. Dropped when another read started since, or another file is shown.
+    /// The base's copy landed. Dropped when another read started since, or another file is shown.
     pub fn take_base(
         &mut self,
         generation: u64,
@@ -621,7 +622,7 @@ impl Viewer {
 
     /// Mark everything the file shown differs from `base` by.
     fn set_base(&mut self, base: String, now: Instant) {
-        // A binary HEAD copy: there is nothing to line up against.
+        // A binary base copy: there is nothing to line up against.
         let sniff = &base.as_bytes()[..base.len().min(BINARY_SNIFF_BYTES)];
         let base = if sniff.contains(&0) {
             self.source.clone()

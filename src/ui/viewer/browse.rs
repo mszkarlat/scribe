@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use crate::explorer::commits::Commit;
 use crate::explorer::files::{FileList, FileScope};
 use crate::explorer::finder::{Finder, FinderKind, folder_list};
 use crate::explorer::icons::{file_icon, folder_icon_for};
@@ -145,7 +146,8 @@ impl Viewer {
     /// What `open` and `open_notice` share: the new text in, everything tied to the old one out.
     fn replace_shown(&mut self, path: Option<PathBuf>, loaded: Loaded) {
         self.git.step_armed = None;
-        self.git.reread_deleted = false;
+        // `show_with` read it (a deleted file from the base) against the current `since`.
+        self.git.shown_from = self.git.since.clone();
         self.git.drop_landing_unless(path.as_deref());
         self.path = path;
         self.doc = loaded.doc;
@@ -575,14 +577,12 @@ impl Viewer {
 
     /// Tab in the finder: search the other scope (the usual files or all), keeping the query.
     fn switch_finder_scope(&mut self) -> Outcome {
-        let Some(finder) = self
-            .finder
-            .as_mut()
-            .filter(|f| f.kind != FinderKind::Commit)
-        else {
+        let Some(finder) = self.finder.as_mut() else {
             return Outcome::Ignore;
         };
-        finder.switch_scope();
+        if !finder.switch_scope() {
+            return Outcome::Ignore;
+        }
         self.fill_finder()
     }
 
@@ -591,7 +591,10 @@ impl Viewer {
         let Some(finder) = self.finder.as_mut() else {
             return Outcome::Paint;
         };
-        let listed = self.explorer.as_ref().and_then(|e| e.files(finder.scope));
+        let Some(scope) = finder.scope else {
+            return Outcome::Paint;
+        };
+        let listed = self.explorer.as_ref().and_then(|e| e.files(scope));
         let Some(list) = listed.cloned() else {
             return Outcome::ListFiles;
         };
@@ -606,11 +609,7 @@ impl Viewer {
     /// For the run loop: a ticket for listing the browsed folder's files in the open finder's
     /// scope, if one is needed.
     pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope)> {
-        let scope = self
-            .finder
-            .as_ref()
-            .filter(|f| f.kind != FinderKind::Commit)?
-            .scope;
+        let scope = self.finder.as_ref()?.scope?;
         let explorer = self.explorer.as_mut()?;
         let root = explorer.root().to_path_buf();
         Some((explorer.request_files(scope)?, root, scope))
@@ -627,12 +626,8 @@ impl Viewer {
             return;
         };
         let fetched = explorer.take_files(scope, ticket, result);
-        // The commit box lists commits, never files.
-        let Some(finder) = self
-            .finder
-            .as_mut()
-            .filter(|f| f.scope == scope && f.kind != FinderKind::Commit)
-        else {
+        // The commit box (no scope) lists commits, never files.
+        let Some(finder) = self.finder.as_mut().filter(|f| f.scope == Some(scope)) else {
             return;
         };
         match fetched {
@@ -796,7 +791,7 @@ impl Viewer {
             }
             (None, None) => format!("listing {noun}…"),
         };
-        let all = finder.scope == FileScope::All;
+        let all = finder.scope == Some(FileScope::All);
         let label = match (finder.kind, all) {
             (FinderKind::Commit, _) => " diff since: ",
             (FinderKind::Folder, false) => " cd: ",
@@ -828,10 +823,9 @@ impl Viewer {
             match (&finder.list, finder.matches.get(scroll + k)) {
                 (Some(list), Some(&m)) => {
                     let selected = scroll + k == sel;
-                    let segs = if finder.kind == FinderKind::Commit {
-                        commit_row(&list.paths[m], selected)
-                    } else {
-                        found_row(&list.paths[m], folders, icons, selected)
+                    let segs = match finder.commit(m) {
+                        Some(commit) => commit_row(commit, selected),
+                        None => found_row(&list.paths[m], folders, icons, selected),
                     };
                     rows.push(fit_row(segs, inner));
                 }
@@ -893,12 +887,14 @@ fn found_row(path: &str, folder: bool, icons: bool, selected: bool) -> Vec<Segme
 
 /// One commit in the commit box: its short hash dim, then when and its subject (sanitised: a
 /// subject may hold anything). The selected row is inverted whole.
-fn commit_row(line: &str, selected: bool) -> Vec<Segment> {
-    let (hash, rest) = line.split_once(' ').unwrap_or((line, ""));
+fn commit_row(commit: &Commit, selected: bool) -> Vec<Segment> {
     let segs = vec![
         seg(" ", &Style::PLAIN),
-        seg(format!("{hash} "), &theme::FINDER_PATH),
-        seg(one_line(rest), &theme::FINDER_NAME),
+        seg(format!("{} ", commit.short()), &theme::FINDER_PATH),
+        seg(
+            one_line(&format!("{} {}", commit.when, commit.subject)),
+            &theme::FINDER_NAME,
+        ),
     ];
     if !selected {
         return segs;

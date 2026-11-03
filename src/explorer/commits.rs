@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-use super::files::{ListError, run_git};
+use super::files::{ListError, run_git, run_git_in_repo};
 
 /// Most commits offered: an agent's session, with room to spare.
 pub const COMMIT_LIMIT: usize = 200;
@@ -66,9 +66,7 @@ pub fn recent_commits(root: &Path, cancel: &AtomicBool) -> Result<Option<Vec<Com
         "HEAD",
         "--",
     ];
-    let Some(run) = run_git(root, &args, COMMIT_LIMIT, cancel, &[0])? else {
-        return Ok(None);
-    };
+    let run = run_git_in_repo(root, &args, COMMIT_LIMIT, cancel, &[0])?;
     Ok(Some(parse_log(&run.entries)))
 }
 
@@ -110,7 +108,7 @@ fn is_full_hash(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::explorer::test_repo::temp_repo;
 
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -139,22 +137,35 @@ mod tests {
     }
 
     #[test]
-    fn a_browsed_repository_cannot_run_its_gpg_program_through_the_log() {
-        let dir = std::env::temp_dir().join(format!("scribe-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let ok = Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&dir)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "{args:?}");
+    fn git_failing_in_a_repository_says_why_rather_than_no_repository() {
+        let (dir, git) = temp_repo("log-broken");
+        std::fs::write(dir.join("a.md"), "a\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(dir.join("a.md"), "b\n").unwrap();
+        git(&["commit", "-qam", "two"]);
+        // HEAD reads, its parent is gone: `git log` exits 128 in a repository.
+        let commits = recent_commits(&dir, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let parent = &commits[1].hash;
+        let object = dir
+            .join(".git/objects")
+            .join(&parent[..2])
+            .join(&parent[2..]);
+        std::fs::remove_file(object).unwrap();
+        let listed = recent_commits(&dir, &AtomicBool::new(false));
+        let Err(ListError::Git(message)) = listed else {
+            panic!("listed: {listed:?}");
         };
+        assert!(message.starts_with("git log failed: "), "{message}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_browsed_repository_cannot_run_its_gpg_program_through_the_log() {
+        let (dir, git) = temp_repo("log");
         // Executable scripts: a fake signer, and the program a check of a signature would run.
         let script = |name: &str, body: &str| {
             use std::os::unix::fs::PermissionsExt;

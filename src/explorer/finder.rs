@@ -47,7 +47,8 @@ pub enum FinderKind {
 #[derive(Clone, Debug)]
 pub struct Finder {
     pub kind: FinderKind,
-    pub scope: FileScope,
+    /// Which files it searches; None for the commit box, which lists no files.
+    pub scope: Option<FileScope>,
     pub query: String,
     /// Index into `matches` of the selected entry.
     pub sel: usize,
@@ -67,9 +68,13 @@ pub struct Finder {
 
 impl Finder {
     pub fn new(kind: FinderKind) -> Finder {
+        let scope = match kind {
+            FinderKind::File | FinderKind::Folder => Some(FileScope::Usual),
+            FinderKind::Commit => None,
+        };
         Finder {
             kind,
-            scope: FileScope::Usual,
+            scope,
             query: String::new(),
             sel: 0,
             scroll: 0,
@@ -100,6 +105,11 @@ impl Finder {
         Some((i, self.commits.get(i)?))
     }
 
+    /// The commit at `i` in the listing (an index `matches` holds).
+    pub fn commit(&self, i: usize) -> Option<&Commit> {
+        self.commits.get(i)
+    }
+
     pub fn set_list(&mut self, list: FileList) {
         self.commits.clear();
         self.names = list
@@ -112,11 +122,14 @@ impl Finder {
     }
 
     /// Search the other scope: the list is gone until the caller hands over that scope's. The
-    /// query stays.
-    pub fn switch_scope(&mut self) {
-        self.scope = match self.scope {
-            FileScope::Usual => FileScope::All,
-            FileScope::All => FileScope::Usual,
+    /// query stays. The commit box has none to switch: false.
+    pub fn switch_scope(&mut self) -> bool {
+        let Some(scope) = self.scope else {
+            return false;
+        };
+        self.scope = match scope {
+            FileScope::Usual => Some(FileScope::All),
+            FileScope::All => Some(FileScope::Usual),
         };
         self.list = None;
         self.error = None;
@@ -124,6 +137,7 @@ impl Finder {
         self.matches.clear();
         self.sel = 0;
         self.scroll = 0;
+        true
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -177,6 +191,7 @@ fn commit_line(commit: &Commit) -> String {
 mod tests {
     use super::*;
     use crate::explorer::files::ListedFrom;
+    use crate::explorer::test_repo::test_commit;
 
     fn list(paths: &[&str]) -> FileList {
         FileList {
@@ -206,8 +221,8 @@ mod tests {
         let mut f = Finder::new(FinderKind::File);
         f.set_list(list(&["guide.md"]));
         f.set_query("guide");
-        f.switch_scope();
-        assert_eq!(f.scope, FileScope::All);
+        assert!(f.switch_scope());
+        assert_eq!(f.scope, Some(FileScope::All));
         assert_eq!((f.query.as_str(), f.list.is_none()), ("guide", true));
         assert_eq!(f.selected(), None);
         f.set_list(list(&["guide.md", "target/guide.md"]));
@@ -216,13 +231,11 @@ mod tests {
 
     #[test]
     fn matches_a_commit_by_its_whole_line_slashes_included() {
-        let commit = |hash: char, subject: &str| Commit {
-            hash: hash.to_string().repeat(40),
-            when: "2 hours ago".into(),
-            subject: subject.into(),
-        };
         let mut f = Finder::new(FinderKind::Commit);
-        f.set_commits(vec![commit('a', "Fix src/main.rs"), commit('b', "Docs")]);
+        f.set_commits(vec![
+            test_commit('a', "Fix src/main.rs"),
+            test_commit('b', "Docs"),
+        ]);
         f.set_query("src/main");
         assert_eq!(
             f.selected_commit().map(|(i, c)| (i, c.short())),
