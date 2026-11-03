@@ -1206,7 +1206,10 @@ impl Viewer {
                     .as_ref()
                     .is_some_and(|p| self.deleted_in_work_tree(p).is_some());
                 if deleted {
-                    return self.say("deleted in the work tree: shown from HEAD, read-only", now);
+                    return self.say(
+                        "deleted in the work tree: shown as committed, read-only",
+                        now,
+                    );
                 }
                 Outcome::Edit
             }
@@ -1234,6 +1237,10 @@ impl Viewer {
             ),
             "d" => self.say(
                 "d marks changes against git when browsing a folder (scribe DIR)",
+                now,
+            ),
+            "B" => self.say(
+                "B picks a commit for d to compare against when browsing a folder (scribe DIR)",
                 now,
             ),
             "s" => self.say(
@@ -2413,6 +2420,124 @@ mod tests {
 
     fn row_text(row: &[Segment]) -> String {
         row.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    /// A real repo for the `B` tests: `git` runs in it with a fixed author, no signing.
+    fn temp_repo(tag: &str) -> (PathBuf, impl Fn(&[&str])) {
+        let root = std::env::temp_dir().join(format!("scribe-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.clone();
+        let git = move |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        (root, git)
+    }
+
+    /// The commits job `B` queued: its generation.
+    fn commits_generation(v: &mut Viewer) -> u64 {
+        v.take_jobs()
+            .iter()
+            .find_map(|j| match j {
+                git::Job::Commits { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("B lists the commits")
+    }
+
+    #[test]
+    fn a_file_listing_never_lands_in_the_commit_box() {
+        use crate::explorer::commits::Commit;
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::pane::Explorer;
+        let (root, _git) = temp_repo("commit-box");
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        // `p` starts a file listing; its box closes before the listing lands.
+        assert_eq!(v.handle(&Key::named("p"), now), Outcome::ListFiles);
+        let (ticket, _, _) = v.request_files().expect("a file listing");
+        v.handle(&Key::named("escape"), now);
+        v.handle(&Key::named("B"), now);
+        assert!(v.request_files().is_none(), "the commit box lists no files");
+        let generation = commits_generation(&mut v);
+        let commit = |c: char, subject: &str| Commit {
+            hash: c.to_string().repeat(40),
+            when: "now".into(),
+            subject: subject.into(),
+        };
+        let commits = vec![
+            commit('a', "alpha"),
+            commit('b', "bravo"),
+            commit('c', "charlie"),
+        ];
+        v.take_commits(generation, Ok(Some(commits)), now);
+        let files = FileList {
+            paths: vec!["x.md".into(), "y.md".into()],
+            from: ListedFrom::Git,
+            partial: false,
+        };
+        v.take_files(FileScope::Usual, &ticket, Ok(files));
+        for c in "bravo".chars() {
+            v.handle(&Key::named(&c.to_string()), now);
+        }
+        v.handle(&Key::named("enter"), now);
+        assert_eq!(v.git.since.as_ref().map(|c| c.short()), Some("bbbbbbb"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn picking_a_commit_shows_a_deleted_file_again_from_it() {
+        use crate::explorer::commits::recent_commits;
+        use crate::explorer::pane::Explorer;
+        use crate::explorer::status::changed_files;
+        use std::sync::atomic::AtomicBool;
+        let (root, git) = temp_repo("pick-deleted");
+        std::fs::write(root.join("g.md"), "at the start\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        std::fs::write(root.join("g.md"), "at HEAD\n").unwrap();
+        git(&["commit", "-qam", "later"]);
+        std::fs::remove_file(root.join("g.md")).unwrap();
+        let g = root.join("g.md");
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        // g.md shown from HEAD, as `show_with` shows a deleted file: not as text.
+        v.set_source_of(Some(g.clone()), false, Some(explorer), Some(30));
+        v.handle(&Key::named("B"), now);
+        let generation = commits_generation(&mut v);
+        let commits = recent_commits(&root, &AtomicBool::new(false)).unwrap();
+        v.take_commits(generation, Ok(commits), now);
+        v.handle(&Key::named("down"), now);
+        v.handle(&Key::named("enter"), now);
+        let mut landed = None;
+        for job in v.take_jobs() {
+            if let git::Job::Changes {
+                ticket,
+                root,
+                since,
+            } = job
+            {
+                let listed = changed_files(&root, since.as_ref(), &AtomicBool::new(false))
+                    .map_err(|e| e.to_string());
+                landed = Some(v.take_changes(&ticket, listed, now));
+            }
+        }
+        // Shown again, so the run loop reads it from the picked commit.
+        assert_eq!(landed, Some(Outcome::Select(g)));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

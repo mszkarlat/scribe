@@ -225,6 +225,7 @@ impl Viewer {
             "o" if focused => self.open_finder(FinderKind::File),
             "D" => self.toggle_changes(now),
             "d" => self.toggle_head_marks(now),
+            "B" => self.open_commits(),
             "s" => self.open_grep(),
             "/" if focused => self.open_grep(),
             "l" if focused => self.open_finder(FinderKind::Folder),
@@ -366,6 +367,8 @@ impl Viewer {
 
     /// Browse `root` instead, opened at its README (or first file).
     pub(super) fn reroot(&mut self, root: PathBuf) -> Outcome {
+        // A picked commit may not be in another folder's repository: compare against HEAD there.
+        self.set_since(None);
         let height = self.explorer_height();
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
@@ -571,7 +574,11 @@ impl Viewer {
 
     /// Tab in the finder: search the other scope (the usual files or all), keeping the query.
     fn switch_finder_scope(&mut self) -> Outcome {
-        let Some(finder) = self.finder.as_mut() else {
+        let Some(finder) = self
+            .finder
+            .as_mut()
+            .filter(|f| f.kind != FinderKind::Commit)
+        else {
             return Outcome::Ignore;
         };
         finder.switch_scope();
@@ -598,7 +605,11 @@ impl Viewer {
     /// For the run loop: a ticket for listing the browsed folder's files in the open finder's
     /// scope, if one is needed.
     pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope)> {
-        let scope = self.finder.as_ref()?.scope;
+        let scope = self
+            .finder
+            .as_ref()
+            .filter(|f| f.kind != FinderKind::Commit)?
+            .scope;
         let explorer = self.explorer.as_mut()?;
         let root = explorer.root().to_path_buf();
         Some((explorer.request_files(scope)?, root, scope))
@@ -615,7 +626,12 @@ impl Viewer {
             return;
         };
         let fetched = explorer.take_files(scope, ticket, result);
-        let Some(finder) = self.finder.as_mut().filter(|f| f.scope == scope) else {
+        // The commit box lists commits, never files.
+        let Some(finder) = self
+            .finder
+            .as_mut()
+            .filter(|f| f.scope == scope && f.kind != FinderKind::Commit)
+        else {
             return;
         };
         match fetched {
@@ -653,6 +669,7 @@ impl Viewer {
             "escape" => {
                 self.finder = None;
                 self.mode = Mode::Normal;
+                self.stop_listing_commits();
             }
             "enter" => return self.pick_found(),
             "tab" => return self.switch_finder_scope(),
@@ -681,12 +698,16 @@ impl Viewer {
             return Outcome::Ignore;
         };
         self.mode = Mode::Normal;
+        let now = Instant::now();
+        if finder.kind == FinderKind::Commit {
+            self.stop_listing_commits();
+            return self.pick_commit(&finder, now);
+        }
         let (Some(rel), Some(root)) = (finder.selected().map(str::to_string), self.explorer_root())
         else {
             return Outcome::Paint;
         };
         let path = root.join(&rel);
-        let now = Instant::now();
         if finder.kind == FinderKind::Folder {
             let outcome = self.reroot(path.clone());
             self.say_browsing(&path, now);
@@ -751,7 +772,11 @@ impl Viewer {
             )]
         };
         let folders = finder.kind == FinderKind::Folder;
-        let noun = if folders { "folders" } else { "files" };
+        let noun = match finder.kind {
+            FinderKind::File => "files",
+            FinderKind::Folder => "folders",
+            FinderKind::Commit => "commits",
+        };
         let count = match (&finder.error, &finder.list) {
             (Some(_), _) => "failed".to_string(),
             (None, Some(list)) => {
@@ -771,11 +796,12 @@ impl Viewer {
             (None, None) => format!("listing {noun}…"),
         };
         let all = finder.scope == FileScope::All;
-        let label = match (folders, all) {
-            (true, false) => " cd: ",
-            (true, true) => " cd (all): ",
-            (false, false) => " find: ",
-            (false, true) => " find (all): ",
+        let label = match (finder.kind, all) {
+            (FinderKind::Commit, _) => " diff since: ",
+            (FinderKind::Folder, false) => " cd: ",
+            (FinderKind::Folder, true) => " cd (all): ",
+            (FinderKind::File, false) => " find: ",
+            (FinderKind::File, true) => " find (all): ",
         };
         let room = inner
             .saturating_sub(text_width(label) + 1 + 1 + text_width(&count) + 2)
@@ -800,17 +826,25 @@ impl Viewer {
             }
             match (&finder.list, finder.matches.get(scroll + k)) {
                 (Some(list), Some(&m)) => {
-                    let segs = found_row(&list.paths[m], folders, icons, scroll + k == sel);
+                    let selected = scroll + k == sel;
+                    let segs = if finder.kind == FinderKind::Commit {
+                        commit_row(&list.paths[m], selected)
+                    } else {
+                        found_row(&list.paths[m], folders, icons, selected)
+                    };
                     rows.push(fit_row(segs, inner));
                 }
                 _ => rows.push(line("", &theme::HELP_BOX)),
             }
         }
-        let footer = match (folders, all) {
-            (true, false) => " ↑/↓ move  Enter browse it  Tab all folders  Esc close",
-            (true, true) => " ↑/↓ move  Enter browse it  Tab usual folders  Esc close",
-            (false, false) => " ↑/↓ move  Enter open  Tab all files  Esc close",
-            (false, true) => " ↑/↓ move  Enter open  Tab usual files  Esc close",
+        let footer = match (finder.kind, all) {
+            (FinderKind::Commit, _) => " ↑/↓ move  Enter mark what changed since it  Esc close",
+            (FinderKind::Folder, false) => " ↑/↓ move  Enter browse it  Tab all folders  Esc close",
+            (FinderKind::Folder, true) => {
+                " ↑/↓ move  Enter browse it  Tab usual folders  Esc close"
+            }
+            (FinderKind::File, false) => " ↑/↓ move  Enter open  Tab all files  Esc close",
+            (FinderKind::File, true) => " ↑/↓ move  Enter open  Tab usual files  Esc close",
         };
         rows.push(line(footer, &theme::HELP_BOX));
         rows
@@ -848,6 +882,23 @@ fn found_row(path: &str, folder: bool, icons: bool, selected: bool) -> Vec<Segme
     }
     segs.push(seg(one_line(parent), &theme::FINDER_PATH));
     segs.push(seg(one_line(name), &name_style));
+    if !selected {
+        return segs;
+    }
+    segs.into_iter()
+        .map(|s| seg(s.text, &theme::OUTLINE_SELECTED))
+        .collect()
+}
+
+/// One commit in the commit box: its short hash dim, then when and its subject (sanitised: a
+/// subject may hold anything). The selected row is inverted whole.
+fn commit_row(line: &str, selected: bool) -> Vec<Segment> {
+    let (hash, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let segs = vec![
+        seg(" ", &Style::PLAIN),
+        seg(format!("{hash} "), &theme::FINDER_PATH),
+        seg(one_line(rest), &theme::FINDER_NAME),
+    ];
     if !selected {
         return segs;
     }

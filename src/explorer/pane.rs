@@ -118,20 +118,24 @@ fn marked_line(segs: Vec<Segment>, style: &Style, width: usize) -> Vec<Segment> 
 }
 
 /// The banner in `d`: " File Diff (5)" for five changes, " File Diff (2/5)" once `{` / `}` went
-/// to the second.
-fn diff_banner(count: Option<ChangeCount>) -> String {
+/// to the second; against a picked commit, " Since a1b2c3d (5)".
+fn diff_banner(since: Option<&str>, count: Option<ChangeCount>) -> String {
+    let label = match since {
+        Some(short) => format!("Since {short}"),
+        None => DIFF_LABEL.to_string(),
+    };
     match count {
-        None => format!(" {DIFF_LABEL}"),
+        None => format!(" {label}"),
         Some(ChangeCount {
             total,
             current: Some(c),
             ..
-        }) => format!(" {DIFF_LABEL} ({}/{total})", c + 1),
+        }) => format!(" {label} ({}/{total})", c + 1),
         Some(ChangeCount {
             total,
             current: None,
             ..
-        }) => format!(" {DIFF_LABEL} ({total})"),
+        }) => format!(" {label} ({total})"),
     }
 }
 
@@ -300,6 +304,8 @@ pub struct Explorer {
     changes_ticket: Option<Ticket>,
     /// The changed-files mode also marks each file against HEAD (`d`, not `D`).
     pub marked: bool,
+    /// The short hash of the commit `d` / `D` compare against (`B`); None: HEAD.
+    pub since: Option<String>,
     /// The content search's text; None with none.
     grep_text: Option<String>,
     /// The last search's matching files, kept while the next search runs.
@@ -347,6 +353,7 @@ impl Explorer {
             changes: None,
             changes_ticket: None,
             marked: false,
+            since: None,
             grep_text: None,
             grep_hits: None,
             grep_ticket: None,
@@ -1018,7 +1025,7 @@ impl Explorer {
                     .map(line_count_segments)
                     .unwrap_or_default();
                 out.push(header_line(
-                    &diff_banner(count),
+                    &diff_banner(self.since.as_deref(), count),
                     &theme::EXPLORER_NOTE,
                     tail,
                     width,
@@ -1160,7 +1167,10 @@ impl Explorer {
         let key = if self.marked { "d" } else { "D" };
         let count = changes.by_path.len();
         if count == 0 {
-            return format!("No changes against HEAD ({key})");
+            return match &self.since {
+                Some(short) => format!("No changes since {short} ({key})"),
+                None => format!("No changes against HEAD ({key})"),
+            };
         }
         if changes.partial {
             return format!(
@@ -1168,10 +1178,11 @@ impl Explorer {
                 group_thousands(count)
             );
         }
-        if self.marked {
-            DIFF_LABEL.to_string()
-        } else {
-            "Changed, whole file (D)".to_string()
+        match (self.marked, &self.since) {
+            (true, Some(short)) => format!("Since {short}"),
+            (true, None) => DIFF_LABEL.to_string(),
+            (false, Some(short)) => format!("Changed since {short}, whole file (D)"),
+            (false, None) => "Changed, whole file (D)".to_string(),
         }
     }
 

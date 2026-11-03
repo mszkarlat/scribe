@@ -218,7 +218,7 @@ sequenceDiagram
 
 ## 9. Browse mode and git
 
-`scribe DIR` (or `scribe` with no arguments in a terminal) opens browse mode with the explorer tree on the left. Git queries (`Job::Ignored`, `Job::Changes`, `Job::Grep`, `Job::Base`) and full-tree file listings for the fuzzy finder (`Outcome::ListFiles`) run on background threads. With watching on, the tree watcher polls the root and the open folders (their names, every 500 ms) and sends `TreeChanged` when one differs; the loop then reads the folders again, as `r` does. Opening a folder always reads it again. Each explorer listing carries a `Ticket` (with a cancellation flag), and each `HEAD` blob read carries a generation counter; when an event returns, `Viewer` drops it if a newer request, folder, or file has superseded it.
+`scribe DIR` (or `scribe` with no arguments in a terminal) opens browse mode with the explorer tree on the left. Git queries (`Job::Ignored`, `Job::Changes`, `Job::Grep`, `Job::Base`, `Job::Commits`) and full-tree file listings for the fuzzy finder (`Outcome::ListFiles`) run on background threads. With watching on, the tree watcher polls the root and the open folders (their names, every 500 ms) and sends `TreeChanged` when one differs; the loop then reads the folders again, as `r` does. Opening a folder always reads it again. Each explorer listing carries a `Ticket` (with a cancellation flag), and each `HEAD` blob read carries a generation counter; when an event returns, `Viewer` drops it if a newer request, folder, or file has superseded it.
 
 ```mermaid
 sequenceDiagram
@@ -242,6 +242,8 @@ sequenceDiagram
 ```
 
 In `d`, markdown files are laid out as raw source lines rather than rendered prose so every changed line can be marked and every removed line inserted in red.
+
+`B` lists the recent commits (`Job::Commits`, `git log`) in the finder box. Picking one sets `GitState::since`: from then on `Job::Changes` lists `git diff --name-status <commit>` plus the untracked files instead of `git status`, and `Job::Base` reads the old copy from that commit instead of HEAD. The new side is still the file on disk, so watching, `e` and `{` `}` work as in plain `d`. Leaving `d` / `D` or browsing another folder resets it to HEAD.
 
 The explorer's listing modes:
 
@@ -291,7 +293,7 @@ What can be hostile, and where scribe stops it.
 |---|---|---|
 | document text, file and folder names, git and command output | C0 controls (except `\n` and `\t`), DEL, C1 codes, bidi overrides and isolates, and the Kitty placeholder character removed before layout or status rendering | `style::text::sanitise` |
 | paths git prints (a crafted index) | accepted only when non-empty and every path component is a plain name (rejecting `..`, `.`, and a leading `/`) | `explorer::files::is_inside` |
-| the browsed repository's git config | `--no-optional-locks`, `core.fsmonitor=false`, `GIT_NO_LAZY_FETCH=1`, and repo-redirecting variables cleared; every configured filter driver blanked for `git status` and `git diff --numstat`, which also runs no external diff or textconv | `explorer::files::safe_git`, `explorer::status` |
+| the browsed repository's git config | `--no-optional-locks`, `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1`, and repo-redirecting variables cleared; every configured filter driver blanked for `git status` and `git diff --numstat`, which also runs no external diff or textconv | `explorer::files::safe_git`, `explorer::status` |
 | bytes from the terminal | terminal replies separated from keys; pastes capped at 64 KB and held sequences at 4 KB or 500 ms, with trailing bytes skipped to their terminator | `term::input::KeyDecoder` |
 | links in a document | web and mailto links rebuilt from parsed parts (mailto fields allowlisted); local paths resolved through symlinks and restricted to document and image extensions | `nav::links` |
 | FIFOs, devices and huge files | in the viewer, checked by `stat`, opened with `O_NONBLOCK`, re-checked with `fstat`, and capped (2 MB for browse previews; CLI file arguments still allow `<(cmd)` pipes) | `document::read::read_regular` |

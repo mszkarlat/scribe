@@ -1129,6 +1129,21 @@ if section('git'):
     key(b'd', 0.8)
     checks['git: leaving d with no file shown shows the first file'] = row_of('nothing differs from HEAD') < 0 and 'showing every file' in screen_rows()[-1]
     key(b'\x1b', 0.2)
+    # B: pick the first commit; d then marks everything committed since it
+    key(b'B', 0.8)
+    checks['git: B lists the commits, newest first'] = row_of('diff since:') >= 0 and 0 <= row_of(' all') < row_of(' base')
+    typed('base'); key(b'\r', 1.0)
+    fr = screen_rows()
+    checks['git: a picked commit lists what changed since it'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
+    checks['git: the banner names the picked commit'] = any(' Since ' in r for r in fr) and not any('File Diff' in r for r in fr)
+    for _ in range(3):
+        if 'doc.md' in screen_rows()[-1]: break
+        key(b'j', 0.6)
+    old, new = row_of('OLDLINE'), row_of('NEWLINE')
+    checks['git: the file shown is marked against the picked commit'] = old >= 0 and new == old + 1
+    key(b'd', 0.8)
+    checks['git: d again leaves it; the next d is against HEAD'] = row_of('README.md') >= 0 and not any(' Since ' in r for r in screen_rows())
+    key(b'\x1b', 0.2)
     stop()
 
 # ---- stdin: markdown piped in, keys from the terminal; q must still end scribe; `!` shell ----

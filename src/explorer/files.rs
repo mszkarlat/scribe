@@ -278,7 +278,14 @@ fn read_entries(mut pipe: impl Read, limit: usize) -> io::Result<(Vec<String>, V
 pub(super) fn safe_git(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
-        .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        // No hook runs: `git diff` may write the index, which runs `post-index-change`.
+        .args([
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
         .current_dir(root)
         // A partial clone must not fetch missing objects from the network.
         .env("GIT_NO_LAZY_FETCH", "1")

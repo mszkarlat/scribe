@@ -1,12 +1,13 @@
-// The find-a-file box (`o` / `p` in browse mode) and the cd box (`l` in the explorer): a query,
-// which files it searches (the usual ones or all, Tab switches), the files (or folders) whose name
-// contains the query, and the selected one. Drawing and keys are the viewer's; this holds only
-// the state.
+// The find-a-file box (`o` / `p` in browse mode), the cd box (`l` in the explorer) and the commit
+// box (`B`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
+// folders) whose name contains the query, or the commits whose line does, and the selected one.
+// Drawing and keys are the viewer's; this holds only the state.
 use std::collections::HashSet;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::files::{FileList, FileScope};
+use super::commits::{COMMIT_LIMIT, Commit};
+use super::files::{FileList, FileScope, ListedFrom};
 
 /// A name as compared: composed (macOS may store `é` as `e` plus an accent, a typed one is one
 /// character) and lower-cased.
@@ -34,11 +35,13 @@ pub fn folder_list(list: &FileList) -> FileList {
     }
 }
 
-/// What the box lists: files to open, or folders to browse (`cd`).
+/// What the box lists: files to open, folders to browse (`cd`), or commits for `d` to compare
+/// against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
     File,
     Folder,
+    Commit,
 }
 
 #[derive(Clone, Debug)]
@@ -56,8 +59,10 @@ pub struct Finder {
     pub error: Option<String>,
     /// Indices into `list.paths` whose name contains the query, in list order.
     pub matches: Vec<usize>,
-    /// Each path's file name, folded once (see `fold_name`).
+    /// Each path's file name (a commit's whole line), folded once (see `fold_name`).
     names: Vec<String>,
+    /// The commit box's commits, newest first: `list` holds their lines, in the same order.
+    commits: Vec<Commit>,
 }
 
 impl Finder {
@@ -72,10 +77,31 @@ impl Finder {
             error: None,
             matches: Vec::new(),
             names: Vec::new(),
+            commits: Vec::new(),
         }
     }
 
+    /// The commit box's list: each commit as one line (short hash, when, subject), matched whole.
+    pub fn set_commits(&mut self, commits: Vec<Commit>) {
+        let paths: Vec<String> = commits.iter().map(commit_line).collect();
+        self.names = paths.iter().map(|line| fold_name(line)).collect();
+        self.list = Some(FileList {
+            paths,
+            from: ListedFrom::Git,
+            partial: commits.len() >= COMMIT_LIMIT,
+        });
+        self.commits = commits;
+        self.filter();
+    }
+
+    /// The selected commit and its place in the listing (0: the newest, HEAD's).
+    pub fn selected_commit(&self) -> Option<(usize, &Commit)> {
+        let i = *self.matches.get(self.sel)?;
+        Some((i, self.commits.get(i)?))
+    }
+
     pub fn set_list(&mut self, list: FileList) {
+        self.commits.clear();
         self.names = list
             .paths
             .iter()
@@ -142,6 +168,11 @@ impl Finder {
     }
 }
 
+/// A commit as the box shows and matches it.
+fn commit_line(commit: &Commit) -> String {
+    format!("{} {} {}", commit.short(), commit.when, commit.subject)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +212,24 @@ mod tests {
         assert_eq!(f.selected(), None);
         f.set_list(list(&["guide.md", "target/guide.md"]));
         assert_eq!(f.matches.len(), 2);
+    }
+
+    #[test]
+    fn matches_a_commit_by_its_whole_line_slashes_included() {
+        let commit = |hash: char, subject: &str| Commit {
+            hash: hash.to_string().repeat(40),
+            when: "2 hours ago".into(),
+            subject: subject.into(),
+        };
+        let mut f = Finder::new(FinderKind::Commit);
+        f.set_commits(vec![commit('a', "Fix src/main.rs"), commit('b', "Docs")]);
+        f.set_query("src/main");
+        assert_eq!(
+            f.selected_commit().map(|(i, c)| (i, c.short())),
+            Some((0, "aaaaaaa"))
+        );
+        f.set_query("bbbb");
+        assert_eq!(f.selected_commit().map(|(i, _)| i), Some(1));
     }
 
     #[test]

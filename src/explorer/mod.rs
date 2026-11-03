@@ -1,6 +1,7 @@
 // Browse mode's explorer: the file tree, its listings (git or a walk), loading a picked file, the
 // find-a-file and cd boxes, icons, the `m` info, the pane that draws it all, and the watcher that
 // keeps the tree in step with the disk.
+pub mod commits;
 pub mod files;
 pub mod finder;
 pub mod grep;

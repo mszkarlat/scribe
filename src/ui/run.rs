@@ -23,11 +23,12 @@ use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
+use crate::explorer::commits::{Commit, recent_commits};
 use crate::explorer::files::{FILE_LIMIT, FileList, FileScope, ignored_paths, list_files};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
-use crate::explorer::status::{ChangeList, changed_files, head_source};
+use crate::explorer::status::{ChangeList, base_source, changed_files};
 use crate::explorer::watch::{TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
@@ -71,12 +72,14 @@ enum Event {
     Files(FileScope, Ticket, Result<FileList, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
-    /// What differs from HEAD in the browsed folder (`d`, `D`).
+    /// What differs from HEAD, or the commit picked with `B`, in the browsed folder (`d`, `D`).
     Changes(Ticket, Result<Option<ChangeList>, String>),
     /// The files containing the content search's text.
     Grep(Ticket, Result<Option<GrepResult>, String>),
-    /// `d`: the file shown as HEAD has it, read for this generation.
+    /// `d`: the file shown as HEAD (or the picked commit) has it, read for this generation.
     Base(u64, PathBuf, Result<String, String>),
+    /// `B`: the recent commits, listed for this generation.
+    Commits(u64, Result<Option<Vec<Commit>>, String>),
     /// A `!` command ended.
     CommandDone(Result<CommandResult, String>),
     /// The clipboard tool did not take a copy (OSC 52 still went out): the note to show.
@@ -643,6 +646,13 @@ impl Session {
                         Flow::Go { paint: p } => paint |= p,
                     }
                 }
+                Ok(Event::Commits(generation, result)) => {
+                    let outcome = self.viewer.take_commits(generation, result, Instant::now());
+                    match self.act(outcome)? {
+                        Flow::Quit => return Ok(()),
+                        Flow::Go { paint: p } => paint |= p,
+                    }
+                }
                 Ok(Event::CommandDone(result)) => {
                     let outcome = self.viewer.command_finished(result, Instant::now());
                     match self.act(outcome)? {
@@ -697,10 +707,14 @@ impl Session {
         for job in jobs {
             let events = self.events.clone();
             match job {
-                Job::Changes { ticket, root } => {
+                Job::Changes {
+                    ticket,
+                    root,
+                    since,
+                } => {
                     thread::spawn(move || {
-                        let result =
-                            changed_files(&root, &ticket.cancel).map_err(|e| e.to_string());
+                        let result = changed_files(&root, since.as_ref(), &ticket.cancel)
+                            .map_err(|e| e.to_string());
                         // Gone only when the viewer has quit.
                         let _ = events.send(Event::Changes(ticket, result));
                     });
@@ -709,11 +723,22 @@ impl Session {
                     generation,
                     path,
                     root,
-                    head_path,
+                    since,
+                    base_path,
                 } => {
                     thread::spawn(move || {
-                        let result = head_source(&root, &head_path);
+                        let result = base_source(&root, since.as_ref(), &base_path);
                         let _ = events.send(Event::Base(generation, path, result));
+                    });
+                }
+                Job::Commits {
+                    generation,
+                    root,
+                    cancel,
+                } => {
+                    thread::spawn(move || {
+                        let result = recent_commits(&root, &cancel).map_err(|e| e.to_string());
+                        let _ = events.send(Event::Commits(generation, result));
                     });
                 }
                 Job::Ignored { ticket, root } => {
@@ -914,12 +939,12 @@ impl Session {
         self.remember_position();
         let highlighter = self.highlighter.clone();
         let known = |ext: &str| highlighter.knows_extension(ext);
-        // A file deleted in the work tree, listed by `d` / `D`: shown as HEAD has it, read-only
-        // (not watched, no position remembered).
+        // A file deleted in the work tree, listed by `d` / `D`: shown as HEAD (or the picked
+        // commit) has it, read-only (not watched, no position remembered).
         let deleted = self.viewer.deleted_in_work_tree(&path);
         let loaded = match &deleted {
             None => self.load(&path, max_bytes),
-            Some((root, head_path)) => match head_source(root, head_path) {
+            Some(file) => match base_source(&file.root, file.since.as_ref(), &file.base_path) {
                 Ok(source) => {
                     let bytes = source.len() as u64;
                     Loaded {
@@ -927,7 +952,7 @@ impl Session {
                         ..from_source(&path, source, bytes, known)
                     }
                 }
-                Err(e) => notice(&format!("deleted, and cannot be read from HEAD: {e}")),
+                Err(e) => notice(&format!("deleted, and cannot be read as committed: {e}")),
             },
         };
         self.shown_text = loaded.text;
@@ -940,7 +965,7 @@ impl Session {
         self.viewer.open(path, loaded, initial, Instant::now());
         if deleted.is_some() {
             self.viewer.notify(
-                "deleted in the work tree: shown as of the last commit",
+                "deleted in the work tree: shown as committed",
                 4000,
                 Instant::now(),
             );

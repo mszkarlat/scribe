@@ -1,12 +1,16 @@
 // Browse mode's views from git: `d` (only the changed files listed, the file shown marked against
-// HEAD with its removed lines put back), `D` (only the changed files, each shown whole) and the
-// content search (`s`, `/` in the explorer). Listings run on the run loop's threads: the viewer
+// HEAD with its removed lines put back), `D` (only the changed files, each shown whole), `B` (both
+// against an older commit than HEAD) and the content search (`s`, `/` in the explorer). Listings run on the run loop's threads: the viewer
 // queues a `Job` carrying the explorer's ticket, and takes the result back.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::document::{Block, Doc, parse_code};
+use crate::explorer::commits::Commit;
+use crate::explorer::finder::{Finder, FinderKind};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
 use crate::explorer::status::{ChangeKind, ChangeList, LineCount};
@@ -27,26 +31,40 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 /// `take_grep` or `take_base` with the same ticket or generation.
 pub enum Job {
     /// What git ignores in the browsed folder (greyed in the explorer).
-    Ignored {
-        ticket: Ticket,
-        root: PathBuf,
-    },
+    Ignored { ticket: Ticket, root: PathBuf },
+    /// What differs from HEAD, or from `since`.
     Changes {
         ticket: Ticket,
         root: PathBuf,
+        since: Option<Commit>,
     },
     Grep {
         ticket: Ticket,
         root: PathBuf,
         text: String,
     },
-    /// `d`: read `path` as HEAD has it (`head_path` in the repo at `root`).
+    /// `d`: read `path` as HEAD, or `since`, has it (`base_path` in the repo at `root`).
     Base {
         generation: u64,
         path: PathBuf,
         root: PathBuf,
-        head_path: String,
+        since: Option<Commit>,
+        base_path: String,
     },
+    /// `B`: the recent commits, to pick one from; `cancel` is set when the box closes.
+    Commits {
+        generation: u64,
+        root: PathBuf,
+        cancel: Arc<AtomicBool>,
+    },
+}
+
+/// A file deleted in the work tree that `d` / `D` lists: the browsed folder, the commit it is read
+/// from (None: HEAD) and its path there.
+pub struct DeletedFile {
+    pub root: PathBuf,
+    pub since: Option<Commit>,
+    pub base_path: String,
 }
 
 /// What the search prompt searches.
@@ -63,6 +81,12 @@ pub(crate) enum SearchTarget {
 pub(crate) struct GitState {
     /// `d`: markers measure the file shown against HEAD rather than against the last render.
     pub head_marks: bool,
+    /// `B`: `d` / `D` compare against this commit rather than HEAD (None).
+    pub since: Option<Commit>,
+    /// Bumped by every listing of the commits for `B`, so only the newest lands.
+    commits_generation: u64,
+    /// Set to stop the running listing of the commits (its box closed or opened again).
+    commits_cancel: Option<Arc<AtomicBool>>,
     /// The file shown as HEAD has it ("" when HEAD has none); None while not read, and outside `d`.
     pub base: Option<String>,
     /// Bumped by every read of `base`, so only the newest lands.
@@ -116,7 +140,12 @@ impl Viewer {
         };
         let ticket = explorer.request_changes();
         let root = explorer.root().to_path_buf();
-        self.git.jobs.push(Job::Changes { ticket, root });
+        let since = self.git.since.clone();
+        self.git.jobs.push(Job::Changes {
+            ticket,
+            root,
+            since,
+        });
     }
 
     fn queue_grep(&mut self, text: &str) {
@@ -267,7 +296,7 @@ impl Viewer {
         // From `d`: keep the list, drop the markers against HEAD.
         if self.git.head_marks {
             self.stop_head_marks();
-            return self.say("changed files, each shown whole: no diff against HEAD", now);
+            return self.say("changed files, each shown whole: no diff marked", now);
         }
         if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
             return self.show_every_file(now);
@@ -305,9 +334,11 @@ impl Viewer {
     }
 
     /// Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown;
-    /// with none shown (`d` had nothing to show), the first file is.
+    /// with none shown (`d` had nothing to show), the first file is. The next `d` / `D` compares
+    /// against HEAD again.
     pub(super) fn show_every_file(&mut self, now: Instant) -> Outcome {
         self.stop_head_marks();
+        self.set_since(None);
         let height = self.explorer_height();
         let path = self.path.clone();
         let Some(explorer) = self.explorer.as_mut() else {
@@ -329,6 +360,102 @@ impl Viewer {
         // About the listing, so it stays when the file opens.
         self.notify_folder(&note, NOTE_MS, now);
         Outcome::Select(first)
+    }
+
+    // ---- `B`: what `d` / `D` compare against ----
+
+    /// Compare against `since` rather than HEAD (None) from the next listing on; the explorer's
+    /// banner names it.
+    pub(super) fn set_since(&mut self, since: Option<Commit>) {
+        if let Some(explorer) = self.explorer.as_mut() {
+            explorer.since = since.as_ref().map(|c| c.short().to_string());
+        }
+        self.git.since = since;
+    }
+
+    /// `B`: the commit box, its commits listed on a thread (`take_commits`).
+    pub(super) fn open_commits(&mut self) -> Outcome {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return Outcome::Ignore;
+        };
+        let root = explorer.root().to_path_buf();
+        self.stop_listing_commits();
+        self.git.commits_generation += 1;
+        let generation = self.git.commits_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.git.commits_cancel = Some(cancel.clone());
+        self.git.jobs.push(Job::Commits {
+            generation,
+            root,
+            cancel,
+        });
+        self.finder = Some(Finder::new(FinderKind::Commit));
+        self.set_mode(Mode::Finder);
+        Outcome::Paint
+    }
+
+    /// The commit box closed (or opens again): a listing still running stops (git is killed).
+    pub(super) fn stop_listing_commits(&mut self) {
+        if let Some(cancel) = self.git.commits_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The commits were listed: the commit box gets them, unless it was closed or opened again
+    /// since. Outside a git work tree the box closes and says so.
+    pub fn take_commits(
+        &mut self,
+        generation: u64,
+        result: Result<Option<Vec<Commit>>, String>,
+        now: Instant,
+    ) -> Outcome {
+        if generation != self.git.commits_generation {
+            return Outcome::Ignore;
+        }
+        self.git.commits_cancel = None;
+        let Some(finder) = self
+            .finder
+            .as_mut()
+            .filter(|f| f.kind == FinderKind::Commit)
+        else {
+            return Outcome::Ignore;
+        };
+        match result {
+            Ok(Some(commits)) => finder.set_commits(commits),
+            Ok(None) => {
+                self.finder = None;
+                self.mode = Mode::Normal;
+                self.notify("not in a git repository: no commits to pick", 3000, now);
+            }
+            Err(e) => finder.error = Some(e),
+        }
+        Outcome::Paint
+    }
+
+    /// Enter in the commit box: `d` against the picked commit, everything since it marked; the
+    /// newest (HEAD's) is `d` as usual.
+    pub(super) fn pick_commit(&mut self, finder: &Finder, now: Instant) -> Outcome {
+        let Some((index, commit)) = finder.selected_commit() else {
+            return Outcome::Paint;
+        };
+        let since = (index > 0).then(|| commit.clone());
+        let note = match &since {
+            Some(c) => format!("d: changes since {} {}", c.short(), one_line(&c.subject)),
+            None => "d: changes against HEAD".to_string(),
+        };
+        // The marks against the old base go until the new listing lands.
+        self.stop_head_marks();
+        self.set_since(since);
+        let Some(explorer) = self.explorer.as_mut() else {
+            return Outcome::Ignore;
+        };
+        self.git.head_marks = true;
+        explorer.marked = true;
+        self.show_explorer();
+        // Listing the changes against the new base marks the file shown (`show_listed_file`).
+        self.queue_changes();
+        self.notify_folder(&note, NOTE_MS, now);
+        Outcome::Paint
     }
 
     /// Leave `d`: markers go back to showing the last change only (none until the next one).
@@ -363,13 +490,16 @@ impl Viewer {
         };
         match explorer.take_changes(ticket, result) {
             Ok(Fetched::Superseded) => return Outcome::Ignore,
+            // A picked commit git cannot read (exit 128) reads as no repository: HEAD next time.
             Ok(Fetched::NotGit) => {
                 self.stop_head_marks();
+                self.set_since(None);
                 self.notify("not in a git repository: no changes to show", 3000, now);
                 return Outcome::Paint;
             }
             Err(e) => {
                 self.stop_head_marks();
+                self.set_since(None);
                 self.notify(&format!("cannot list the changed files: {e}"), 4000, now);
                 return Outcome::Paint;
             }
@@ -388,7 +518,11 @@ impl Viewer {
         if let Some(path) = self.path.clone()
             && explorer.select(&path, Some(height))
         {
-            // The file shown stays: what it differs from HEAD by may have changed.
+            // A deleted file is shown from the base, which may be another commit now: read again.
+            if self.deleted_in_work_tree(&path).is_some() {
+                return Outcome::Select(path);
+            }
+            // The file shown stays: what it differs from the base by may have changed.
             self.load_base(now);
             return Outcome::Paint;
         }
@@ -397,6 +531,9 @@ impl Viewer {
             return Outcome::Select(first);
         }
         if self.git.head_marks && self.path.is_some() {
+            if self.git.since.is_some() {
+                return Outcome::Notice("nothing differs from the picked commit");
+            }
             return Outcome::Notice("nothing differs from HEAD");
         }
         // Nothing differs from HEAD any more (a commit): the markers against the old HEAD go.
@@ -423,13 +560,14 @@ impl Viewer {
         let root = explorer.root().to_path_buf();
         let generation = self.git.base_generation;
         match change {
-            Some(change) if !self.git.shown_notice => match change.head_path {
+            Some(change) if !self.git.shown_notice => match change.base_path {
                 None => self.set_base(String::new(), now),
-                Some(head_path) => self.git.jobs.push(Job::Base {
+                Some(base_path) => self.git.jobs.push(Job::Base {
                     generation,
                     path,
                     root,
-                    head_path,
+                    since: self.git.since.clone(),
+                    base_path,
                 }),
             },
             _ => {
@@ -461,7 +599,7 @@ impl Viewer {
                     .unwrap_or_default();
                 self.notify(
                     &format!(
-                        "cannot read {} from HEAD: {}",
+                        "cannot read {} as committed: {}",
                         one_line(&name),
                         one_line(&e)
                     ),
@@ -558,15 +696,19 @@ impl Viewer {
         self.notify(&step_message(index, count, false, forward), NOTE_MS, now);
     }
 
-    /// Browse mode: the file shown was deleted in the work tree and `d` / `D` lists it: the
-    /// browsed folder and its path in HEAD, to show it as HEAD has it.
-    pub fn deleted_in_work_tree(&self, path: &Path) -> Option<(PathBuf, String)> {
+    /// Browse mode: the file shown was deleted in the work tree and `d` / `D` lists it: where to
+    /// read it from, to show it as the base (HEAD or the picked commit) has it.
+    pub fn deleted_in_work_tree(&self, path: &Path) -> Option<DeletedFile> {
         let explorer = self.explorer.as_ref()?;
         let change = explorer.change_of(path)?;
         if change.kind != ChangeKind::D {
             return None;
         }
-        Some((explorer.root().to_path_buf(), change.head_path.clone()?))
+        Some(DeletedFile {
+            root: explorer.root().to_path_buf(),
+            since: self.git.since.clone(),
+            base_path: change.base_path.clone()?,
+        })
     }
 
     // ---- the content search ----

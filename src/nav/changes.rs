@@ -326,7 +326,7 @@ pub enum NoMarks {
     Unchanged,
     Cleared,
     NothingShown,
-    /// `d`: the file is as HEAD has it.
+    /// `d`: the file is as HEAD (or the commit picked with `B`) has it.
     SameAsHead,
 }
 
@@ -335,7 +335,7 @@ pub fn no_marks_message(why: NoMarks) -> &'static str {
         NoMarks::Unchanged => "no changes since the file was opened",
         NoMarks::Cleared => "change marks cleared; the next change marks again",
         NoMarks::NothingShown => "the last change left nothing on screen to mark",
-        NoMarks::SameAsHead => "no changes against HEAD",
+        NoMarks::SameAsHead => "no changes in this file",
     }
 }
 
