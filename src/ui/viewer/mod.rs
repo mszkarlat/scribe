@@ -2539,9 +2539,22 @@ mod tests {
             landed
         };
         // Shown again, so the run loop reads it from the picked commit.
-        assert_eq!(list_changes(&mut v), Some(Outcome::Select(g)));
+        assert_eq!(list_changes(&mut v), Some(Outcome::Select(g.clone())));
         // Listed again (the folder watcher, `r`): the file stays where it is scrolled to.
         v.refresh_explorer();
+        assert_eq!(list_changes(&mut v), Some(Outcome::Paint));
+        // Back to HEAD, and the file opened from it before the listing lands: not read again.
+        v.handle(&Key::named("B"), now);
+        let generation = commits_generation(&mut v);
+        let commits = recent_commits(&root, &AtomicBool::new(false)).unwrap();
+        v.take_commits(generation, Ok(commits), now);
+        v.handle(&Key::named("enter"), now);
+        v.open(
+            g.clone(),
+            crate::explorer::load::notice("as HEAD has it"),
+            None,
+            now,
+        );
         assert_eq!(list_changes(&mut v), Some(Outcome::Paint));
         std::fs::remove_dir_all(&root).unwrap();
     }

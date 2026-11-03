@@ -11,7 +11,8 @@ use crate::nav::diff::split_lines;
 
 use super::commits::Commit;
 use super::files::{
-    FILE_LIMIT, ListError, MAX_GIT_STDERR, is_inside, read_capped_text, reap, run_git, safe_git,
+    FILE_LIMIT, ListError, MAX_GIT_STDERR, is_inside, read_capped_text, reap, run_git,
+    run_git_in_repo, safe_git,
 };
 
 /// How a file differs from the base: modified, added, deleted, renamed.
@@ -105,9 +106,10 @@ pub fn changed_files(
         .first()
         .map(|p| p.trim_end_matches('\n').to_string())
         .unwrap_or_default();
+    // From here on `root` is in a work tree: git failing is an error, not "no repository".
     let blank_filters = blank_filter_args(root, cancel)?;
     let tracked = tracked_line_counts(root, &blank_filters, since, cancel)?;
-    let listed = match since {
+    let (files, partial) = match since {
         None => changes_against_head(root, &blank_filters, &prefix, cancel)?,
         Some(commit) => changes_since(
             root,
@@ -117,9 +119,6 @@ pub fn changed_files(
             &tracked,
             cancel,
         )?,
-    };
-    let Some((files, partial)) = listed else {
-        return Ok(None);
     };
     let files = with_line_counts(files, &tracked, &prefix, root, cancel)?;
     Ok(Some(ChangeList { files, partial }))
@@ -131,7 +130,7 @@ fn changes_against_head(
     blank_filters: &[String],
     prefix: &str,
     cancel: &AtomicBool,
-) -> Result<Option<(Vec<ChangedFile>, bool)>, ListError> {
+) -> Result<(Vec<ChangedFile>, bool), ListError> {
     let mut args = blank_filters.to_vec();
     args.extend(
         [
@@ -146,20 +145,15 @@ fn changes_against_head(
         .map(String::from),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(status) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
-        return Ok(None);
-    };
-    Ok(Some((
-        parse_status(&status.entries, prefix),
-        status.partial,
-    )))
+    let status = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
+    Ok((parse_status(&status.entries, prefix), status.partial))
 }
 
 /// What differs from `hash`: the tracked files from `git diff <hash>` (the work tree against that
 /// commit, staged changes included), and the untracked files as new. Whether the listing limit cut
-/// either short. A file `--name-status` calls modified that `tracked` (the `--numstat` of the same
-/// diff) does not list only has a newer timestamp: with the index never refreshed, git cannot tell
-/// it is the same without reading it, as `--numstat` does.
+/// either short. A file the diff calls modified that `tracked` (the `--numstat` of the same diff)
+/// does not list only has a newer timestamp: with the index never refreshed, git cannot tell it is
+/// the same without reading it, as `--numstat` does.
 fn changes_since(
     root: &Path,
     hash: &str,
@@ -167,14 +161,15 @@ fn changes_since(
     prefix: &str,
     tracked: &HashMap<String, Option<LineCount>>,
     cancel: &AtomicBool,
-) -> Result<Option<(Vec<ChangedFile>, bool)>, ListError> {
+) -> Result<(Vec<ChangedFile>, bool), ListError> {
     let mut args = blank_filters.to_vec();
     args.extend(
         [
             "-c",
             "diff.autoRefreshIndex=false",
             "diff",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "-z",
             "-M",
             "--no-ext-diff",
@@ -188,9 +183,7 @@ fn changes_since(
         .map(String::from),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(diff) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
-        return Ok(None);
-    };
+    let diff = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
     let untracked_args = [
         "ls-files",
         "-z",
@@ -200,43 +193,45 @@ fn changes_since(
         "--",
         ".",
     ];
-    let Some(untracked) = run_git(root, &untracked_args, FILE_LIMIT, cancel, &[0])? else {
-        return Ok(None);
-    };
-    let files: Vec<ChangedFile> = parse_name_status(&diff.entries, &untracked.entries, prefix)
+    let untracked = run_git_in_repo(root, &untracked_args, FILE_LIMIT, cancel, &[0])?;
+    let since = parse_raw(&diff.entries, &untracked.entries, prefix);
+    let files: Vec<ChangedFile> = since
+        .files
         .into_iter()
         .filter(|f| f.kind != ChangeKind::M || tracked.contains_key(&format!("{prefix}{}", f.path)))
         .collect();
-    let files = drop_touched_binaries(root, hash, prefix, files, tracked, cancel)?;
-    Ok(Some((files, diff.partial || untracked.partial)))
+    let files = drop_touched_binaries(root, files, &since.content_only, tracked, prefix, cancel)?;
+    Ok((files, diff.partial || untracked.partial))
 }
 
-/// Binary files hashed per `git hash-object` / `git ls-tree` run, to stay well under the
-/// command-line limit.
+/// Binary files hashed per `git hash-object` run, to stay well under the command-line limit.
 const HASH_CHUNK: usize = 200;
 
-/// `changes`, less the binary files only touched since `hash`: `--numstat` lists every binary
-/// file whose timestamp changed (as "-\t-"), so the content on disk is hashed and compared with
-/// the blob `hash` has. A file that went away since the diff, or one git cannot hash, stays
-/// listed as modified: the watcher lists again once it is gone.
+/// `changes`, less the binary files only touched since the commit: `--numstat` lists every binary
+/// file whose timestamp changed (as "-\t-"), so one whose content alone may differ
+/// (`content_only`) is hashed from disk and compared with the commit's blob. A file that went away
+/// since the diff, or one git cannot hash, stays listed as modified: the watcher lists again once
+/// it is gone.
 fn drop_touched_binaries(
     root: &Path,
-    hash: &str,
-    prefix: &str,
     changes: Vec<ChangedFile>,
+    content_only: &HashMap<String, String>,
     tracked: &HashMap<String, Option<LineCount>>,
+    prefix: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<ChangedFile>, ListError> {
     let binary: Vec<&str> = changes
         .iter()
-        .filter(|f| f.kind == ChangeKind::M)
+        .filter(|f| f.kind == ChangeKind::M && content_only.contains_key(&f.path))
         .filter(|f| matches!(tracked.get(&format!("{prefix}{}", f.path)), Some(None)))
-        .filter(|f| root.join(&f.path).is_file())
+        // Not through a link: one that replaced the file is a change of its own.
+        .filter(|f| {
+            std::fs::symlink_metadata(root.join(&f.path)).is_ok_and(|m| m.file_type().is_file())
+        })
         .map(|f| f.path.as_str())
         .collect();
     let mut unchanged: HashSet<String> = HashSet::new();
     for chunk in binary.chunks(HASH_CHUNK) {
-        let committed = committed_blobs(root, hash, prefix, chunk, cancel)?;
         let mut args = vec!["hash-object", "--no-filters", "--"];
         args.extend_from_slice(chunk);
         // Exit 128: a file went away or cannot be read (see above).
@@ -246,7 +241,7 @@ fn drop_touched_binaries(
         // One hash per line, in the order of the paths.
         let on_disk = run.entries.concat();
         for (path, blob) in chunk.iter().zip(on_disk.lines()) {
-            if committed.get(*path).is_some_and(|c| c == blob) {
+            if content_only.get(*path).is_some_and(|c| c == blob) {
                 unchanged.insert((*path).to_string());
             }
         }
@@ -256,45 +251,6 @@ fn drop_touched_binaries(
         .filter(|f| !unchanged.contains(&f.path))
         .collect();
     Ok(kept)
-}
-
-/// The blob each of `paths` (relative to `root`) has in commit `hash`, by the same relative path.
-fn committed_blobs(
-    root: &Path,
-    hash: &str,
-    prefix: &str,
-    paths: &[&str],
-    cancel: &AtomicBool,
-) -> Result<HashMap<String, String>, ListError> {
-    let repo_paths: Vec<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
-    // Literal: a name with `*` or `[` in it is not a pattern.
-    let mut args = vec![
-        "--literal-pathspecs",
-        "ls-tree",
-        "-z",
-        "--full-tree",
-        hash,
-        "--",
-    ];
-    args.extend(repo_paths.iter().map(String::as_str));
-    let Some(run) = run_git(root, &args, paths.len(), cancel, &[0])? else {
-        return Err(ListError::Git("git ls-tree found no repository".into()));
-    };
-    let mut blobs = HashMap::new();
-    // "mode type blob\tpath"
-    for entry in &run.entries {
-        let Some((meta, repo_path)) = entry.split_once('\t') else {
-            continue;
-        };
-        let Some(blob) = meta.split(' ').nth(2) else {
-            continue;
-        };
-        let Some(path) = repo_path.strip_prefix(prefix) else {
-            continue;
-        };
-        blobs.insert(path.to_string(), blob.to_string());
-    }
-    Ok(blobs)
 }
 
 /// `-c` settings that set every filter driver git's config names to nothing. `git status` and
@@ -332,16 +288,13 @@ fn tracked_line_counts(
     let rev = revision(since);
     // `^{commit}`: a full hash git has no object for passes a plain `--verify`.
     let commit = format!("{rev}^{{commit}}");
-    let Some(verified) = run_git(
+    let verified = run_git_in_repo(
         root,
         &["rev-parse", "--verify", "--quiet", &commit],
         1,
         cancel,
         &[0, 1],
-    )?
-    else {
-        return Ok(HashMap::new());
-    };
+    )?;
     if verified.code != 0 {
         if since.is_some() {
             return Err(ListError::Git(
@@ -371,9 +324,7 @@ fn tracked_line_counts(
         .map(String::from),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let Some(run) = run_git(root, &args, FILE_LIMIT, cancel, &[0])? else {
-        return Err(ListError::Git("git diff found no repository".into()));
-    };
+    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
     Ok(parse_numstat(&run.entries))
 }
 
@@ -559,20 +510,29 @@ pub fn parse_status(entries: &[String], prefix: &str) -> Vec<ChangedFile> {
     by_path.into_values().collect()
 }
 
-/// `git diff --name-status -z` entries (a status letter, then its path; a rename or copy's letter
-/// carries a score and is followed by the old path and the new one), then the untracked files
-/// (`ls-files --others --full-name`, all new), as changes against the commit diffed under
-/// `prefix` (see `parse_status`).
-pub fn parse_name_status(
-    entries: &[String],
-    untracked: &[String],
-    prefix: &str,
-) -> Vec<ChangedFile> {
+/// A diff against a commit as changes, and the files whose content alone may differ from it.
+struct SinceDiff {
+    files: Vec<ChangedFile>,
+    /// Modified with the same regular-file mode it had: its blob in the commit, by its path under
+    /// the browsed folder.
+    content_only: HashMap<String, String>,
+}
+
+/// `git diff --raw --no-abbrev -z` entries (":old_mode new_mode old_blob new_blob letter", then its
+/// path; a rename or copy's letter carries a score and is followed by the old path and the new
+/// one), then the untracked files (`ls-files --others --full-name`, all new), as changes against
+/// the commit diffed under `prefix` (see `parse_status`).
+fn parse_raw(entries: &[String], untracked: &[String], prefix: &str) -> SinceDiff {
     let mut by_path: BTreeMap<String, ChangedFile> = BTreeMap::new();
+    let mut content_only = HashMap::new();
     let mut i = 0;
     while i < entries.len() {
-        let letter = entries[i].chars().next();
+        let header: Vec<&str> = entries[i].trim_start_matches(':').split(' ').collect();
         i += 1;
+        let [old_mode, new_mode, old_blob, _new_blob, status] = header[..] else {
+            continue;
+        };
+        let letter = status.chars().next();
         if matches!(letter, Some('R' | 'C')) {
             // Cut off by the listing limit before its paths.
             let (Some(old), Some(new)) = (entries.get(i), entries.get(i + 1)) else {
@@ -597,12 +557,23 @@ pub fn parse_name_status(
             Some('M' | 'T' | 'U') => (ChangeKind::M, Some(path.clone())),
             _ => continue,
         };
+        let regular = matches!(old_mode, "100644" | "100755");
+        if letter == Some('M')
+            && regular
+            && old_mode == new_mode
+            && let Some(under_root) = path.strip_prefix(prefix)
+        {
+            content_only.insert(under_root.to_string(), old_blob.to_string());
+        }
         add_change(&mut by_path, path, kind, base_path, prefix);
     }
     for path in untracked {
         add_change(&mut by_path, path, ChangeKind::A, None, prefix);
     }
-    by_path.into_values().collect()
+    SinceDiff {
+        files: by_path.into_values().collect(),
+        content_only,
+    }
 }
 
 /// List a change at its repo-relative `change_path`, when that is a file under `prefix` made of
@@ -866,29 +837,39 @@ mod tests {
 
     #[test]
     fn a_diff_against_a_commit_becomes_changes_with_untracked_files_new() {
-        let files = parse_name_status(
-            &entries(&[
-                "M",
-                "docs/a.md",
-                "R087",
-                "docs/old.md",
-                "docs/b.md",
-                "C100",
-                "docs/a.md",
-                "docs/copy.md",
-                "D",
-                "docs/gone.md",
-                "T",
-                "docs/link.md",
-                "A",
-                "other/x.md",
-                "D",
-                "docs/kept.md",
-            ]),
+        let header = |modes: &str, blob: char, letter: &str| {
+            format!(
+                ":{modes} {} {} {letter}",
+                blob.to_string().repeat(40),
+                "0".repeat(40)
+            )
+        };
+        let diff = parse_raw(
+            &[
+                header("100644 100644", 'a', "M"),
+                "docs/a.md".into(),
+                header("100644 100644", 'b', "R087"),
+                "docs/old.md".into(),
+                "docs/b.md".into(),
+                header("100644 100644", 'c', "C100"),
+                "docs/a.md".into(),
+                "docs/copy.md".into(),
+                header("100644 000000", 'd', "D"),
+                "docs/gone.md".into(),
+                header("100644 120000", 'e', "T"),
+                "docs/link.md".into(),
+                header("100644 100755", 'f', "M"),
+                "docs/run.sh".into(),
+                header("000000 100644", '0', "A"),
+                "other/x.md".into(),
+                header("100644 000000", '1', "D"),
+                "docs/kept.md".into(),
+            ],
             &entries(&["docs/new.md", "docs/kept.md", "docs/nested/", "other/y.md"]),
             "docs/",
         );
-        let got: Vec<(&str, ChangeKind, Option<&str>)> = files
+        let got: Vec<(&str, ChangeKind, Option<&str>)> = diff
+            .files
             .iter()
             .map(|f| (f.path.as_str(), f.kind, f.base_path.as_deref()))
             .collect();
@@ -903,8 +884,16 @@ mod tests {
                 ("kept.md", ChangeKind::M, Some("docs/kept.md")),
                 ("link.md", ChangeKind::M, Some("docs/link.md")),
                 ("new.md", ChangeKind::A, None),
+                ("run.sh", ChangeKind::M, Some("docs/run.sh")),
             ]
         );
+        // Only a.md may differ by content alone: not a type, mode or index change.
+        let content_only: Vec<(&str, &str)> = diff
+            .content_only
+            .iter()
+            .map(|(path, blob)| (path.as_str(), blob.as_str()))
+            .collect();
+        assert_eq!(content_only, [("a.md", "a".repeat(40).as_str())]);
     }
 
     #[test]
@@ -1044,6 +1033,10 @@ mod tests {
         let touched = "sub/logo[1]*.png";
         std::fs::write(dir.join(touched), b"\x00png").unwrap();
         std::fs::write(dir.join("sub/edited.bin"), b"\x00old").unwrap();
+        // Same bytes, but its mode, type or index entry changes: each still a change.
+        for name in ["mode.bin", "linked.bin", "untracked.bin"] {
+            std::fs::write(dir.join("sub").join(name), b"\x00same").unwrap();
+        }
         git(&["init", "-q"]);
         git(&["add", "."]);
         git(&["commit", "-qm", "start"]);
@@ -1052,6 +1045,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(dir.join(touched), b"\x00png").unwrap();
         std::fs::write(dir.join("sub/edited.bin"), b"\x00new").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = dir.join("sub/mode.bin");
+        std::fs::set_permissions(&mode, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let linked = dir.join("sub/linked.bin");
+        std::fs::rename(&linked, dir.join("sub/target")).unwrap();
+        std::os::unix::fs::symlink("target", &linked).unwrap();
+        git(&["rm", "-q", "--cached", "sub/untracked.bin"]);
         let commits = crate::explorer::commits::recent_commits(&dir, &AtomicBool::new(false))
             .unwrap()
             .unwrap();
@@ -1064,7 +1064,16 @@ mod tests {
             .iter()
             .map(|f| (f.path.as_str(), f.kind, f.lines))
             .collect();
-        assert_eq!(got, [("edited.bin", ChangeKind::M, None)]);
+        assert_eq!(
+            got,
+            [
+                ("edited.bin", ChangeKind::M, None),
+                ("linked.bin", ChangeKind::M, None),
+                ("mode.bin", ChangeKind::M, None),
+                ("target", ChangeKind::A, None),
+                ("untracked.bin", ChangeKind::M, None),
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1092,6 +1101,43 @@ mod tests {
         assert!(
             matches!(listed, Err(ListError::Git(m)) if m.contains("no longer in the repository"))
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_failing_in_a_repository_says_why_rather_than_no_repository() {
+        let dir = std::env::temp_dir().join(format!("scribe-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        let file = dir.join("u.md");
+        std::fs::write(&file, "a\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        // A newer timestamp, and git cannot read it to tell whether it changed.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&file, "a\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = changed_files(&dir, None, &AtomicBool::new(false));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Err(ListError::Git(message)) = listed else {
+            panic!("listed: {listed:?}");
+        };
+        assert!(message.starts_with("git diff failed: "), "{message}");
+        assert!(message.contains("u.md"), "{message}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

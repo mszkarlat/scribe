@@ -83,8 +83,9 @@ pub(crate) struct GitState {
     pub head_marks: bool,
     /// `B`: `d` / `D` compare against this commit rather than HEAD (None).
     pub since: Option<Commit>,
-    /// `since` changed: the next listing reads a deleted file shown again, from the new base.
-    reread_deleted: bool,
+    /// `since` changed: the next listing reads a deleted file shown again, from the new base;
+    /// cleared once a file is shown, as that read is against the new base already.
+    pub(super) reread_deleted: bool,
     /// Bumped by every listing of the commits for `B`, so only the newest lands.
     commits_generation: u64,
     /// Set to stop the running listing of the commits (its box closed or opened again).

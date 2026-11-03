@@ -145,6 +145,7 @@ impl Viewer {
     /// What `open` and `open_notice` share: the new text in, everything tied to the old one out.
     fn replace_shown(&mut self, path: Option<PathBuf>, loaded: Loaded) {
         self.git.step_armed = None;
+        self.git.reread_deleted = false;
         self.git.drop_landing_unless(path.as_deref());
         self.path = path;
         self.doc = loaded.doc;

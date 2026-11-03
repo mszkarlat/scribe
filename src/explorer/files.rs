@@ -317,13 +317,69 @@ pub fn run_git(
     cancel: &AtomicBool,
     accept: &[i32],
 ) -> Result<Option<GitRun>, ListError> {
+    match run(root, args, limit, cancel, accept)? {
+        Ran::Output(run) => Ok(Some(run)),
+        Ran::NoRepo(_) => Ok(None),
+    }
+}
+
+/// `run_git` in a folder already known to be in a work tree: exit 128 there is git failing (an
+/// object a partial clone does not have, a file it cannot read), an error with git's message.
+pub fn run_git_in_repo(
+    root: &Path,
+    args: &[&str],
+    limit: usize,
+    cancel: &AtomicBool,
+    accept: &[i32],
+) -> Result<GitRun, ListError> {
+    match run(root, args, limit, cancel, accept)? {
+        Ran::Output(run) => Ok(run),
+        Ran::NoRepo(message) => Err(ListError::Git(format!(
+            "git {} failed: {message}",
+            subcommand(args)
+        ))),
+    }
+}
+
+/// What a git run came to: its output, or no work tree (exit 128, or no git) with git's message.
+enum Ran {
+    Output(GitRun),
+    NoRepo(String),
+}
+
+/// The git command `args` run, past the `-c` settings and options before it.
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if *arg == "-c" {
+            i += 2;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            return arg;
+        }
+        i += 1;
+    }
+    "(no command)"
+}
+
+/// `run_git`, telling no work tree apart from the other failures.
+fn run(
+    root: &Path,
+    args: &[&str],
+    limit: usize,
+    cancel: &AtomicBool,
+    accept: &[i32],
+) -> Result<Ran, ListError> {
     check(cancel)?;
     let mut command = safe_git(root);
     command.args(args);
     let mut child = match command.spawn() {
         Ok(child) => child,
         // No git, or (the same error) no `root`: a walk then reports the folder.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Ran::NoRepo("git was not found".into()));
+        }
         Err(e) => return Err(ListError::Io(e)),
     };
     let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
@@ -367,7 +423,7 @@ pub fn run_git(
         reap(&mut child);
         // stderr ends with the process.
         let _ = errors.join();
-        return Ok(Some(GitRun {
+        return Ok(Ran::Output(GitRun {
             entries,
             partial: true,
             code: 0,
@@ -384,10 +440,14 @@ pub fn run_git(
     let code = status.code();
     // 128: not a git work tree (or one git will not read).
     if code == Some(128) {
-        return Ok(None);
+        let message = match stderr_text.trim() {
+            "" => "exit 128".to_string(),
+            text => text.to_string(),
+        };
+        return Ok(Ran::NoRepo(message));
     }
     match code {
-        Some(code) if accept.contains(&code) => Ok(Some(GitRun {
+        Some(code) if accept.contains(&code) => Ok(Ran::Output(GitRun {
             entries,
             partial: false,
             code,
@@ -402,7 +462,10 @@ pub fn run_git(
             } else {
                 stderr_text.trim().to_string()
             };
-            Err(ListError::Git(format!("git {} failed: {message}", args[0])))
+            Err(ListError::Git(format!(
+                "git {} failed: {message}",
+                subcommand(args)
+            )))
         }
     }
 }
