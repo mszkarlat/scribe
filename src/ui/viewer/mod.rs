@@ -2522,21 +2522,27 @@ mod tests {
         v.take_commits(generation, Ok(commits), now);
         v.handle(&Key::named("down"), now);
         v.handle(&Key::named("enter"), now);
-        let mut landed = None;
-        for job in v.take_jobs() {
-            if let git::Job::Changes {
-                ticket,
-                root,
-                since,
-            } = job
-            {
-                let listed = changed_files(&root, since.as_ref(), &AtomicBool::new(false))
-                    .map_err(|e| e.to_string());
-                landed = Some(v.take_changes(&ticket, listed, now));
+        let list_changes = |v: &mut Viewer| {
+            let mut landed = None;
+            for job in v.take_jobs() {
+                if let git::Job::Changes {
+                    ticket,
+                    root,
+                    since,
+                } = job
+                {
+                    let listed = changed_files(&root, since.as_ref(), &AtomicBool::new(false))
+                        .map_err(|e| e.to_string());
+                    landed = Some(v.take_changes(&ticket, listed, now));
+                }
             }
-        }
+            landed
+        };
         // Shown again, so the run loop reads it from the picked commit.
-        assert_eq!(landed, Some(Outcome::Select(g)));
+        assert_eq!(list_changes(&mut v), Some(Outcome::Select(g)));
+        // Listed again (the folder watcher, `r`): the file stays where it is scrolled to.
+        v.refresh_explorer();
+        assert_eq!(list_changes(&mut v), Some(Outcome::Paint));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -31,10 +31,24 @@ impl Commit {
 }
 
 /// The newest commits on HEAD, at most `COMMIT_LIMIT`; None when `root` is not in a git work
-/// tree. Signatures are not checked (`log.showSignature` would run the repository's
-/// `gpg.program`), and no notes, decorations or mailmap (whose file may be a FIFO that never
-/// ends) are read.
+/// tree, an error before the first commit. Signatures are not checked (`log.showSignature` would
+/// run the repository's `gpg.program`), and no notes, decorations or mailmap (whose file may be a
+/// FIFO that never ends) are read.
 pub fn recent_commits(root: &Path, cancel: &AtomicBool) -> Result<Option<Vec<Commit>>, ListError> {
+    // `git log HEAD` exits 128 on an unborn HEAD, which reads as no repository.
+    let Some(head) = run_git(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        1,
+        cancel,
+        &[0, 1],
+    )?
+    else {
+        return Ok(None);
+    };
+    if head.code != 0 {
+        return Err(ListError::Git("no commits yet".into()));
+    }
     let limit = COMMIT_LIMIT.to_string();
     let args = [
         "-c",

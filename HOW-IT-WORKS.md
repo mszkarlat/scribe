@@ -243,7 +243,7 @@ sequenceDiagram
 
 In `d`, markdown files are laid out as raw source lines rather than rendered prose so every changed line can be marked and every removed line inserted in red.
 
-`B` lists the recent commits (`Job::Commits`, `git log`) in the finder box. Picking one sets `GitState::since`: from then on `Job::Changes` lists `git diff --name-status <commit>` plus the untracked files instead of `git status`, and `Job::Base` reads the old copy from that commit instead of HEAD. The new side is still the file on disk, so watching, `e` and `{` `}` work as in plain `d`. Leaving `d` / `D` or browsing another folder resets it to HEAD.
+`B` lists the recent commits (`Job::Commits`, `git log`) in the finder box. Picking one sets `GitState::since`: from then on `Job::Changes` lists `git diff --name-status <commit>` plus the untracked files instead of `git status` (a binary file it calls modified stays listed only when its bytes on disk hash differently from the commit's blob: with the index never refreshed, a newer timestamp alone looks modified), and `Job::Base` reads the old copy from that commit instead of HEAD. The new side is still the file on disk, so watching, `e` and `{` `}` work as in plain `d`. Leaving `d` / `D` or browsing another folder resets it to HEAD.
 
 The explorer's listing modes:
 

@@ -83,6 +83,8 @@ pub(crate) struct GitState {
     pub head_marks: bool,
     /// `B`: `d` / `D` compare against this commit rather than HEAD (None).
     pub since: Option<Commit>,
+    /// `since` changed: the next listing reads a deleted file shown again, from the new base.
+    reread_deleted: bool,
     /// Bumped by every listing of the commits for `B`, so only the newest lands.
     commits_generation: u64,
     /// Set to stop the running listing of the commits (its box closed or opened again).
@@ -370,6 +372,9 @@ impl Viewer {
         if let Some(explorer) = self.explorer.as_mut() {
             explorer.since = since.as_ref().map(|c| c.short().to_string());
         }
+        if self.git.since != since {
+            self.git.reread_deleted = true;
+        }
         self.git.since = since;
     }
 
@@ -490,13 +495,13 @@ impl Viewer {
         };
         match explorer.take_changes(ticket, result) {
             Ok(Fetched::Superseded) => return Outcome::Ignore,
-            // A picked commit git cannot read (exit 128) reads as no repository: HEAD next time.
             Ok(Fetched::NotGit) => {
                 self.stop_head_marks();
                 self.set_since(None);
                 self.notify("not in a git repository: no changes to show", 3000, now);
                 return Outcome::Paint;
             }
+            // A picked commit gone from the repository lands here too: HEAD next time.
             Err(e) => {
                 self.stop_head_marks();
                 self.set_since(None);
@@ -512,14 +517,16 @@ impl Viewer {
     /// one is shown. With none, `d` shows a notice (it has no file to diff); `D` keeps the file.
     fn show_listed_file(&mut self, now: Instant) -> Outcome {
         let height = self.explorer_height();
+        let reread_deleted = std::mem::take(&mut self.git.reread_deleted);
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
         if let Some(path) = self.path.clone()
             && explorer.select(&path, Some(height))
         {
-            // A deleted file is shown from the base, which may be another commit now: read again.
-            if self.deleted_in_work_tree(&path).is_some() {
+            // A deleted file is shown from the base: read again once that is another commit,
+            // not on every listing (that would scroll it back to the top).
+            if reread_deleted && self.deleted_in_work_tree(&path).is_some() {
                 return Outcome::Select(path);
             }
             // The file shown stays: what it differs from the base by may have changed.

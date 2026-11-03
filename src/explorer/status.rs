@@ -1,7 +1,7 @@
 // What differs from HEAD, or from an older commit picked with `B` (`d` / `D`): `git status` (or
 // `git diff <commit>` and the untracked files) read as changes, each with the lines it adds and
 // removes, and a file as that commit has it.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,7 +106,7 @@ pub fn changed_files(
         .map(|p| p.trim_end_matches('\n').to_string())
         .unwrap_or_default();
     let blank_filters = blank_filter_args(root, cancel)?;
-    let tracked = tracked_line_counts(root, &blank_filters, revision(since), cancel)?;
+    let tracked = tracked_line_counts(root, &blank_filters, since, cancel)?;
     let listed = match since {
         None => changes_against_head(root, &blank_filters, &prefix, cancel)?,
         Some(commit) => changes_since(
@@ -207,7 +207,94 @@ fn changes_since(
         .into_iter()
         .filter(|f| f.kind != ChangeKind::M || tracked.contains_key(&format!("{prefix}{}", f.path)))
         .collect();
+    let files = drop_touched_binaries(root, hash, prefix, files, tracked, cancel)?;
     Ok(Some((files, diff.partial || untracked.partial)))
+}
+
+/// Binary files hashed per `git hash-object` / `git ls-tree` run, to stay well under the
+/// command-line limit.
+const HASH_CHUNK: usize = 200;
+
+/// `changes`, less the binary files only touched since `hash`: `--numstat` lists every binary
+/// file whose timestamp changed (as "-\t-"), so the content on disk is hashed and compared with
+/// the blob `hash` has. A file that went away since the diff, or one git cannot hash, stays
+/// listed as modified: the watcher lists again once it is gone.
+fn drop_touched_binaries(
+    root: &Path,
+    hash: &str,
+    prefix: &str,
+    changes: Vec<ChangedFile>,
+    tracked: &HashMap<String, Option<LineCount>>,
+    cancel: &AtomicBool,
+) -> Result<Vec<ChangedFile>, ListError> {
+    let binary: Vec<&str> = changes
+        .iter()
+        .filter(|f| f.kind == ChangeKind::M)
+        .filter(|f| matches!(tracked.get(&format!("{prefix}{}", f.path)), Some(None)))
+        .filter(|f| root.join(&f.path).is_file())
+        .map(|f| f.path.as_str())
+        .collect();
+    let mut unchanged: HashSet<String> = HashSet::new();
+    for chunk in binary.chunks(HASH_CHUNK) {
+        let committed = committed_blobs(root, hash, prefix, chunk, cancel)?;
+        let mut args = vec!["hash-object", "--no-filters", "--"];
+        args.extend_from_slice(chunk);
+        // Exit 128: a file went away or cannot be read (see above).
+        let Some(run) = run_git(root, &args, 1, cancel, &[0])? else {
+            continue;
+        };
+        // One hash per line, in the order of the paths.
+        let on_disk = run.entries.concat();
+        for (path, blob) in chunk.iter().zip(on_disk.lines()) {
+            if committed.get(*path).is_some_and(|c| c == blob) {
+                unchanged.insert((*path).to_string());
+            }
+        }
+    }
+    let kept = changes
+        .into_iter()
+        .filter(|f| !unchanged.contains(&f.path))
+        .collect();
+    Ok(kept)
+}
+
+/// The blob each of `paths` (relative to `root`) has in commit `hash`, by the same relative path.
+fn committed_blobs(
+    root: &Path,
+    hash: &str,
+    prefix: &str,
+    paths: &[&str],
+    cancel: &AtomicBool,
+) -> Result<HashMap<String, String>, ListError> {
+    let repo_paths: Vec<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
+    // Literal: a name with `*` or `[` in it is not a pattern.
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        "--full-tree",
+        hash,
+        "--",
+    ];
+    args.extend(repo_paths.iter().map(String::as_str));
+    let Some(run) = run_git(root, &args, paths.len(), cancel, &[0])? else {
+        return Err(ListError::Git("git ls-tree found no repository".into()));
+    };
+    let mut blobs = HashMap::new();
+    // "mode type blob\tpath"
+    for entry in &run.entries {
+        let Some((meta, repo_path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let Some(blob) = meta.split(' ').nth(2) else {
+            continue;
+        };
+        let Some(path) = repo_path.strip_prefix(prefix) else {
+            continue;
+        };
+        blobs.insert(path.to_string(), blob.to_string());
+    }
+    Ok(blobs)
 }
 
 /// `-c` settings that set every filter driver git's config names to nothing. `git status` and
@@ -232,25 +319,36 @@ fn blank_filter_args(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, Li
     Ok(args)
 }
 
-/// The tracked files under `root` that differ from `rev`, by repo-relative path, each with the
-/// lines it adds and removes (None for a binary file), from `git diff --numstat`; none before the
-/// first commit. No diff driver, external diff or textconv the repository configures is run, and
-/// the index is not refreshed (that writes `.git/index`).
+/// The tracked files under `root` that differ from `since` (None: HEAD), by repo-relative path,
+/// each with the lines it adds and removes (None for a binary file), from `git diff --numstat`;
+/// none before the first commit. No diff driver, external diff or textconv the repository
+/// configures is run, and the index is not refreshed (that writes `.git/index`).
 fn tracked_line_counts(
     root: &Path,
     blank_filters: &[String],
-    rev: &str,
+    since: Option<&Commit>,
     cancel: &AtomicBool,
 ) -> Result<HashMap<String, Option<LineCount>>, ListError> {
-    // Exit 1: HEAD is unborn (no commit yet), so nothing is tracked against it.
-    let head = run_git(
+    let rev = revision(since);
+    // `^{commit}`: a full hash git has no object for passes a plain `--verify`.
+    let commit = format!("{rev}^{{commit}}");
+    let Some(verified) = run_git(
         root,
-        &["rev-parse", "--verify", "--quiet", rev],
+        &["rev-parse", "--verify", "--quiet", &commit],
         1,
         cancel,
         &[0, 1],
-    )?;
-    if head.is_none_or(|run| run.code != 0) {
+    )?
+    else {
+        return Ok(HashMap::new());
+    };
+    if verified.code != 0 {
+        if since.is_some() {
+            return Err(ListError::Git(
+                "the picked commit is no longer in the repository".into(),
+            ));
+        }
+        // HEAD is unborn (no commit yet): nothing is tracked against it.
         return Ok(HashMap::new());
     }
     let mut args = blank_filters.to_vec();
@@ -922,6 +1020,78 @@ mod tests {
         let paths: Vec<&str> = since.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["later.md"], "a file only touched is not a change");
         assert!(head.files.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_binary_file_only_touched_since_a_commit_is_not_a_change() {
+        let dir = std::env::temp_dir().join(format!("scribe-touched-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let git = |args: &[&str]| {
+            let ok = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        // A name that would be a pattern if git read it as one.
+        let touched = "sub/logo[1]*.png";
+        std::fs::write(dir.join(touched), b"\x00png").unwrap();
+        std::fs::write(dir.join("sub/edited.bin"), b"\x00old").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "later"]);
+        // Same bytes, a newer timestamp; the index is never refreshed, so git cannot tell.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join(touched), b"\x00png").unwrap();
+        std::fs::write(dir.join("sub/edited.bin"), b"\x00new").unwrap();
+        let commits = crate::explorer::commits::recent_commits(&dir, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        // Listed from below the top, as a browsed subfolder is.
+        let list = changed_files(&dir.join("sub"), Some(&commits[1]), &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let got: Vec<(&str, ChangeKind, Option<LineCount>)> = list
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind, f.lines))
+            .collect();
+        assert_eq!(got, [("edited.bin", ChangeKind::M, None)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_commit_gone_from_the_repository_and_an_empty_one_say_so() {
+        let dir = std::env::temp_dir().join(format!("scribe-gone-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let cancel = AtomicBool::new(false);
+        let commits = crate::explorer::commits::recent_commits(&dir, &cancel);
+        assert!(matches!(commits, Err(ListError::Git(m)) if m == "no commits yet"));
+        let gone = Commit {
+            hash: "0".repeat(39) + "1",
+            when: String::new(),
+            subject: String::new(),
+        };
+        let listed = changed_files(&dir, Some(&gone), &cancel);
+        assert!(
+            matches!(listed, Err(ListError::Git(m)) if m.contains("no longer in the repository"))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
