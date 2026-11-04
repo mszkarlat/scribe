@@ -64,7 +64,8 @@ pub struct Finder {
     pub matches: Vec<usize>,
     /// Each path's file name (a commit's whole line), folded once (see `fold_name`).
     names: Vec<String>,
-    /// Each whole path (a commit's whole line), folded once.
+    /// Each whole path (a commit's whole line), folded once; a folder's with a `/` after it, so
+    /// `docs/` finds `docs` itself.
     paths: Vec<String>,
     /// The commit box's commits, newest first: `list` holds their lines, in the same order.
     commits: Vec<Commit>,
@@ -123,7 +124,15 @@ impl Finder {
             .iter()
             .map(|p| fold_name(p.rsplit('/').next().unwrap_or(p)))
             .collect();
-        self.paths = list.paths.iter().map(|p| fold_name(p)).collect();
+        let tail = match self.kind {
+            FinderKind::Folder => "/",
+            FinderKind::File | FinderKind::Commit => "",
+        };
+        self.paths = list
+            .paths
+            .iter()
+            .map(|p| format!("{}{tail}", fold_name(p)))
+            .collect();
         self.list = Some(list);
         self.filter();
     }
@@ -178,9 +187,13 @@ impl Finder {
 
     /// A query without a `/` narrows by file name, so `src` does not list every file under
     /// `src/`; one with a `/` narrows by the whole path relative to the browsed folder, a leading
-    /// `/` dropped (the paths have none).
+    /// `/` dropped (the paths have none). A commit's line is not a path: matched whole, as typed.
     fn filter(&mut self) {
-        let needle = fold_name(self.query.trim_start_matches('/'));
+        let query = match self.kind {
+            FinderKind::Commit => self.query.as_str(),
+            FinderKind::File | FinderKind::Folder => self.query.trim_start_matches('/'),
+        };
+        let needle = fold_name(query);
         let haystack = if self.query.contains('/') {
             &self.paths
         } else {
@@ -261,6 +274,13 @@ mod tests {
         assert_eq!(f.matches.len(), 2);
         f.set_query("docs/deep");
         assert_eq!(f.selected(), Some("docs/deep"));
+        f.set_query("docs/");
+        let found: Vec<&str> = f
+            .matches
+            .iter()
+            .map(|&i| f.list.as_ref().unwrap().paths[i].as_str())
+            .collect();
+        assert_eq!(found, ["docs", "docs/deep"]);
     }
 
     #[test]
@@ -290,6 +310,8 @@ mod tests {
         );
         f.set_query("bbbb");
         assert_eq!(f.selected_commit().map(|(i, _)| i), Some(1));
+        f.set_query("/");
+        assert_eq!(f.matches, [0]);
     }
 
     #[test]
