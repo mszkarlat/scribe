@@ -3,6 +3,7 @@
 use base64::Engine;
 
 use super::diacritics::DIACRITICS;
+use crate::style::text::Segment;
 
 pub const PLACEHOLDER: char = '\u{10EEEE}';
 const CHUNK: usize = 4096;
@@ -39,17 +40,32 @@ pub fn delete_sequence(id: u32) -> String {
 
 pub const DELETE_ALL: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
-/// SGR foreground parameters carrying the image id (8-bit for small ids, 24-bit above).
+/// SGR foreground parameters carrying the image id, always as a 24-bit colour: a multiplexer
+/// that rewrites palette colours would change a small id sent as `38;5;N`, and the cells would
+/// no longer point at their image.
 pub fn id_sgr(id: u32) -> String {
-    if id < 256 {
-        return format!("38;5;{id}");
-    }
     format!(
         "38;2;{};{};{}",
         (id >> 16) & 0xff,
         (id >> 8) & 0xff,
         id & 0xff
     )
+}
+
+/// The image a segment's placeholder cells show: the id `id_sgr` put in its colour.
+pub fn placeholder_image(segment: &Segment) -> Option<u32> {
+    if !segment.text.starts_with(PLACEHOLDER) {
+        return None;
+    }
+    let sgr = segment.style.fg_sgr.as_deref()?;
+    let rgb = sgr.strip_prefix("38;2;")?;
+    let mut parts = rgb.split(';').map(str::parse::<u32>);
+    let (Some(Ok(r)), Some(Ok(g)), Some(Ok(b)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    Some((r << 16) | (g << 8) | b)
 }
 
 /// One row of placeholder cells: each is the placeholder, then the row and column diacritics.
@@ -67,6 +83,7 @@ pub fn placeholder_cells(row: usize, cols: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::text::Style;
 
     #[test]
     fn transmissions_are_chunked_and_quiet() {
@@ -75,6 +92,15 @@ mod tests {
         assert!(seq.starts_with("\x1b_Ga=T,U=1,q=2,f=100,i=3,c=10,r=4,m=1;"));
         assert!(seq.contains("\x1b_Gm=0;"));
         assert_eq!(id_sgr(300), "38;2;0;1;44");
+        assert_eq!(id_sgr(3), "38;2;0;0;3");
+        let row = Segment {
+            text: placeholder_cells(0, 2),
+            style: Style {
+                fg_sgr: Some(id_sgr(70_000).into()),
+                ..Style::PLAIN
+            },
+        };
+        assert_eq!(placeholder_image(&row), Some(70_000));
         assert_eq!(
             placeholder_cells(0, 2)
                 .chars()

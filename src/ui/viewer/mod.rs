@@ -1,10 +1,11 @@
 // The viewer's state: the laid-out document, the top row, the mode and the status note; keys
 // change it and `frame` draws it as rows of segments. No terminal I/O here (see ui/run.rs).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::diagram::kitty::placeholder_image;
 use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::Doc;
@@ -621,12 +622,29 @@ impl Viewer {
         changed
     }
 
-    /// Image transmissions and deletions to write before the next frame.
+    /// Image transmissions and deletions to write before the next frame. An image is sent once
+    /// its rows come within a screen of the view, so it is in the terminal before it scrolls in,
+    /// and deleted once they are more than two screens away (the gap keeps scrolling back and
+    /// forth from sending it again and again).
     pub fn pending_sequences(&self) -> String {
-        self.diagrams
-            .as_ref()
-            .map(DiagramService::pending_sequences)
-            .unwrap_or_default()
+        let Some(diagrams) = &self.diagrams else {
+            return String::new();
+        };
+        let height = self.body_height();
+        let near = self.images_in_rows(self.top.saturating_sub(height), self.top + 2 * height);
+        let kept = self.images_in_rows(self.top.saturating_sub(2 * height), self.top + 3 * height);
+        diagrams.pending_sequences(&near, &kept)
+    }
+
+    /// The images whose placeholder rows lie in `from..to`.
+    fn images_in_rows(&self, from: usize, to: usize) -> HashSet<u32> {
+        let to = to.min(self.lines.len());
+        let from = from.min(to);
+        self.lines[from..to]
+            .iter()
+            .flat_map(|line| line.segs.iter())
+            .filter_map(placeholder_image)
+            .collect()
     }
 
     /// The terminal's images are gone (deleted before a hand-off): send them again.

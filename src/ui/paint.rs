@@ -95,12 +95,14 @@ fn put_row(buf: &mut Buffer, y: u16, segs: &[Segment]) {
     }
 }
 
-/// Paint a frame; `prefix` (image transmissions and deletions) goes out first, in the same
-/// synchronised update.
+/// Paint a frame; `prefix` (image transmissions and deletions) goes out first, before the
+/// synchronised update: a multiplexer buffers an update whole, and images (hundreds of KB) inside
+/// one can be dropped. An image shows only once the frame paints its placeholders,
+/// so sending it early changes nothing on screen.
 pub fn draw(terminal: &mut Term, frame: &Frame, prefix: &str) -> io::Result<()> {
     let backend = terminal.backend_mut();
-    backend.write_all(SYNC_ON.as_bytes())?;
     backend.write_all(prefix.as_bytes())?;
+    backend.write_all(SYNC_ON.as_bytes())?;
     terminal.draw(|f| {
         let area = f.area();
         let buf = f.buffer_mut();

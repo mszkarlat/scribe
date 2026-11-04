@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use super::cache::DiagramCache;
 use super::kitty::{MAX_CELLS, delete_sequence, transmit_sequence};
 use super::render::{RenderRequest, Rendered};
@@ -94,7 +96,7 @@ impl DiagramService {
                 queue: VecDeque::new(),
                 current: None,
                 next_job: 1,
-                next_image: 1,
+                next_image: first_image_id(std::process::id()),
                 timeouts: 0,
                 timed_out_keys: HashSet::new(),
                 deferred: false,
@@ -299,9 +301,11 @@ impl DiagramService {
         self.inner.borrow_mut().problem.take()
     }
 
-    /// Escape sequences to write before the next frame: new transmissions, and deletions of
-    /// images the last layout no longer shows.
-    pub fn pending_sequences(&self) -> String {
+    /// Escape sequences to write before the next frame: transmissions of the images `near` the
+    /// screen, and deletions of those the last layout no longer shows or that are no longer
+    /// `kept` (scrolled far away). Terminals hold a bounded amount of image memory and evict the
+    /// oldest image past it, so a long document's images are never all sent at once.
+    pub fn pending_sequences(&self, near: &HashSet<u32>, kept: &HashSet<u32>) -> String {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let mut out = String::new();
@@ -309,7 +313,7 @@ impl DiagramService {
             let (DiagramStatus::Ready { image_id, .. }, Some(r)) = (&e.status, &e.rendered) else {
                 continue;
             };
-            if e.transmitted || !inner.in_use.contains(image_id) {
+            if e.transmitted || !inner.in_use.contains(image_id) || !near.contains(image_id) {
                 continue;
             }
             out.push_str(&transmit_sequence(*image_id, &r.png, r.cols, r.rows));
@@ -319,7 +323,7 @@ impl DiagramService {
         let gone: Vec<u32> = inner
             .sent_ids
             .iter()
-            .filter(|id| !inner.in_use.contains(id))
+            .filter(|id| !inner.in_use.contains(id) || !kept.contains(id))
             .copied()
             .collect();
         for id in gone {
@@ -351,9 +355,24 @@ fn insert(inner: &mut Inner, key: &str, entry: Entry) {
     }
 }
 
+/// Image ids stay below this: the cell's 24-bit colour carries them.
+const IMAGE_ID_LIMIT: u32 = 1 << 24;
+
+/// This process's first image id, spread over the 24-bit range by its pid: two scribes in panes of
+/// a multiplexer that shares the outer terminal's images would otherwise both number from
+/// 1 and replace each other's images. Leaves room for 2^20 images before the ids wrap.
+fn first_image_id(pid: u32) -> u32 {
+    let digest = Sha256::digest(pid.to_be_bytes());
+    let spread = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]);
+    spread % (IMAGE_ID_LIMIT - (1 << 20)) + 1
+}
+
 fn ready(inner: &mut Inner, key: &str, rendered: Rendered) {
     let image_id = inner.next_image;
     inner.next_image += 1;
+    if inner.next_image >= IMAGE_ID_LIMIT {
+        inner.next_image = 1;
+    }
     let status = DiagramStatus::Ready {
         image_id,
         cols: rendered.cols,
@@ -391,4 +410,54 @@ fn evict(inner: &mut Inner) {
         }
     }
     inner.order = kept;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_images_near_the_screen_are_sent_and_ones_not_kept_are_deleted() {
+        let cache = DiagramCache::new(std::env::temp_dir().join("scribe-service-test"), false);
+        let service =
+            DiagramService::new(10, 20, "#000000".into(), "#ffffff".into(), cache, |_| true);
+        let (near_id, far_id) = {
+            let mut inner = service.inner.borrow_mut();
+            let mut ids = Vec::new();
+            for key in ["near", "far"] {
+                let rendered = Rendered {
+                    png: vec![0x89, b'P', b'N', b'G'],
+                    cols: 4,
+                    rows: 2,
+                    width: 40,
+                    height: 40,
+                };
+                ready(&mut inner, key, rendered);
+                let DiagramStatus::Ready { image_id, .. } = inner.entries[key].status else {
+                    panic!("{key} is not ready");
+                };
+                inner.in_use.insert(image_id);
+                ids.push(image_id);
+            }
+            (ids[0], ids[1])
+        };
+        let near = HashSet::from([near_id]);
+        let sent = service.pending_sequences(&near, &near);
+        assert!(sent.contains(&format!(",i={near_id},")));
+        assert!(!sent.contains(&format!(",i={far_id},")));
+        assert_eq!(service.pending_sequences(&near, &near), "");
+        let deleted = service.pending_sequences(&HashSet::new(), &HashSet::new());
+        assert_eq!(deleted, delete_sequence(near_id));
+    }
+
+    #[test]
+    fn processes_start_their_image_ids_apart_and_within_24_bits() {
+        let starts: HashSet<u32> = (1..200).map(first_image_id).collect();
+        assert!(starts.len() > 190);
+        assert!(
+            starts
+                .iter()
+                .all(|id| (1..IMAGE_ID_LIMIT - (1 << 20)).contains(id))
+        );
+    }
 }
