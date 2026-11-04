@@ -62,7 +62,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `Tab` | move the keys between the explorer and the file (a click does the same) |
 | `t` | hide or show the explorer (hidden under 50 columns) |
 | `<` `>` | narrow or widen the explorer |
-| `o` `p` | find a file by name (`o` in the explorer, `p` anywhere). In a git repo, git's files only; elsewhere every file outside the `skip-folders` (see Config file). `Tab` in the box searches all files instead, and back. At most 200,000 |
+| `o` `p` | find a file by name, or by path when the query holds a `/` (`docs/guide` finds `docs/guide.md`, `guide` alone does not list every file under `guide/`). `o` in the explorer, `p` anywhere. In a git repo, git's files only; elsewhere every file outside the `skip-folders` (see Config file). `Tab` in the box searches all files instead, and back. At most 200,000 |
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |
 | `←` | close a folder, or go to its parent |

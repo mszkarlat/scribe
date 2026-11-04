@@ -1,6 +1,7 @@
 // The find-a-file box (`o` / `p` in browse mode), the cd box (`l` in the explorer) and the commit
 // box (`B`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
-// folders) whose name contains the query, or the commits whose line does, and the selected one.
+// folders) whose name contains the query (whose path does, when the query holds a `/`), or the
+// commits whose line does, and the selected one.
 // Drawing and keys are the viewer's; this holds only the state.
 use std::collections::HashSet;
 
@@ -58,10 +59,13 @@ pub struct Finder {
     pub list: Option<FileList>,
     /// Why the files could not be listed.
     pub error: Option<String>,
-    /// Indices into `list.paths` whose name contains the query, in list order.
+    /// Indices into `list.paths` whose name (or path, see `filter`) contains the query, in list
+    /// order.
     pub matches: Vec<usize>,
     /// Each path's file name (a commit's whole line), folded once (see `fold_name`).
     names: Vec<String>,
+    /// Each whole path (a commit's whole line), folded once.
+    paths: Vec<String>,
     /// The commit box's commits, newest first: `list` holds their lines, in the same order.
     commits: Vec<Commit>,
 }
@@ -82,6 +86,7 @@ impl Finder {
             error: None,
             matches: Vec::new(),
             names: Vec::new(),
+            paths: Vec::new(),
             commits: Vec::new(),
         }
     }
@@ -90,6 +95,7 @@ impl Finder {
     pub fn set_commits(&mut self, commits: Vec<Commit>) {
         let paths: Vec<String> = commits.iter().map(commit_line).collect();
         self.names = paths.iter().map(|line| fold_name(line)).collect();
+        self.paths = self.names.clone();
         self.list = Some(FileList {
             paths,
             from: ListedFrom::Git,
@@ -117,6 +123,7 @@ impl Finder {
             .iter()
             .map(|p| fold_name(p.rsplit('/').next().unwrap_or(p)))
             .collect();
+        self.paths = list.paths.iter().map(|p| fold_name(p)).collect();
         self.list = Some(list);
         self.filter();
     }
@@ -134,6 +141,7 @@ impl Finder {
         self.list = None;
         self.error = None;
         self.names.clear();
+        self.paths.clear();
         self.matches.clear();
         self.sel = 0;
         self.scroll = 0;
@@ -168,10 +176,17 @@ impl Finder {
         self.scroll = self.scroll.min(self.matches.len().saturating_sub(visible));
     }
 
+    /// A query without a `/` narrows by file name, so `src` does not list every file under
+    /// `src/`; one with a `/` narrows by the whole path relative to the browsed folder, a leading
+    /// `/` dropped (the paths have none).
     fn filter(&mut self) {
-        let needle = fold_name(&self.query);
-        self.matches = self
-            .names
+        let needle = fold_name(self.query.trim_start_matches('/'));
+        let haystack = if self.query.contains('/') {
+            &self.paths
+        } else {
+            &self.names
+        };
+        self.matches = haystack
             .iter()
             .enumerate()
             .filter(|(_, n)| n.contains(&needle))
@@ -214,6 +229,38 @@ mod tests {
         assert_eq!(found, ["docs/guide.md", "GUIDE-2.md"]);
         f.move_by(5);
         assert_eq!(f.selected(), Some("GUIDE-2.md"));
+    }
+
+    #[test]
+    fn a_query_with_a_slash_narrows_by_the_whole_path_leading_slash_dropped() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(list(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
+        let found = |f: &Finder| -> Vec<String> {
+            f.matches
+                .iter()
+                .map(|&i| f.list.as_ref().unwrap().paths[i].clone())
+                .collect()
+        };
+        f.set_query("docs/gui");
+        assert_eq!(found(&f), ["docs/guide.md"]);
+        f.set_query("/Docs/Guide.md");
+        assert_eq!(found(&f), ["docs/guide.md"]);
+        f.set_query("guides/");
+        assert_eq!(found(&f), ["guides/a.md"]);
+        f.set_query("/");
+        assert_eq!(found(&f).len(), 3);
+        f.set_query("docs");
+        assert_eq!(found(&f), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_cd_box_takes_a_folder_path_too() {
+        let mut f = Finder::new(FinderKind::Folder);
+        f.set_list(folder_list(&list(&["docs/deep/x.sh", "src/deep/y.sh"])));
+        f.set_query("deep");
+        assert_eq!(f.matches.len(), 2);
+        f.set_query("docs/deep");
+        assert_eq!(f.selected(), Some("docs/deep"));
     }
 
     #[test]
