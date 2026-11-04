@@ -1,9 +1,11 @@
 // The viewer's main loop: threads read the terminal, wait for signals, watch the file and
 // highlight code, and all of them send events down one channel to this thread, which owns the
 // terminal and all state.
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -122,15 +124,42 @@ pub struct ViewerOptions {
     pub skip_folders: Vec<String>,
 }
 
-/// The terminal keys are read from: always a fresh /dev/tty, as `less` does, also when stdin is
-/// the terminal, so the descriptor is scribe's own. It is non-blocking: a read never waits, so the
-/// input thread can always be paused within one poll. (A copy of stdin would share its flags, and
-/// non-blocking mode would leak into the editor's and the shell's stdin.)
+/// The terminal keys are read from: the terminal's own device, opened fresh as `less` does, also
+/// when stdin is the terminal, so the descriptor is scribe's own. It is non-blocking: a read never
+/// waits, so the input thread can always be paused within one poll. (A copy of stdin would share
+/// its flags, and non-blocking mode would leak into the editor's and the shell's stdin.)
+///
+/// The device is found by name (`/dev/ttys004`), not opened as `/dev/tty`: macOS's poll does not
+/// support that alias device and reports it invalid at once, which read as "readable" and spun
+/// the input thread at a full core for as long as scribe ran.
 fn key_input() -> io::Result<File> {
+    let device = terminal_device();
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open("/dev/tty")
+        .open(&device)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", device.display())))
+}
+
+/// The device behind the first standard descriptor that is a terminal; `/dev/tty` when none is.
+fn terminal_device() -> PathBuf {
+    [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO]
+        .into_iter()
+        .find_map(terminal_name)
+        .unwrap_or_else(|| PathBuf::from("/dev/tty"))
+}
+
+/// `ttyname` of a descriptor: the device path, or None when it is not a terminal.
+fn terminal_name(fd: i32) -> Option<PathBuf> {
+    let mut name = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: `name` is writable for its whole length for the duration of the call; ttyname_r
+    // writes a NUL-terminated path within that length or returns an error code.
+    let code = unsafe { libc::ttyname_r(fd, name.as_mut_ptr().cast(), name.len()) };
+    if code != 0 {
+        return None;
+    }
+    let end = name.iter().position(|byte| *byte == 0)?;
+    Some(PathBuf::from(OsStr::from_bytes(&name[..end])))
 }
 
 /// Lets the main thread stop the input thread reading while a child (the editor) has the
@@ -177,11 +206,22 @@ fn readable(fd: i32, ms: i32) -> io::Result<bool> {
             Err(e)
         };
     }
-    Ok(n > 0)
+    if n == 0 {
+        return Ok(false);
+    }
+    // An invalid or failed descriptor is reported as an event too, not as readiness: a read
+    // would fail with nothing to wait on, and the caller would poll again at once, forever.
+    if poll.revents & (libc::POLLNVAL | libc::POLLERR) != 0 {
+        return Err(io::Error::other(format!(
+            "the terminal cannot be polled for keys (revents {:#x})",
+            poll.revents
+        )));
+    }
+    Ok(true)
 }
 
 /// The thread reading keys. While paused (a child has the terminal) it closes its descriptor and
-/// opens a fresh one on resuming: a /dev/tty descriptor held while a shell takes the terminal
+/// opens a fresh one on resuming: a terminal descriptor held while a shell takes the terminal
 /// fails with EIO afterwards.
 fn spawn_input(first: File, gate: Arc<InputGate>, events: Sender<Event>) {
     thread::spawn(move || {
@@ -380,7 +420,7 @@ pub fn run_viewer(
     let input = key_input().map_err(|e| {
         io::Error::new(
             e.kind(),
-            format!("stdin is not a terminal and /dev/tty cannot be opened ({e}); pipe the output instead (scribe FILE.md | less -R)"),
+            format!("the terminal cannot be opened for keys ({e}); pipe the output instead (scribe FILE.md | less -R)"),
         )
     })?;
     install_panic_hook();

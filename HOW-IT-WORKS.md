@@ -75,11 +75,11 @@ The event loop waits on the channel with a timeout set to the earliest upcoming 
 
 ## 4. The life of a key press
 
-Input bytes are read from scribe's own non-blocking `/dev/tty` descriptor rather than stdin, so piped markdown on stdin and interactive input never mix. `KeyDecoder` decodes that stream on the main thread because terminal replies (colours, cell size, graphics support, device attributes) arrive on the same descriptor and must never become key presses.
+Input bytes are read from scribe's own non-blocking descriptor on the terminal's device (`/dev/ttys004`, named by `ttyname`; not `/dev/tty`, which macOS's poll cannot wait on) rather than stdin, so piped markdown on stdin and interactive input never mix. `KeyDecoder` decodes that stream on the main thread because terminal replies (colours, cell size, graphics support, device attributes) arrive on the same descriptor and must never become key presses.
 
 ```mermaid
 sequenceDiagram
-    participant TTY as /dev/tty
+    participant TTY as terminal device
     participant IN as input thread
     participant LOOP as event loop
     participant DEC as KeyDecoder

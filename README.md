@@ -98,7 +98,7 @@ scribe reopens each file where you left it, stored in `$XDG_STATE_HOME/scribe/po
 
 ## Options
 
-`--diff` (start a folder in `d`), `--width N` (piped; default `$COLUMNS` or 80, at most 10,000), `--no-mouse`, `--no-watch`, `--no-restore`, `--no-images`, `--no-cache`, `--color` / `--no-color`, `--timing`, `--config`, `--health`, `-h` / `--help`, `-v` / `--version`. `--` ends the options. A usage error exits with status 2; an unreadable file with 1. When stdin is not a terminal, keys are read from `/dev/tty`.
+`--diff` (start a folder in `d`), `--width N` (piped; default `$COLUMNS` or 80, at most 10,000), `--no-mouse`, `--no-watch`, `--no-restore`, `--no-images`, `--no-cache`, `--color` / `--no-color`, `--timing`, `--config`, `--health`, `-h` / `--help`, `-v` / `--version`. `--` ends the options. A usage error exits with status 2; an unreadable file with 1. Keys are read from the terminal's own device, so piped markdown on stdin and keys never mix.
 
 ### Config file
 
