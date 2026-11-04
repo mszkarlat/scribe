@@ -218,12 +218,11 @@ def body_rows(): return screen_rows()[:-1]
 
 def held_images(buf):
     """The image ids `buf` leaves on the terminal: each transmission adds one, a delete by id
-    (a=d,d=I) removes it, a delete of all (a=d,d=A) removes every one."""
+    (a=d,d=I) removes it."""
     held = set()
-    for m in re.finditer(rb'\x1b_Ga=T,[^;]*?i=(\d+)|\x1b_Ga=d,d=I,i=(\d+)|\x1b_Ga=d,d=A', buf):
+    for m in re.finditer(rb'\x1b_Ga=T,[^;]*?i=(\d+)|\x1b_Ga=d,d=I,i=(\d+)', buf):
         if m.group(1): held.add(m.group(1))
-        elif m.group(2): held.discard(m.group(2))
-        else: held.clear()
+        else: held.discard(m.group(2))
     return held
 
 def kitty_reply(sent):

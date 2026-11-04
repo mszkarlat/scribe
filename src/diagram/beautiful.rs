@@ -3,8 +3,8 @@
 // read, so each one is replaced with a blend of the terminal's own colours.
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Runtime};
 
-use super::detect::header_index;
-use super::render::blend;
+use super::detect::{DiagramType, header_index};
+use super::render::{LINE_SHARE, NODE_BORDER_SHARE, NODE_FILL_SHARE, blend};
 
 /// The bundle and how to rebuild it: assets/js/build.sh.
 const BUNDLE: &str = include_str!("../../assets/js/beautiful-mermaid.js");
@@ -37,7 +37,7 @@ const MEMORY_LIMIT: usize = 512 * 1024 * 1024;
 const MAX_STACK: usize = 4 * 1024 * 1024;
 
 /// Each variable the SVG uses, as a share of the way from the background to the foreground.
-/// Lines, box borders and box fills match the Rust renderer's theme (render.rs).
+/// Lines, box borders and box fills are the Rust renderer's (render.rs).
 const COLOURS: [(&str, f64); 14] = [
     ("--bg", 0.0),
     ("--fg", 1.0),
@@ -45,10 +45,10 @@ const COLOURS: [(&str, f64); 14] = [
     ("--_text-sec", 0.60),
     ("--_text-muted", 0.40),
     ("--_text-faint", 0.25),
-    ("--_line", 0.70),
+    ("--_line", LINE_SHARE),
     ("--_arrow", 0.85),
-    ("--_node-fill", 0.10),
-    ("--_node-stroke", 0.45),
+    ("--_node-fill", NODE_FILL_SHARE),
+    ("--_node-stroke", NODE_BORDER_SHARE),
     ("--_group-fill", 0.0),
     ("--_group-hdr", 0.05),
     ("--_inner-stroke", 0.12),
@@ -57,10 +57,11 @@ const COLOURS: [(&str, f64); 14] = [
 
 /// One engine per worker process, started on its first diagram (the bundle takes ~170 ms).
 fn start() -> Result<Context, String> {
-    let runtime = Runtime::new().map_err(|e| format!("cannot start QuickJS: {e}"))?;
+    let quickjs = |e: rquickjs::Error| format!("cannot start QuickJS: {e}");
+    let runtime = Runtime::new().map_err(quickjs)?;
     runtime.set_memory_limit(MEMORY_LIMIT);
     runtime.set_max_stack_size(MAX_STACK);
-    let context = Context::full(&runtime).map_err(|e| format!("cannot start QuickJS: {e}"))?;
+    let context = Context::full(&runtime).map_err(quickjs)?;
     context.with(|ctx| {
         ctx.eval::<(), _>(PRELUDE)
             .catch(&ctx)
@@ -88,18 +89,16 @@ fn failure(what: &str, error: &CaughtError) -> String {
 
 fn call(ctx: &Ctx, source: &str, family: &str) -> Result<String, String> {
     let js = |e: rquickjs::Error| format!("beautiful-mermaid: {e}");
+    let drawing = |e: CaughtError| failure("cannot draw the diagram", &e);
     let render: Function = ctx.globals().get("renderMermaidSVG").map_err(js)?;
     let options = Object::new(ctx.clone()).map_err(js)?;
     options.set("font", family).map_err(js)?;
     let svg = render
         .call::<_, String>((source, options))
         .catch(ctx)
-        .map_err(|e| failure("cannot draw the diagram", &e))?;
+        .map_err(drawing)?;
     let run_queued: Function = ctx.globals().get("runQueuedTimers").map_err(js)?;
-    run_queued
-        .call::<_, ()>(())
-        .catch(ctx)
-        .map_err(|e| failure("cannot draw the diagram", &e))?;
+    run_queued.call::<_, ()>(()).catch(ctx).map_err(drawing)?;
     Ok(svg)
 }
 
@@ -114,10 +113,18 @@ pub enum Failure {
     Failed(String),
 }
 
-/// The diagram as SVG in the terminal's colours (`#rrggbb` background and foreground).
-pub fn render_svg(source: &str, bg: &str, fg: &str, family: &str) -> Result<String, Failure> {
-    let source = normalized_source(source);
-    if misreads_an_arrow(&source) {
+/// The diagram (a flowchart or sequence diagram, as `kind` says) as SVG in the terminal's
+/// colours (`#rrggbb` background and foreground).
+pub fn render_svg(
+    source: &str,
+    kind: DiagramType,
+    bg: &str,
+    fg: &str,
+    family: &str,
+) -> Result<String, Failure> {
+    let flowchart = kind == DiagramType::Flowchart;
+    let source = normalized_source(source, flowchart);
+    if flowchart && misreads_an_arrow(&source) {
         return Err(Failure::Unsupported);
     }
     let svg = ENGINE
@@ -137,7 +144,7 @@ pub fn render_svg(source: &str, bg: &str, fg: &str, family: &str) -> Result<Stri
 /// is cut, and a header with no direction gets mermaid's default, `TD`. In a flowchart, `;` ends a
 /// statement, which beautiful-mermaid reads only at a line's end: each statement goes on a line of
 /// its own (`graph TD; A-->B; B-->C`).
-fn normalized_source(source: &str) -> String {
+fn normalized_source(source: &str, flowchart: bool) -> String {
     let lines: Vec<&str> = source.split('\n').collect();
     let Some(index) = header_index(&lines) else {
         return source.to_string();
@@ -145,11 +152,8 @@ fn normalized_source(source: &str) -> String {
     let header_line = lines[index].split("%%").next().unwrap_or("");
     let mut header_parts = statements(header_line).into_iter();
     let mut header = header_parts.next().unwrap_or_default();
-    let flowchart = header == "graph"
-        || header == "flowchart"
-        || header.starts_with("graph ")
-        || header.starts_with("flowchart ");
-    if header == "graph" || header == "flowchart" {
+    let bare = header == "graph" || header == "flowchart";
+    if bare {
         header.push_str(" TD");
     }
     let mut out = vec![header];
@@ -202,23 +206,25 @@ fn outside_labels(line: &str) -> Vec<(char, bool)> {
 fn statements(line: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
+    let mut keep = |part: &str| {
+        let part = part.trim();
+        if !part.is_empty() {
+            parts.push(part.to_string());
+        }
+    };
     for (c, outside) in outside_labels(line) {
         if c == ';' && outside {
-            parts.push(std::mem::take(&mut current));
+            keep(&current);
+            current.clear();
             continue;
         }
         current.push(c);
     }
-    parts.push(current);
-    let kept: Vec<String> = parts
-        .iter()
-        .map(|part| part.trim().to_string())
-        .filter(|part| !part.is_empty())
-        .collect();
-    if kept.is_empty() {
-        return vec![String::new()];
+    keep(&current);
+    if parts.is_empty() {
+        parts.push(String::new());
     }
-    kept
+    parts
 }
 
 /// A flowchart holding an arrow beautiful-mermaid 1.1.3 reads wrong, dropping the edge with no
@@ -227,12 +233,7 @@ fn statements(line: &str) -> Vec<String> {
 /// (`--o`, `--x`) and long thick arrows (`===>`). Labels are not read, and a false match costs
 /// only the other renderer's layout.
 fn misreads_an_arrow(source: &str) -> bool {
-    let mut lines = source.split('\n');
-    let header = lines.next().unwrap_or("");
-    if !(header.starts_with("graph") || header.starts_with("flowchart")) {
-        return false;
-    }
-    lines.any(|line| {
+    source.split('\n').skip(1).any(|line| {
         let code: Vec<char> = outside_labels(line)
             .into_iter()
             .map(|(c, outside)| if outside { c } else { ' ' })
@@ -365,6 +366,7 @@ fn replace_vars(styling: &str, bg: &str, fg: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagram::detect::detect_diagram;
 
     #[test]
     fn colour_variables_become_terminal_colours() {
@@ -398,20 +400,23 @@ mod tests {
     #[test]
     fn sources_are_reduced_to_what_beautiful_mermaid_reads() {
         assert_eq!(
-            normalized_source("---\ntitle: x\n---\nflowchart LR %% note\n  A --> B"),
+            normalized_source("---\ntitle: x\n---\nflowchart LR %% note\n  A --> B", true),
             "flowchart LR\nA --> B"
         );
         assert_eq!(
-            normalized_source("graph TD; A-->B; B-->C;"),
+            normalized_source("graph TD; A-->B; B-->C;", true),
             "graph TD\nA-->B\nB-->C"
         );
-        assert_eq!(normalized_source("graph\n  A --> B"), "graph TD\nA --> B");
         assert_eq!(
-            normalized_source("graph TD\n  A[\"f(x); g\"] -->|a;b| B; B --> C"),
+            normalized_source("graph\n  A --> B", true),
+            "graph TD\nA --> B"
+        );
+        assert_eq!(
+            normalized_source("graph TD\n  A[\"f(x); g\"] -->|a;b| B; B --> C", true),
             "graph TD\nA[\"f(x); g\"] -->|a;b| B\nB --> C"
         );
         assert_eq!(
-            normalized_source("sequenceDiagram\n  A->>B: one; two"),
+            normalized_source("sequenceDiagram\n  A->>B: one; two", false),
             "sequenceDiagram\n  A->>B: one; two"
         );
     }
@@ -431,7 +436,8 @@ mod tests {
             "---\ntitle: Hello\n---\nflowchart LR\n  A --> B",
             "flowchart TD\n  A[\"@import base\"] --> B[\"var(--primary)\"]",
         ] {
-            let svg = render_svg(source, "#1e1e2e", "#cdd6f4", "Helvetica").unwrap();
+            let kind = detect_diagram(source).kind;
+            let svg = render_svg(source, kind, "#1e1e2e", "#cdd6f4", "Helvetica").unwrap();
             assert!(svg.starts_with("<svg"));
             assert!(!svg.contains("var(--_"));
         }
@@ -440,7 +446,13 @@ mod tests {
     #[test]
     fn an_unlabelled_self_loop_beside_another_part_has_no_size() {
         let source = "flowchart TD\n  A --> B\n  B --> B\n  C --> D";
-        let result = render_svg(source, "#1e1e2e", "#cdd6f4", "Helvetica");
+        let result = render_svg(
+            source,
+            DiagramType::Flowchart,
+            "#1e1e2e",
+            "#cdd6f4",
+            "Helvetica",
+        );
         assert_eq!(result, Err(Failure::Unsupported));
     }
 
@@ -461,7 +473,6 @@ mod tests {
             "graph TD\nmy-node --> other",
             "graph TD\nA -->|x--y| B",
             "graph TD\nA[\"a-->b\"] --> B",
-            "sequenceDiagram\nA-->>B: hi",
         ] {
             assert!(!misreads_an_arrow(read), "{read}");
         }

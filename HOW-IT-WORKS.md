@@ -201,19 +201,19 @@ sequenceDiagram
         C-->>SVC: PNG and cell size
         SVC-->>LAY: Ready, image id and cell size
         LAY->>LAY: build Unicode placeholder rows
-        SVC->>T: Kitty transmit once before paint
+        SVC->>T: Kitty transmit before paint, once near the view
     else cache miss
         SVC-->>LAY: Pending, draw framed source
         SVC->>WK: length-prefixed request
-        WK->>WK: mermaid to SVG to PNG
+        WK->>WK: mermaid to SVG (beautiful-mermaid or mermaid-rs-renderer) to PNG
         WK-->>SVC: PNG and cell size
         SVC->>C: store atomically, trigger re-layout
     end
 ```
 
-- Cache keys hash the renderer version and the full render request: mermaid source, terminal foreground and background colours, available column width, and cell pixel size.
+- Cache keys hash the running binary (its size and modification time, so a rebuild or upgrade never reuses another build's images) and the full render request: mermaid source, terminal foreground and background colours, available column width, and cell pixel size.
 - A render past 20 s is killed (and the worker respawned on the next job) so only that fence fails. A successful render resets the timeout counter, but once three renders time out, the remaining render queue is dropped and other uncached fences in the document are immediately marked failed rather than tried; the budget resets once a layout no longer asks for any timed-out fence.
-- Images are placed in the text grid with Kitty Unicode placeholder cells, while `DiagramService::pending_sequences` supplies the one-time Kitty transmissions (and deletions) written by `ui::paint` before the frame. Placeholders scroll and clip with surrounding text like any other row.
+- Images are placed in the text grid with Kitty Unicode placeholder cells, while `DiagramService::pending_sequences` supplies the Kitty transmissions and deletions written by `ui::paint` before the frame (outside its synchronised update). An image is sent once its rows come within a screen of the view and deleted once they are more than two screens away, so the terminal never holds a long document's images all at once; leaving the screen (quit, the editor, a shell) deletes each sent image by id. Placeholders scroll and clip with surrounding text like any other row.
 - Without Kitty graphics, with `--no-images`, or when a render fails, flowcharts, state diagrams, sequence diagrams, and C4 diagrams fall back to structured text listings (other diagram types stay framed source).
 
 ## 9. Browse mode and git

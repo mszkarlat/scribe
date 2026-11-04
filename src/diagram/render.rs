@@ -113,16 +113,22 @@ pub fn blend(a: &str, b: &str, p: f64) -> String {
     )
 }
 
+/// Shares of the way from the background to the foreground for the colours both renderers draw
+/// (beautiful.rs uses them too), so a diagram looks the same whichever drew it.
+pub const NODE_FILL_SHARE: f64 = 0.10;
+pub const NODE_BORDER_SHARE: f64 = 0.45;
+pub const LINE_SHARE: f64 = 0.70;
+
 /// A theme from the terminal's own colours, so a diagram sits on the reader's background.
 fn terminal_theme(bg: &str, fg: &str, family: &str) -> Theme {
     let mut t = Theme::dark();
     t.font_family = family.to_string();
     t.background = bg.to_string();
-    t.primary_color = blend(bg, fg, 0.10);
+    t.primary_color = blend(bg, fg, NODE_FILL_SHARE);
     t.primary_text_color = fg.to_string();
-    t.primary_border_color = blend(bg, fg, 0.45);
+    t.primary_border_color = blend(bg, fg, NODE_BORDER_SHARE);
     t.text_color = fg.to_string();
-    t.line_color = blend(bg, fg, 0.70);
+    t.line_color = blend(bg, fg, LINE_SHARE);
     t.secondary_color = blend(bg, fg, 0.16);
     t.tertiary_color = blend(bg, fg, 0.06);
     t.edge_label_background = blend(bg, fg, 0.10);
@@ -178,15 +184,14 @@ pub fn raster_width(box_w: f64, nw: f64, nh: f64) -> f64 {
 /// beautiful-mermaid would draw wrong (`Failure::Unsupported`). Any other beautiful-mermaid
 /// failure is shown as it is.
 fn draw_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
-    match detect_diagram(&req.source).kind {
-        DiagramType::Flowchart | DiagramType::Sequence => {
-            match render_svg(&req.source, &req.bg, &req.fg, family) {
-                Ok(svg) => Ok(svg),
-                Err(Failure::Unsupported) => rust_svg(req, family),
-                Err(Failure::Failed(message)) => Err(message),
-            }
-        }
-        _ => rust_svg(req, family),
+    let kind = detect_diagram(&req.source).kind;
+    if !matches!(kind, DiagramType::Flowchart | DiagramType::Sequence) {
+        return rust_svg(req, family);
+    }
+    match render_svg(&req.source, kind, &req.bg, &req.fg, family) {
+        Ok(svg) => Ok(svg),
+        Err(Failure::Unsupported) => rust_svg(req, family),
+        Err(Failure::Failed(message)) => Err(message),
     }
 }
 

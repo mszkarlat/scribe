@@ -37,7 +37,6 @@ const MAX_TIMEOUTS: usize = 3;
 struct Entry {
     status: DiagramStatus,
     rendered: Option<Rendered>,
-    transmitted: bool,
 }
 
 struct Queued {
@@ -59,9 +58,9 @@ struct Inner {
     /// This layout was told "not tried" for a fence: it is laid out again once the count resets.
     deferred: bool,
     /// What the last layout asked for, and the one being collected.
-    in_use: HashSet<u32>,
     requested: HashSet<String>,
-    collecting: Option<(HashSet<u32>, HashSet<String>)>,
+    collecting: Option<HashSet<String>>,
+    /// The images on the terminal: sent, and not deleted since.
     sent_ids: HashSet<u32>,
     cache: DiagramCache,
     /// A note for the status bar (a cache that could not be written).
@@ -100,7 +99,6 @@ impl DiagramService {
                 timeouts: 0,
                 timed_out_keys: HashSet::new(),
                 deferred: false,
-                in_use: HashSet::new(),
                 requested: HashSet::new(),
                 collecting: None,
                 sent_ids: HashSet::new(),
@@ -136,7 +134,7 @@ impl DiagramService {
         let inner = &mut *inner;
         let key = inner.cache.key(&request);
         match &mut inner.collecting {
-            Some((_, requested)) => requested.insert(key.clone()),
+            Some(requested) => requested.insert(key.clone()),
             None => inner.requested.insert(key.clone()),
         };
         if !inner.entries.contains_key(&key) {
@@ -154,25 +152,17 @@ impl DiagramService {
                     Entry {
                         status: DiagramStatus::Pending,
                         rendered: None,
-                        transmitted: false,
                     },
                 );
                 self.enqueue(inner, key.clone(), request);
             }
         }
-        let status = inner.entries[&key].status.clone();
-        if let DiagramStatus::Ready { image_id, .. } = status {
-            match &mut inner.collecting {
-                Some((in_use, _)) => in_use.insert(image_id),
-                None => inner.in_use.insert(image_id),
-            };
-        }
-        status
+        inner.entries[&key].status.clone()
     }
 
     pub fn begin_layout(&self) {
         let mut inner = self.inner.borrow_mut();
-        inner.collecting = Some((HashSet::new(), HashSet::new()));
+        inner.collecting = Some(HashSet::new());
         inner.deferred = false;
     }
 
@@ -181,10 +171,9 @@ impl DiagramService {
     /// "not tried" then, so it must run again.
     pub fn end_layout(&self) -> bool {
         let mut inner = self.inner.borrow_mut();
-        let Some((in_use, requested)) = inner.collecting.take() else {
+        let Some(requested) = inner.collecting.take() else {
             return false;
         };
-        inner.in_use = in_use;
         inner.requested = requested;
         let still_asked = inner
             .timed_out_keys
@@ -241,7 +230,6 @@ impl DiagramService {
                 Entry {
                     status: DiagramStatus::Failed("the renderer thread stopped".into()),
                     rendered: None,
-                    transmitted: false,
                 },
             );
         }
@@ -287,7 +275,6 @@ impl DiagramService {
                     Entry {
                         status: DiagramStatus::Failed(error),
                         rendered: None,
-                        transmitted: false,
                     },
                 );
             }
@@ -302,38 +289,33 @@ impl DiagramService {
     }
 
     /// Escape sequences to write before the next frame: transmissions of the images `near` the
-    /// screen, and deletions of those the last layout no longer shows or that are no longer
-    /// `kept` (scrolled far away). Terminals hold a bounded amount of image memory and evict the
-    /// oldest image past it, so a long document's images are never all sent at once.
+    /// screen, and deletions of those no longer `kept` (scrolled far away, or gone from the
+    /// layout). Both come from the rows the last layout produced. Terminals hold a bounded amount
+    /// of image memory and evict the oldest image past it, so a long document's images are never
+    /// all sent at once.
     pub fn pending_sequences(&self, near: &HashSet<u32>, kept: &HashSet<u32>) -> String {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let mut out = String::new();
-        for e in inner.entries.values_mut() {
+        for e in inner.entries.values() {
             let (DiagramStatus::Ready { image_id, .. }, Some(r)) = (&e.status, &e.rendered) else {
                 continue;
             };
-            if e.transmitted || !inner.in_use.contains(image_id) || !near.contains(image_id) {
+            if inner.sent_ids.contains(image_id) || !near.contains(image_id) {
                 continue;
             }
             out.push_str(&transmit_sequence(*image_id, &r.png, r.cols, r.rows));
-            e.transmitted = true;
             inner.sent_ids.insert(*image_id);
         }
         let gone: Vec<u32> = inner
             .sent_ids
             .iter()
-            .filter(|id| !inner.in_use.contains(id) || !kept.contains(id))
+            .filter(|id| !kept.contains(id))
             .copied()
             .collect();
         for id in gone {
             out.push_str(&delete_sequence(id));
             inner.sent_ids.remove(&id);
-            for e in inner.entries.values_mut() {
-                if matches!(e.status, DiagramStatus::Ready { image_id, .. } if image_id == id) {
-                    e.transmitted = false;
-                }
-            }
         }
         evict(inner);
         out
@@ -344,16 +326,7 @@ impl DiagramService {
     /// images. They are all sent again on return.
     pub fn delete_sent(&self) -> String {
         let mut inner = self.inner.borrow_mut();
-        let out: String = inner
-            .sent_ids
-            .iter()
-            .map(|id| delete_sequence(*id))
-            .collect();
-        inner.sent_ids.clear();
-        for e in inner.entries.values_mut() {
-            e.transmitted = false;
-        }
-        out
+        inner.sent_ids.drain().map(delete_sequence).collect()
     }
 }
 
@@ -392,7 +365,6 @@ fn ready(inner: &mut Inner, key: &str, rendered: Rendered) {
         Entry {
             status,
             rendered: Some(rendered),
-            transmitted: false,
         },
     );
 }
@@ -444,7 +416,6 @@ mod tests {
                 let DiagramStatus::Ready { image_id, .. } = inner.entries[key].status else {
                     panic!("{key} is not ready");
                 };
-                inner.in_use.insert(image_id);
                 ids.push(image_id);
             }
             (ids[0], ids[1])
