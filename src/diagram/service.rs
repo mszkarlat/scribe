@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use super::cache::{DiagramCache, cache_key};
+use super::cache::DiagramCache;
 use super::kitty::{MAX_CELLS, delete_sequence, transmit_sequence};
 use super::render::{RenderRequest, Rendered};
 use super::worker::{Finished, Job, spawn_renderer};
@@ -130,9 +130,9 @@ impl DiagramService {
             cell_w: self.cell_w,
             cell_h: self.cell_h,
         };
-        let key = cache_key(&request);
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
+        let key = inner.cache.key(&request);
         match &mut inner.collecting {
             Some((_, requested)) => requested.insert(key.clone()),
             None => inner.requested.insert(key.clone()),

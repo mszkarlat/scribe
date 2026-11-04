@@ -6,6 +6,8 @@ use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, fontdb};
 use serde::{Deserialize, Serialize};
 
+use super::beautiful::render_svg;
+use super::detect::{DiagramType, detect_diagram};
 use super::kitty::{MAX_CELLS, MAX_PNG_BYTES};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,15 +173,27 @@ pub fn raster_width(box_w: f64, nw: f64, nh: f64) -> f64 {
     (box_w * 2.0).min((MAX_PIXELS * nw / nh).sqrt()).max(1.0)
 }
 
+/// Flowcharts and sequence diagrams go through beautiful-mermaid, whose ELK layout routes edges
+/// more directly; every other kind through mermaid-rs-renderer.
+fn draw_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
+    match detect_diagram(&req.source).kind {
+        DiagramType::Flowchart | DiagramType::Sequence => {
+            render_svg(&req.source, &req.bg, &req.fg, family)
+        }
+        _ => {
+            let options = RenderOptions {
+                theme: terminal_theme(&req.bg, &req.fg, family),
+                layout: layout(),
+            };
+            mermaid_rs_renderer::render_with_options(&req.source, options)
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
 pub fn render_diagram(req: &RenderRequest) -> Result<Rendered, String> {
     let fonts = fonts();
-    let options = RenderOptions {
-        theme: terminal_theme(&req.bg, &req.fg, &fonts.family),
-        layout: layout(),
-    };
-    let svg = mermaid_rs_renderer::render_with_options(&req.source, options)
-        .map_err(|e| e.to_string())?;
-    let svg = strip_images(&svg);
+    let svg = strip_images(&draw_svg(req, &fonts.family)?);
     let mut parse = usvg::Options {
         fontdb: fonts.db.clone(),
         ..usvg::Options::default()

@@ -1,4 +1,5 @@
 // Mermaid diagrams: images through the Kitty graphics protocol, text listings otherwise.
+pub mod beautiful;
 pub mod c4;
 pub mod cache;
 pub mod detect;

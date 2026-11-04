@@ -7,7 +7,7 @@ A terminal markdown reader in the spirit of [glow](https://github.com/charmbrace
 - **A folder** (`scribe docs/`, or `scribe` alone for the working folder) is browsed: an explorer on the left, the file under its cursor on the right. Binary files, files over 2 MB (`r` shows one anyway) and unreadable files show a one-line notice.
 - **stdin** (`cat FILE.md | scribe`, or `scribe -`) is read as markdown; it is not watched and no position is remembered. With no argument, stdin is read only when it is a pipe or a file. `scribe -- -` reads a file named `-`.
 
-scribe is one Rust binary (about 10 MB) with no runtime to install.
+scribe is one Rust binary (about 12 MB) with no runtime to install.
 
 ## Install
 
@@ -136,7 +136,7 @@ Measured with `bench/bench.py` on an idle M-series MacBook on 2026-10-30 (`bench
 | Scroll one line in a 4 MB markdown file | under 2 ms | 0.4 ms typically; **58 ms** at worst while code blocks colour in |
 | Show an append to the file on disk | under 30 ms | **32 ms** |
 | Open a 64 MB code file | under 1.5 s, scroll under 5 ms, memory under 4× the file | opens in 1.3 s, but scrolling takes up to 1 s while it colours, and memory peaks at **2.3 GB** (36×) |
-| Release binary (macOS arm64) | under 15 MB | 9.6 MB |
+| Release binary (macOS arm64) | under 15 MB | 12.3 MB |
 
 The bold numbers miss their goal. Above about 1 MB of markdown or 8 MB of code, the first frame takes more than 200 ms or scrolling stutters (over 16 ms).
 

@@ -12,8 +12,6 @@ use crate::atomic::{ensure_dir, write_file_atomic};
 use super::kitty::{MAX_CELLS, MAX_PNG_BYTES};
 use super::render::{RenderRequest, Rendered};
 
-/// Part of every cache key: bump it when the renderer, the theme, the layout or the fonts change.
-pub const CACHE_VERSION: u32 = 1;
 /// Images kept in memory per run; older ones are read back from disk if asked for again.
 const MEMORY_ENTRIES: usize = 64;
 /// The disk cache is pruned to this many images and bytes, least recently used first.
@@ -31,16 +29,22 @@ pub fn cache_dir() -> PathBuf {
     base.join("scribe")
 }
 
-/// The key of a render: the renderer version and everything the request holds.
-pub fn cache_key(request: &RenderRequest) -> String {
-    let json = serde_json::to_vec(&(CACHE_VERSION, request)).unwrap_or_default();
-    let digest = Sha256::digest(&json);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+/// The running binary's size and modification time. Part of every key, so a rebuild or an
+/// upgrade starts a fresh cache: an image drawn by another build (another renderer, theme or
+/// font) is never shown.
+fn build_identity() -> io::Result<String> {
+    let meta = fs::metadata(std::env::current_exe()?)?;
+    let modified = meta
+        .modified()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(format!("{}-{}", meta.len(), modified.as_nanos()))
 }
 
 pub struct DiagramCache {
     dir: PathBuf,
     disk: bool,
+    build: String,
     memory: HashMap<String, Rendered>,
     order: VecDeque<String>,
 }
@@ -53,14 +57,24 @@ impl DiagramCache {
     /// `disk` off (`--no-cache`): memory only.
     pub fn new(dir: PathBuf, disk: bool) -> DiagramCache {
         // A cache folder others can write to (shared, or a symlink planted for it) is not used:
-        // its images go to the terminal as they are.
-        let disk = disk && private_dir(&dir);
+        // its images go to the terminal as they are. Nor is one this build cannot tell its own
+        // images apart in: without the binary's identity, keys from other builds would match.
+        let identity = build_identity();
+        let disk = disk && private_dir(&dir) && identity.is_ok();
         DiagramCache {
             dir,
             disk,
+            build: identity.unwrap_or_default(),
             memory: HashMap::new(),
             order: VecDeque::new(),
         }
+    }
+
+    /// The key of a render: this build and everything the request holds.
+    pub fn key(&self, request: &RenderRequest) -> String {
+        let json = serde_json::to_vec(&(&self.build, request)).unwrap_or_default();
+        let digest = Sha256::digest(&json);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     /// A cached render. A damaged or tampered file reads as a miss, never as a layout that fails.
@@ -201,6 +215,24 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_from_another_build_never_match() {
+        let request = RenderRequest {
+            source: "flowchart TD\n  A --> B".into(),
+            bg: "#000000".into(),
+            fg: "#ffffff".into(),
+            max_cols: 80,
+            cell_w: 10,
+            cell_h: 20,
+        };
+        assert!(build_identity().is_ok());
+        let mut cache = DiagramCache::new(std::env::temp_dir().join("scribe-key-test"), false);
+        let this_build = cache.key(&request);
+        assert_eq!(cache.key(&request), this_build);
+        cache.build = "another build".into();
+        assert_ne!(cache.key(&request), this_build);
+    }
 
     fn rendered() -> Rendered {
         Rendered {
