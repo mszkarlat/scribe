@@ -216,6 +216,16 @@ def folder_row(arrow, name):
     return -1
 def body_rows(): return screen_rows()[:-1]
 
+def held_images(buf):
+    """The image ids `buf` leaves on the terminal: each transmission adds one, a delete by id
+    (a=d,d=I) removes it, a delete of all (a=d,d=A) removes every one."""
+    held = set()
+    for m in re.finditer(rb'\x1b_Ga=T,[^;]*?i=(\d+)|\x1b_Ga=d,d=I,i=(\d+)|\x1b_Ga=d,d=A', buf):
+        if m.group(1): held.add(m.group(1))
+        elif m.group(2): held.discard(m.group(2))
+        else: held.clear()
+    return held
+
 def kitty_reply(sent):
     """Answer the graphics query the way a real terminal does: a query with q=1 or q=2 gets no OK."""
     m = re.search(rb'\x1b_G([^;]*);', sent)
@@ -388,7 +398,7 @@ if section('diagrams'):
     checks['cache written to disk'] = len(glob.glob(os.path.join(cache, 'scribe', '*.png'))) >= 1
     key(b'q', 0.5)
     _, status = waitpid(pid, 0)
-    checks['images deleted on quit (a=d,d=A)'] = b'\x1b_Ga=d,d=A' in out
+    checks['images deleted on quit, each by id (never a=d,d=A)'] = b'\x1b_Ga=T,U=1' in out and not held_images(out) and b'\x1b_Ga=d,d=A' not in out
     checks['diagram run exit status 0'] = (status >> 8) == 0
 
 # ---- small-diagram: a tiny diagram (small PNG) must render too ----
@@ -408,7 +418,8 @@ if section('small-diagram'):
 
 # ---- slow-probe: replies arrive 700 ms after the query, long after the probe timed out ----
 if section('slow-probe'):
-    spawn(['tests/visual-check.md', '--no-cache', '--no-restore'], 40, 100)
+    # A diagram near the top: images are sent only near the view.
+    spawn(['tests/fixtures/architecture.md', '--no-cache', '--no-restore'], 40, 100)
     answered = False
     asked_at = None
     end = time.time() + 15
@@ -692,7 +703,8 @@ exit 0
     seg = out[mark:]
     left = seg.find(b'\x1b[?1049l')
     back = seg.find(b'\x1b[?1049h', max(left, 0))
-    checks['edit with images: all images deleted before leaving the screen'] = 0 <= seg.find(b'\x1b_Ga=d,d=A') < left
+    shown = held_images(out[:mark])
+    checks['edit with images: each image deleted by id before leaving the screen'] = left >= 0 and bool(shown) and not (shown & held_images(out[:mark + left])) and b'\x1b_Ga=d,d=A' not in seg
     checks['edit with images: image transmitted again after re-entering'] = back >= 0 and b'\x1b_Ga=T,U=1' in seg[back:]
     checks['edit with images: exit status 0'] = nav_quit()
 
