@@ -39,13 +39,16 @@ fn spawn_under_terminal(args: &[&str]) -> Child {
     };
     let mut master: libc::c_int = -1;
     // SAFETY: forkpty creates the pseudo-terminal and forks; the child only calls execve with
-    // pointers built before the fork (no allocation after it), then _exit on failure.
+    // pointers built before the fork (no allocation after it), then _exit on failure. `size`
+    // outlives the call and forkpty only reads it: a raw pointer, since libc declares winp as
+    // *mut winsize on Apple and *const on Linux (`&mut size` makes Linux clippy ask for `&size`,
+    // which does not compile on Apple).
     let pid = unsafe {
         libc::forkpty(
             &mut master,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            &raw mut size,
         )
     };
     assert!(
