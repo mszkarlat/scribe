@@ -339,13 +339,21 @@ impl DiagramService {
         out
     }
 
-    /// The terminal lost its images (deleted before the editor ran): transmit them all again.
-    pub fn forget_transmissions(&self) {
+    /// Deletions of every image this process sent, and only those: scribe is leaving the
+    /// terminal (quit, or a child taking it over), and another scribe may share the terminal's
+    /// images. They are all sent again on return.
+    pub fn delete_sent(&self) -> String {
         let mut inner = self.inner.borrow_mut();
+        let out: String = inner
+            .sent_ids
+            .iter()
+            .map(|id| delete_sequence(*id))
+            .collect();
+        inner.sent_ids.clear();
         for e in inner.entries.values_mut() {
             e.transmitted = false;
         }
-        inner.sent_ids.clear();
+        out
     }
 }
 
@@ -448,6 +456,17 @@ mod tests {
         assert_eq!(service.pending_sequences(&near, &near), "");
         let deleted = service.pending_sequences(&HashSet::new(), &HashSet::new());
         assert_eq!(deleted, delete_sequence(near_id));
+
+        let both = HashSet::from([near_id, far_id]);
+        service.pending_sequences(&both, &both);
+        let leaving = service.delete_sent();
+        assert!(leaving.contains(&delete_sequence(near_id)));
+        assert!(leaving.contains(&delete_sequence(far_id)));
+        assert!(!leaving.contains("d=A"));
+        let back = service.pending_sequences(&both, &both);
+        assert!(
+            back.contains(&format!(",i={near_id},")) && back.contains(&format!(",i={far_id},"))
+        );
     }
 
     #[test]

@@ -20,7 +20,6 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
 use crate::diagram::cache::{DiagramCache, cache_dir};
-use crate::diagram::kitty::DELETE_ALL;
 use crate::diagram::service::DiagramService;
 use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
@@ -540,12 +539,8 @@ pub fn run_viewer(
             .push(format!("scribe: cannot stop the running command: {e}"));
     }
     // Images are deleted before the screen goes, or they would stay on the terminal.
-    let extra = if session.viewer.shows_images() {
-        DELETE_ALL
-    } else {
-        ""
-    };
-    session.screen.leave(extra)?;
+    let extra = session.viewer.delete_sent_images();
+    session.screen.leave(&extra)?;
     result?;
     let caps = session.probed.then(|| session.probe.result.clone());
     Ok(Leftovers {
@@ -1385,12 +1380,8 @@ impl Session {
         self.gate.pause();
         self.decoder.flush();
         self.suspension.active.store(true, Ordering::SeqCst);
-        let extra = if self.viewer.shows_images() {
-            DELETE_ALL
-        } else {
-            ""
-        };
-        self.screen.leave(extra)
+        let extra = self.viewer.delete_sent_images();
+        self.screen.leave(&extra)
     }
 
     /// Take the terminal back and repaint every cell (the child drew over them).
@@ -1408,8 +1399,8 @@ impl Session {
         self.terminal
             .resize(ratatui::layout::Rect::new(0, 0, area.width, area.height))?;
         self.gate.resume();
-        // The images were deleted on the way out (and the child may have cleared them too).
-        self.viewer.forget_transmissions();
+        // The images were deleted on the way out (`hand_over`) and marked unsent, so they are
+        // sent again as they come into view.
         let (cols, rows) = screen_size(&self.terminal)?;
         self.viewer.resize(cols, rows);
         Ok(())

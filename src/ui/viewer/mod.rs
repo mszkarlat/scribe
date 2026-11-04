@@ -647,14 +647,16 @@ impl Viewer {
             .collect()
     }
 
-    /// The terminal's images are gone (deleted before a hand-off): send them again.
-    pub fn forget_transmissions(&self) {
-        if let Some(d) = &self.diagrams {
-            d.forget_transmissions();
-        }
+    /// Deletions of this process's images, to write on leaving the terminal; they are sent
+    /// again on return.
+    pub fn delete_sent_images(&self) -> String {
+        self.diagrams
+            .as_ref()
+            .map(DiagramService::delete_sent)
+            .unwrap_or_default()
     }
 
-    /// Whether any image may be on screen (to delete them all on leaving).
+    /// Whether diagrams are drawn as images.
     pub fn shows_images(&self) -> bool {
         self.diagrams.is_some()
     }

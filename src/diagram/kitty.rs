@@ -38,8 +38,6 @@ pub fn delete_sequence(id: u32) -> String {
     format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
 }
 
-pub const DELETE_ALL: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
-
 /// SGR foreground parameters carrying the image id, always as a 24-bit colour: a multiplexer
 /// that rewrites palette colours would change a small id sent as `38;5;N`, and the cells would
 /// no longer point at their image.
