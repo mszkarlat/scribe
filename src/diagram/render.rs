@@ -6,7 +6,7 @@ use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, fontdb};
 use serde::{Deserialize, Serialize};
 
-use super::beautiful::render_svg;
+use super::beautiful::{Failure, render_svg};
 use super::detect::{DiagramType, detect_diagram};
 use super::kitty::{MAX_CELLS, MAX_PNG_BYTES};
 
@@ -174,21 +174,29 @@ pub fn raster_width(box_w: f64, nw: f64, nh: f64) -> f64 {
 }
 
 /// Flowcharts and sequence diagrams go through beautiful-mermaid, whose ELK layout routes edges
-/// more directly; every other kind through mermaid-rs-renderer.
+/// more directly; every other kind through mermaid-rs-renderer, as does a diagram
+/// beautiful-mermaid would draw wrong (`Failure::Unsupported`). Any other beautiful-mermaid
+/// failure is shown as it is.
 fn draw_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
     match detect_diagram(&req.source).kind {
         DiagramType::Flowchart | DiagramType::Sequence => {
-            render_svg(&req.source, &req.bg, &req.fg, family)
+            match render_svg(&req.source, &req.bg, &req.fg, family) {
+                Ok(svg) => Ok(svg),
+                Err(Failure::Unsupported) => rust_svg(req, family),
+                Err(Failure::Failed(message)) => Err(message),
+            }
         }
-        _ => {
-            let options = RenderOptions {
-                theme: terminal_theme(&req.bg, &req.fg, family),
-                layout: layout(),
-            };
-            mermaid_rs_renderer::render_with_options(&req.source, options)
-                .map_err(|e| e.to_string())
-        }
+        _ => rust_svg(req, family),
     }
+}
+
+/// The diagram through mermaid-rs-renderer.
+fn rust_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
+    let options = RenderOptions {
+        theme: terminal_theme(&req.bg, &req.fg, family),
+        layout: layout(),
+    };
+    mermaid_rs_renderer::render_with_options(&req.source, options).map_err(|e| e.to_string())
 }
 
 pub fn render_diagram(req: &RenderRequest) -> Result<Rendered, String> {
@@ -268,6 +276,24 @@ mod tests {
         assert!(r.png.starts_with(&[0x89, b'P', b'N', b'G']));
         assert!(r.cols >= 1 && r.cols <= 80);
         assert!(r.rows >= 1);
+    }
+
+    #[test]
+    fn a_flowchart_beautiful_mermaid_cannot_size_is_drawn_by_the_rust_renderer() {
+        let r = render_diagram(&request("flowchart TD\n  A --> B\n  B --> B\n  C --> D")).unwrap();
+        assert!(r.rows > 4, "drawn as a strip: {} rows", r.rows);
+    }
+
+    #[test]
+    fn a_flowchart_with_an_arrow_beautiful_mermaid_misreads_draws_every_node() {
+        let unspaced = render_diagram(&request("graph TD\n  A-->B\n  B-->C")).unwrap();
+        let spaced = render_diagram(&request("graph TD\n  A --> B\n  B --> C")).unwrap();
+        assert!(
+            unspaced.rows > 8 && spaced.rows > 8,
+            "{} and {} rows",
+            unspaced.rows,
+            spaced.rows
+        );
     }
 
     #[test]

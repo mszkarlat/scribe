@@ -19,9 +19,9 @@ pub struct Detected {
     pub c4_kind: Option<String>,
 }
 
-/// The first meaningful line: skips blank lines, `%%` comments and a leading `---` config block.
-fn header_line(source: &str) -> String {
-    let lines: Vec<&str> = source.split('\n').collect();
+/// The index of the first meaningful line: past blank lines, `%%` comments and a leading `---`
+/// config block.
+pub fn header_index(lines: &[&str]) -> Option<usize> {
     let mut i = 0;
     while i < lines.len() && lines[i].trim().is_empty() {
         i += 1;
@@ -33,13 +33,18 @@ fn header_line(source: &str) -> String {
         }
         i += 1;
     }
-    lines
-        .iter()
-        .skip(i)
-        .map(|l| l.trim())
-        .find(|t| !t.is_empty() && !t.starts_with("%%"))
-        .unwrap_or("")
-        .to_string()
+    (i..lines.len()).find(|&n| {
+        let t = lines[n].trim();
+        !t.is_empty() && !t.starts_with("%%")
+    })
+}
+
+/// The first meaningful line, trimmed.
+fn header_line(source: &str) -> String {
+    let lines: Vec<&str> = source.split('\n').collect();
+    header_index(&lines)
+        .map(|i| lines[i].trim().to_string())
+        .unwrap_or_default()
 }
 
 pub fn detect_diagram(source: &str) -> Detected {
