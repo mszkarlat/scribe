@@ -12,6 +12,7 @@ TEST_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 ARCHITECTURE = TEST_FIXTURES / "architecture.md"  # three mermaid diagrams: the first-paint file
 MARKDOWN_FILLER = TEST_FIXTURES / "readme-sample.md"  # a README: headings, lists, tables, code fences
 CODE_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "sample.ts"  # 48 KB TypeScript
+FLOWCHART = Path(__file__).resolve().parent / "fixtures" / "flowchart.md"  # one flowchart: drawn by beautiful-mermaid
 
 # The word every search looks for; planted once per repeated copy, and in some repo files.
 NEEDLE = "scribeneedle"

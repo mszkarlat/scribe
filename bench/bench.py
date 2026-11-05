@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import fixtures
-from fixtures import ARCHITECTURE, CODE_SAMPLE, KB, MARKDOWN_FILLER, MB, NEEDLE, human_size
+from fixtures import ARCHITECTURE, CODE_SAMPLE, FLOWCHART, KB, MARKDOWN_FILLER, MB, NEEDLE, human_size
 from session import IMAGE_TRANSMIT, PtySession, SessionError, run_piped
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -244,16 +244,24 @@ def bench_explorer(target: Target, ctx: Context) -> list[Measurement]:
 
 
 def bench_diagram(target: Target, ctx: Context) -> list[Measurement]:
-    """Uncached diagram: the probe answered as a Kitty terminal to the first image sent."""
-    times = []
-    for _ in range(ctx.runs):
-        with interactive(target, ctx, str(ARCHITECTURE), "--no-cache", graphics=True) as session:
-            sent = session.wait_for(IMAGE_TRANSMIT, 0, ctx.timeout)
-            if session.probe_answered_at is None:
-                raise SessionError("an image was sent before the probe was answered")
-            times.append(ms(session.probe_answered_at, sent))
-            session.quit()
-    return [Measurement("diagram", "architecture.md: probe answer to first image", "ms", statistics.median(times))]
+    """Uncached diagram: the probe answered as a Kitty terminal to the first image sent.
+
+    architecture.md opens on a C4 diagram (mermaid-rs-renderer); flowchart.md on a flowchart,
+    whose first render also starts beautiful-mermaid's JavaScript engine in the worker.
+    """
+    rows = []
+    for path in (ARCHITECTURE, FLOWCHART):
+        times = []
+        for _ in range(ctx.runs):
+            with interactive(target, ctx, str(path), "--no-cache", graphics=True) as session:
+                sent = session.wait_for(IMAGE_TRANSMIT, 0, ctx.timeout)
+                if session.probe_answered_at is None:
+                    raise SessionError("an image was sent before the probe was answered")
+                times.append(ms(session.probe_answered_at, sent))
+                session.quit()
+        label = f"{path.name}: probe answer to first image"
+        rows.append(Measurement("diagram", label, "ms", statistics.median(times)))
+    return rows
 
 
 def bench_sweep(target: Target, ctx: Context) -> list[Measurement]:
