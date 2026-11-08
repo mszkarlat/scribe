@@ -1,9 +1,8 @@
 // Watch one file and report its new contents, debounced, tolerant of editors that save by
 // writing a temporary file and renaming it over the original.
 //
-// Only the file is watched, never its folder: notify's kqueue backend re-watches a folder
-// recursively (an open descriptor per file under it) when a subfolder is added or removed, which
-// ran a browsed repository out of descriptors. A save by rename takes the watch with the old file;
+// Only the file is watched (FSEvents on macOS, inotify on Linux); in browse mode the folder has its
+// own watcher (`explorer::watch`). A save by rename can take the watch with the old file (inotify);
 // the new one is watched again before it is read. While the file is missing it is looked for
 // every 500 ms, so one put back later (a checkout) is seen. The first
 // event after a quiet spell is read 25 ms later (each event meanwhile starting that wait again),
@@ -113,7 +112,6 @@ pub fn watch_file(
         };
         let _ = to_thread.send(message);
     })?;
-    // kqueue (macOS) reports a write on the file at once, where FSEvents takes about 70 ms.
     inner.watch(&path, RecursiveMode::NonRecursive)?;
     let shown = shown.to_string();
     thread::spawn(move || {
@@ -191,9 +189,9 @@ pub fn watch_file(
             if !watching {
                 match inner.watch(&path, RecursiveMode::NonRecursive) {
                     Ok(()) => watching = true,
-                    // Still gone (mid-save, or deleted): the read below says so and polls. kqueue
-                    // reports a missing file as a generic error, so the file is looked at rather
-                    // than the error's kind.
+                    // Still gone (mid-save, or deleted): the read below says so and polls. The
+                    // file is looked at rather than the error's kind, which backends report
+                    // differently.
                     Err(_) if !path.exists() => {}
                     Err(e) => {
                         if !deliver(WatchEvent::Problem(format!(

@@ -213,6 +213,46 @@ pub fn ignored_paths(
     Ok(Some(paths))
 }
 
+/// Where a path stands to what git ignores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ignored {
+    No,
+    /// One of `ignored_paths` itself (listed greyed), or anything when the browsed folder is.
+    Itself,
+    /// Below one (build output, dependencies).
+    Inside,
+}
+
+/// Where `rel` (relative to the browsed folder) stands to `ignored` (from `ignored_paths`).
+pub fn ignored_at(rel: &Path, ignored: &HashSet<String>) -> Ignored {
+    if ignored.is_empty() {
+        return Ignored::No;
+    }
+    // The browsed folder is itself ignored (`scribe node_modules`): so is everything in it.
+    if ignored.contains(".") {
+        return Ignored::Itself;
+    }
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let mut prefix = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        if ignored.contains(&prefix) {
+            return if i + 1 == parts.len() {
+                Ignored::Itself
+            } else {
+                Ignored::Inside
+            };
+        }
+    }
+    Ignored::No
+}
+
 /// The most of git's output read: past it the listing counts as cut short.
 const MAX_GIT_STDOUT: usize = 64 * 1024 * 1024;
 /// The most of git's error output kept (the rest is read and dropped, so git never blocks).

@@ -59,7 +59,7 @@ flowchart LR
     T[input thread: Input] --> Q((event channel))
     S[signal thread: Resize, Terminate] --> Q
     W[watcher thread: Watch] --> Q
-    E[tree watcher thread: TreeChanged] --> Q
+    E[tree watcher thread: Tree] --> Q
     H[highlight thread: Highlight] --> Q
     G[listings: Files, Changes, Grep, Base] --> Q
     D[diagram worker thread: Diagram] --> Q
@@ -154,7 +154,7 @@ sequenceDiagram
 ```
 
 - The **reading anchor** (`nav::anchor`) records the 1-based source line and row offset at the top of the viewport. After a re-layout, `Viewer` restores the top row to the same content (or jumps to the bottom in follow mode `F`, or to the change in jump mode `z`).
-- Atomic rename saves (such as `vim`'s) briefly remove or replace the file. Only the file is watched (a folder watch through notify's kqueue backend can hold a descriptor per file under it). The watch ends with the file renamed away; the file at the path is watched again before it is read. If `read_regular` sees `NotFound` mid-save, the watcher retries once after 200 ms before reporting the file missing, then looks for it every 500 ms until it is back.
+- Atomic rename saves (such as `vim`'s) briefly remove or replace the file. Only the file is watched (browse mode watches the folder separately, see §9). A watch that ends with the file renamed away is started again on the file at the path before it is read. If `read_regular` sees `NotFound` mid-save, the watcher retries once after 200 ms before reporting the file missing, then looks for it every 500 ms until it is back.
 - Writes whose content matches what is already on screen are ignored. An empty read of a non-empty file is retried once after 150 ms so truncate-then-write editors do not flash blank.
 
 ## 7. Syntax highlighting
@@ -218,7 +218,7 @@ sequenceDiagram
 
 ## 9. Browse mode and git
 
-`scribe DIR` (or `scribe` with no arguments in a terminal) opens browse mode with the explorer tree on the left. Git queries (`Job::Ignored`, `Job::Changes`, `Job::Grep`, `Job::Base`, `Job::Commits`) and full-tree file listings for the fuzzy finder (`Outcome::ListFiles`) run on background threads. With watching on, the tree watcher polls the root and the open folders (their names, every 500 ms) and sends `TreeChanged` when one differs; the loop then reads the folders again, as `r` does. Opening a folder always reads it again. Each explorer listing carries a `Ticket` (with a cancellation flag), and each `HEAD` blob read carries a generation counter; when an event returns, `Viewer` drops it if a newer request, folder, or file has superseded it.
+`scribe DIR` (or `scribe` with no arguments in a terminal) opens browse mode with the explorer tree on the left. Git queries (`Job::Ignored`, `Job::Changes`, `Job::Grep`, `Job::Base`, `Job::Commits`) and full-tree file listings for the fuzzy finder (`Outcome::ListFiles`) run on background threads. With watching on, the tree watcher holds one recursive event stream (FSEvents, inotify) on the browsed folder and its git folders, and sends `Tree(Stale)` 200 ms after the first event of a burst: `tree` when a name was added, removed or renamed (the loop reads the folders again, as `r` does), and `changes` with the paths whose changes may differ (in `d` / `D`, `Job::Changes` lists those paths again, `git status` and `git diff` limited to them, and the explorer merges the result into the list shown). Git's index, `HEAD` or refs moving, a `.gitignore` edit, dropped events or more than 100 paths list every file again. Paths under what git ignores are skipped, and opens and reads never count, so scribe's own git and folder reads set nothing off; with nothing changing on disk it does no work. A changes listing the disk outdates while it runs is not stopped: the paths changed meanwhile are listed after it lands; a result equal to what is shown (the same files, line counts and base commit) is dropped. `r`, `!` and `d` / `D` / `B` always list every file. Opening a folder always reads it again. Each explorer listing carries a `Ticket` (with a cancellation flag), and each `HEAD` blob read carries a generation counter; when an event returns, `Viewer` drops it if a newer request, folder, or file has superseded it.
 
 ```mermaid
 sequenceDiagram

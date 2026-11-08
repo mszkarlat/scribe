@@ -2424,6 +2424,7 @@ fn overlay_row(under: &[Segment], over: &[Segment], left: usize, width: usize) -
 mod tests {
     use super::*;
     use crate::document::parse_markdown;
+    use crate::explorer::status::Pathspec;
     use crate::explorer::test_repo::{temp_repo, test_commit};
 
     fn viewer(lines: usize) -> Viewer {
@@ -2490,6 +2491,128 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Run the changes listings among `jobs` and hand each result back: the outcomes, in order.
+    fn run_changes(v: &mut Viewer, jobs: Vec<git::Job>, now: Instant) -> Vec<Outcome> {
+        use crate::explorer::status::changed_files;
+        use std::sync::atomic::AtomicBool;
+        let mut outcomes = Vec::new();
+        for job in jobs {
+            if let git::Job::Changes {
+                ticket,
+                root,
+                since,
+                pathspec,
+            } = job
+            {
+                let cancel = AtomicBool::new(false);
+                let listed = changed_files(&root, since.as_ref(), &pathspec, &cancel)
+                    .map_err(|e| e.to_string());
+                outcomes.push(v.take_changes(&ticket, listed, now));
+            }
+        }
+        outcomes
+    }
+
+    /// Run the changes listings `v` queued.
+    fn land_changes(v: &mut Viewer, now: Instant) -> Vec<Outcome> {
+        let jobs = v.take_jobs();
+        run_changes(v, jobs, now)
+    }
+
+    fn only(path: &str) -> Pathspec {
+        Pathspec::Paths([path.to_string()].into())
+    }
+
+    /// A repository with `a.md` and `b.md` committed and `a.md` edited, browsed with `D` on and
+    /// listed.
+    fn listing_changes(tag: &str) -> (PathBuf, impl Fn(&[&str]), Viewer) {
+        use crate::explorer::pane::Explorer;
+        let (root, git) = temp_repo(tag);
+        std::fs::write(root.join("a.md"), "one\n").unwrap();
+        std::fs::write(root.join("b.md"), "one\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        std::fs::write(root.join("a.md"), "two\n").unwrap();
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        v.handle(&Key::named("D"), now);
+        assert_eq!(land_changes(&mut v, now).len(), 1);
+        (root, git, v)
+    }
+
+    fn listed(v: &Viewer, root: &std::path::Path) -> Vec<String> {
+        let explorer = v.explorer.as_ref().unwrap();
+        let mut names: Vec<String> = ["a.md", "b.md", "c.md"]
+            .into_iter()
+            .filter(|n| explorer.change_of(&root.join(n)).is_some())
+            .map(String::from)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_disk_changing_while_the_changes_are_listed_lists_them_once_more() {
+        let (root, _git, mut v) = listing_changes("relist-dirty");
+        let now = Instant::now();
+        v.changes_stale(only("a.md"));
+        let first = v.take_jobs();
+        assert_eq!(first.len(), 1, "one listing");
+        // Two more changes while it runs: no listing stopped, none started.
+        v.changes_stale(only("b.md"));
+        v.changes_stale(only("c.md"));
+        assert!(v.take_jobs().is_empty());
+        // The first lands: one more runs, for both files, and nothing after it.
+        assert_eq!(run_changes(&mut v, first, now), [Outcome::Ignore]);
+        let second = v.take_jobs();
+        let both = Pathspec::Paths(["b.md".to_string(), "c.md".to_string()].into());
+        assert!(
+            matches!(&second[..], [git::Job::Changes { pathspec, .. }] if *pathspec == both),
+            "one listing of b.md and c.md"
+        );
+        assert_eq!(run_changes(&mut v, second, now), [Outcome::Ignore]);
+        assert!(land_changes(&mut v, now).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn listing_some_files_again_keeps_the_others() {
+        let (root, _git, mut v) = listing_changes("relist-paths");
+        let now = Instant::now();
+        std::fs::write(root.join("b.md"), "two\n").unwrap();
+        std::fs::write(root.join("c.md"), "new\n").unwrap();
+        v.changes_stale(Pathspec::Paths(
+            ["b.md".to_string(), "c.md".to_string()].into(),
+        ));
+        assert_eq!(land_changes(&mut v, now), [Outcome::Paint]);
+        assert_eq!(listed(&v, &root), ["a.md", "b.md", "c.md"]);
+        // b.md back as committed, c.md deleted: both leave the list, a.md stays.
+        std::fs::write(root.join("b.md"), "one\n").unwrap();
+        std::fs::remove_file(root.join("c.md")).unwrap();
+        v.changes_stale(Pathspec::Paths(
+            ["b.md".to_string(), "c.md".to_string()].into(),
+        ));
+        assert_eq!(land_changes(&mut v, now), [Outcome::Paint]);
+        assert_eq!(listed(&v, &root), ["a.md"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_same_files_against_a_moved_head_are_shown_again() {
+        let (root, git, mut v) = listing_changes("relist-head");
+        let now = Instant::now();
+        v.changes_stale(Pathspec::All);
+        assert_eq!(land_changes(&mut v, now), [Outcome::Ignore]);
+        // HEAD moves, the same file still differs from it by the same lines.
+        git(&["commit", "-q", "--amend", "-m", "amended"]);
+        v.changes_stale(Pathspec::All);
+        assert_eq!(land_changes(&mut v, now), [Outcome::Paint]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn picking_a_commit_shows_a_deleted_file_again_from_it() {
         use crate::explorer::commits::recent_commits;
@@ -2523,9 +2646,11 @@ mod tests {
                     ticket,
                     root,
                     since,
+                    pathspec,
                 } = job
                 {
-                    let listed = changed_files(&root, since.as_ref(), &AtomicBool::new(false))
+                    let cancel = AtomicBool::new(false);
+                    let listed = changed_files(&root, since.as_ref(), &pathspec, &cancel)
                         .map_err(|e| e.to_string());
                     landed = Some(v.take_changes(&ticket, listed, now));
                 }
@@ -2541,9 +2666,10 @@ mod tests {
             None,
             now,
         );
-        // Listed again (the folder watcher, `r`): the file stays where it is scrolled to.
+        // Listed again (the folder watcher, `r`), the same list: nothing is redone, the file
+        // stays where it is scrolled to.
         v.refresh_explorer();
-        assert_eq!(list_changes(&mut v), Some(Outcome::Paint));
+        assert_eq!(list_changes(&mut v), Some(Outcome::Ignore));
         // Back to HEAD, and the file opened from it before the listing lands: not read again.
         v.handle(&Key::named("B"), now);
         let generation = commits_generation(&mut v);

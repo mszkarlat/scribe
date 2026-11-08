@@ -14,7 +14,7 @@ use crate::explorer::commits::Commit;
 use crate::explorer::finder::{Finder, FinderKind};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
-use crate::explorer::status::{ChangeKind, ChangeList, LineCount};
+use crate::explorer::status::{ChangeKind, ChangeList, LineCount, Pathspec};
 use crate::layout::Line;
 use crate::nav::changes::{NoMarks, edge_message, no_marks_message, step_message};
 use crate::nav::diff::{diff_lines, split_lines};
@@ -33,11 +33,12 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 pub enum Job {
     /// What git ignores in the browsed folder (greyed in the explorer).
     Ignored { ticket: Ticket, root: PathBuf },
-    /// What differs from HEAD, or from `since`.
+    /// What differs from HEAD, or from `since`, in the files `pathspec` covers.
     Changes {
         ticket: Ticket,
         root: PathBuf,
         since: Option<Commit>,
+        pathspec: Pathspec,
     },
     Grep {
         ticket: Ticket,
@@ -112,6 +113,8 @@ pub(crate) struct GitState {
     /// The file `{` / `}` went on to, and whether it opens at its first change (true) or its
     /// last, once its diff against the base is in.
     landing: Option<(PathBuf, bool)>,
+    /// The files that changed on disk while a changes listing ran: listed again once it lands.
+    changes_pending: Option<Pathspec>,
     jobs: Vec<Job>,
 }
 
@@ -139,17 +142,43 @@ impl Viewer {
         std::mem::take(&mut self.git.jobs)
     }
 
+    /// List the changes now, stopping a listing in flight: the mode turned on, or the base moved.
     fn queue_changes(&mut self) {
         let Some(explorer) = self.explorer.as_mut() else {
             return;
         };
+        self.git.changes_pending = None;
         let ticket = explorer.request_changes();
+        self.push_changes_job(ticket, Pathspec::All);
+    }
+
+    /// List the changes in the files `pathspec` covers again, as the disk may have changed. While
+    /// a listing runs, they are listed once that one lands.
+    fn relist_changes(&mut self, pathspec: Pathspec) {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return;
+        };
+        if let Some(pending) = self.git.changes_pending.take() {
+            self.git.changes_pending = Some(pending.merge(pathspec));
+            return;
+        }
+        match explorer.relist_changes(pathspec.clone()) {
+            Some((ticket, listed)) => self.push_changes_job(ticket, listed),
+            None => self.git.changes_pending = Some(pathspec),
+        }
+    }
+
+    fn push_changes_job(&mut self, ticket: Ticket, pathspec: Pathspec) {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return;
+        };
         let root = explorer.root().to_path_buf();
         let since = self.git.since.clone();
         self.git.jobs.push(Job::Changes {
             ticket,
             root,
             since,
+            pathspec,
         });
     }
 
@@ -177,16 +206,16 @@ impl Viewer {
     }
 
     /// The folders were read again, or another one is browsed: ask again what git ignores, list
-    /// its changes and run its content search again.
-    pub(super) fn relist(&mut self) {
+    /// the changes in the files `changes` covers (none: None) and run the content search again.
+    pub(super) fn relist(&mut self, changes: Option<Pathspec>) {
         self.queue_ignored();
         let Some(explorer) = self.explorer.as_ref() else {
             return;
         };
-        let changes = explorer.showing_changes();
+        let showing = explorer.showing_changes();
         let grep = explorer.grep_query().map(str::to_string);
-        if changes {
-            self.queue_changes();
+        if let Some(pathspec) = changes.filter(|_| showing) {
+            self.relist_changes(pathspec);
         }
         if let Some(text) = grep {
             self.queue_grep(&text);
@@ -484,7 +513,15 @@ impl Viewer {
         self.relayout(None);
     }
 
-    /// The changed files were listed: `show_listed_file`.
+    /// Files under the browsed folder changed on disk (the folder watcher): in `d` / `D` their
+    /// changes are listed again.
+    pub fn changes_stale(&mut self, pathspec: Pathspec) {
+        if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
+            self.relist_changes(pathspec);
+        }
+    }
+
+    /// The changed files were listed: `show_listed_file`, unless the list is what is shown.
     pub fn take_changes(
         &mut self,
         ticket: &Ticket,
@@ -494,8 +531,19 @@ impl Viewer {
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
-        match explorer.take_changes(ticket, result) {
-            Ok(Fetched::Superseded) => return Outcome::Ignore,
+        let fetched = explorer.take_changes(ticket, result);
+        if !matches!(fetched, Ok(Fetched::Superseded)) {
+            // This listing landed: the files that changed meanwhile are listed now (unless the
+            // mode turned off).
+            let pending = self.git.changes_pending.take();
+            if let Some(pathspec) = pending
+                && matches!(fetched, Ok(Fetched::Shown | Fetched::Unchanged))
+            {
+                self.relist_changes(pathspec);
+            }
+        }
+        match fetched {
+            Ok(Fetched::Superseded | Fetched::Unchanged) => return Outcome::Ignore,
             Ok(Fetched::NotGit) => {
                 self.stop_head_marks();
                 self.set_since(None);
@@ -823,7 +871,7 @@ impl Viewer {
             return Outcome::Ignore;
         };
         match explorer.take_grep(ticket, result) {
-            Ok(Fetched::Superseded) => return Outcome::Ignore,
+            Ok(Fetched::Superseded | Fetched::Unchanged) => return Outcome::Ignore,
             Ok(Fetched::NotGit) => {
                 self.notify(
                     "not in a git repository: content search needs git",

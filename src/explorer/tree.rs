@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
@@ -85,14 +84,6 @@ enum Listing {
     Error(String),
 }
 
-/// Numbers the trees' listings: a tree that read, dropped or re-read a folder takes the next one.
-/// One counter for every tree, so a new tree (another folder browsed) never repeats a number.
-static LISTING_VERSION: AtomicU64 = AtomicU64::new(1);
-
-fn next_listing_version() -> u64 {
-    LISTING_VERSION.fetch_add(1, AtomicOrdering::Relaxed)
-}
-
 /// Most folders one row stands for: a symlink to a folder above would otherwise chain for ever.
 const MAX_CHAIN: usize = 64;
 
@@ -141,8 +132,6 @@ pub struct FileTree {
     /// Folder path → its entries, read when first shown and again each time it is opened (and
     /// after `refresh`).
     listings: HashMap<PathBuf, Listing>,
-    /// Changes whenever `listings` does, so the watcher is told only then.
-    version: u64,
     expanded: HashSet<PathBuf>,
     cache: Option<Vec<TreeRow>>,
     /// Folder path → its entries, built from `show_only`'s files; None while listing the disk.
@@ -155,7 +144,6 @@ impl FileTree {
             root,
             fs,
             listings: HashMap::new(),
-            version: next_listing_version(),
             expanded: HashSet::new(),
             cache: None,
             only: None,
@@ -288,32 +276,6 @@ impl FileTree {
             Err(e) => Listing::Error(format!("(cannot read: {e})")),
         };
         self.listings.insert(dir.to_path_buf(), listing);
-        self.version = next_listing_version();
-    }
-
-    /// Changes whenever a folder is read, dropped, read again, opened or closed.
-    pub fn listing_version(&self) -> u64 {
-        self.version
-    }
-
-    /// The root and the open folders (with the folders of a chain leading to one), each with the
-    /// names it held when read: what the watcher compares with the disk. A closed folder is left
-    /// out (it is read again when opened), and so is one that could not be read (its row says
-    /// why).
-    pub fn listed_folders(&self) -> Vec<(PathBuf, Vec<String>)> {
-        let mut out = Vec::new();
-        for (dir, listing) in &self.listings {
-            let Listing::Entries(entries) = listing else {
-                continue;
-            };
-            let open = *dir == self.root || self.expanded.iter().any(|e| e.starts_with(dir));
-            if !open {
-                continue;
-            }
-            let names = entries.iter().map(|e| e.name.clone()).collect();
-            out.push((dir.clone(), names));
-        }
-        out
     }
 
     pub fn is_open(&self, dir: &Path) -> bool {
@@ -326,14 +288,12 @@ impl FileTree {
         if self.expanded.insert(dir.to_path_buf()) {
             self.cache = None;
             self.listings.remove(dir);
-            self.version = next_listing_version();
         }
     }
 
     pub fn collapse(&mut self, dir: &Path) {
         if self.expanded.remove(dir) {
             self.cache = None;
-            self.version = next_listing_version();
         }
     }
 
@@ -439,7 +399,6 @@ impl FileTree {
     /// exist.
     pub fn refresh(&mut self) {
         self.listings.clear();
-        self.version = next_listing_version();
         self.cache = None;
         // Listing changed files: the caller lists them again (`show_only`).
         if self.only.is_some() {

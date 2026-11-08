@@ -30,7 +30,7 @@ use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
 use crate::explorer::status::{ChangeList, base_source, changed_files};
-use crate::explorer::watch::{TreeWatcher, watch_tree};
+use crate::explorer::watch::{Stale, TreeEvent, TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
 use crate::highlight::worker::{self, Progress};
 use crate::layout::DiagramText;
@@ -65,8 +65,9 @@ enum Event {
     Highlight(Progress),
     /// From the watcher of this generation (see `watch_generation`).
     Watch(u64, WatchEvent),
-    /// A folder the explorer shows changed on disk (a file added, removed or renamed).
-    TreeChanged,
+    /// The browsed folder changed on disk: names (read the folders again) or contents (list the
+    /// changes again); or watching it failed.
+    Tree(TreeEvent),
     /// A diagram render finished in the worker.
     Diagram(Finished),
     /// The browsed folder's files in a scope, listed for the finder.
@@ -360,9 +361,9 @@ struct Session {
     suspension: Arc<Suspension>,
     highlighter: Arc<Highlighter>,
     watcher: Option<Watcher>,
-    /// Browsing with watching on: polls the folders the explorer shows.
+    /// Browsing with watching on: the browsed folder's events.
     tree_watcher: Option<TreeWatcher>,
-    /// The explorer's listing version the tree watcher was last given.
+    /// The explorer's watch version (root and ignored paths) the tree watcher was last given.
     tree_seen: u64,
     /// Config `skip-folders`, for the finder's usual listing.
     skip_folders: Vec<String>,
@@ -477,7 +478,7 @@ pub fn run_viewer(
     spawn_signals(suspension.clone(), tx.clone())?;
     let tree_watcher = (browsing && options.watch).then(|| {
         let events = tx.clone();
-        watch_tree(move || events.send(Event::TreeChanged).is_ok())
+        watch_tree(move |event| events.send(Event::Tree(event)).is_ok())
     });
     let mut session = Session {
         terminal,
@@ -559,7 +560,7 @@ impl Session {
         let mut highlighted_since_layout = false;
         let mut next_highlight_layout = Instant::now();
         loop {
-            // Before waiting, so the tree read at start (or by the last event) is watched.
+            // Before waiting, so the folder browsed at start (or since) is watched.
             self.follow_tree();
             let now = Instant::now();
             let key_wait = self
@@ -625,11 +626,15 @@ impl Session {
                     paint |= self.file_changed(event)
                 }
                 Ok(Event::Watch(..)) => {}
-                Ok(Event::TreeChanged) => {
-                    // As after a `!` command: the folders read again, and the cursor's file shown
-                    // if the one shown is gone. An open finder still waiting for its files gets
-                    // them listed again: the refresh stopped that listing.
-                    if self.viewer.refresh_explorer() {
+                Ok(Event::Tree(TreeEvent::Stale(Stale {
+                    tree: true,
+                    changes,
+                }))) => {
+                    // As after a `!` command: the folders read again (and the changes in what
+                    // changed listed again), and the cursor's file shown if the one shown is gone.
+                    // An open finder still waiting for its files gets them listed again: the
+                    // refresh stopped that listing.
+                    if self.viewer.refresh_tree(changes) {
                         self.list_files();
                     }
                     let outcome = self.viewer.sync_explorer();
@@ -637,6 +642,16 @@ impl Session {
                         Flow::Quit => return Ok(()),
                         Flow::Go { paint: p } => paint |= p,
                     }
+                }
+                // Only file contents (or git's record) changed: `d` / `D` list their changes again.
+                Ok(Event::Tree(TreeEvent::Stale(Stale {
+                    changes: Some(pathspec),
+                    ..
+                }))) => self.viewer.changes_stale(pathspec),
+                Ok(Event::Tree(TreeEvent::Stale(_))) => {}
+                Ok(Event::Tree(TreeEvent::Problem(message))) => {
+                    self.viewer.notify(&message, 4000, Instant::now());
+                    paint = true;
                 }
                 Ok(Event::Diagram(finished)) => {
                     if self.viewer.take_diagram(finished, Instant::now()) {
@@ -746,10 +761,12 @@ impl Session {
                     ticket,
                     root,
                     since,
+                    pathspec,
                 } => {
                     thread::spawn(move || {
-                        let result = changed_files(&root, since.as_ref(), &ticket.cancel)
-                            .map_err(|e| e.to_string());
+                        let result =
+                            changed_files(&root, since.as_ref(), &pathspec, &ticket.cancel)
+                                .map_err(|e| e.to_string());
                         // Gone only when the viewer has quit.
                         let _ = events.send(Event::Changes(ticket, result));
                     });
@@ -1088,16 +1105,16 @@ impl Session {
         }
     }
 
-    /// Give the tree watcher the explorer's folders when they changed (one opened, read again).
+    /// Give the tree watcher the browsed folder and what git ignores in it, when either changed.
     fn follow_tree(&mut self) {
         let Some(watcher) = &self.tree_watcher else {
             return;
         };
-        let Some((version, folders)) = self.viewer.listed_folders_since(self.tree_seen) else {
+        let Some((version, root, ignored)) = self.viewer.watch_scope_since(self.tree_seen) else {
             return;
         };
         self.tree_seen = version;
-        watcher.follow(folders);
+        watcher.follow(root, ignored);
     }
 
     /// List the browsed folder's files for the finder, in the background.

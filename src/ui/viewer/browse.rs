@@ -1,5 +1,6 @@
 // Browse mode: the explorer to the left of the document, opening the file under its cursor, the
 // find-a-file and cd boxes, `h` / `l` to browse another folder, and the info strip (`m`).
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
@@ -10,7 +11,7 @@ use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
-use crate::explorer::watch::Folder;
+use crate::explorer::status::Pathspec;
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
 use crate::style::text::{
@@ -195,15 +196,16 @@ impl Viewer {
         explorer.take_ignored(ticket, result).map(|_| ())
     }
 
-    /// The folders the explorer has read and their names, when they changed since listing
-    /// version `seen`: for the folder watcher. None when nothing changed (or not browsing).
-    pub fn listed_folders_since(&self, seen: u64) -> Option<(u64, Vec<Folder>)> {
-        let tree = self.explorer.as_ref()?.tree();
-        let version = tree.listing_version();
+    /// The browsed folder and what git ignores in it, when either changed since `seen` (a
+    /// version): what the folder watcher follows.
+    pub fn watch_scope_since(&self, seen: u64) -> Option<(u64, PathBuf, HashSet<String>)> {
+        let explorer = self.explorer.as_ref()?;
+        let version = explorer.watch_version();
         if version == seen {
             return None;
         }
-        Some((version, tree.listed_folders()))
+        let root = explorer.root().to_path_buf();
+        Some((version, root, explorer.ignored().clone()))
     }
 
     /// The first file to show when browsing begins (the README, else the first file).
@@ -336,17 +338,23 @@ impl Viewer {
         self.say(&format!("explorer {next} columns"), now)
     }
 
-    /// Read the explorer's folders again (new and deleted files): after `r`, a shell, a command
-    /// or a change on disk. Returns whether the finder's file listing was stopped and must run
-    /// again.
+    /// Read the explorer's folders again (new and deleted files) and list every change again:
+    /// after `r`, a shell or a command. Returns whether the finder's file listing was stopped and
+    /// must run again.
     pub fn refresh_explorer(&mut self) -> bool {
+        self.refresh_tree(Some(Pathspec::All))
+    }
+
+    /// `refresh_explorer` for names that changed on disk: only the changes in the files `changes`
+    /// covers are listed again (none: None).
+    pub fn refresh_tree(&mut self, changes: Option<Pathspec>) -> bool {
         let height = self.explorer_height();
         self.meta_cache.clear();
         let mut list_again = false;
         if let Some(e) = self.explorer.as_mut() {
             list_again = e.refresh(height);
         }
-        self.relist();
+        self.relist(changes);
         list_again
     }
 
@@ -385,7 +393,7 @@ impl Viewer {
         if let Some(first) = &first {
             explorer.select(first, Some(height));
         }
-        self.relist();
+        self.relist(Some(Pathspec::All));
         match first {
             Some(first) => {
                 if Some(&first) == self.path.as_ref() {

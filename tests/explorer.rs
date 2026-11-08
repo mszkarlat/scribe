@@ -236,22 +236,6 @@ fn opening_a_folder_reads_it_again() {
 }
 
 #[test]
-fn the_watcher_is_given_the_root_and_open_folders_only() {
-    let f = Fixture::new("listed");
-    let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));
-    t.rows();
-    let folders = |t: &FileTree| {
-        let mut dirs: Vec<PathBuf> = t.listed_folders().into_iter().map(|(d, _)| d).collect();
-        dirs.sort();
-        dirs
-    };
-    assert_eq!(folders(&t), std::slice::from_ref(&f.root));
-    t.expand(&f.path("docs"));
-    t.rows();
-    assert_eq!(folders(&t), [f.root.clone(), f.path("docs")]);
-}
-
-#[test]
 fn show_only_lists_the_given_files_and_their_folders_open() {
     let f = Fixture::new("only");
     let mut t = FileTree::new(f.root.clone(), Box::new(DiskFs));

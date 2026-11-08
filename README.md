@@ -55,7 +55,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 
 ### Browsing a folder
 
-The explorer lists every file and folder, hidden ones included; in a git repo what `.gitignore` ignores is greyed. A folder holding only one folder shares its row (`src/explorer`), long names are cut in the middle so the extension stays, and it is drawn a shade darker than the document. Files added or deleted in an open folder show within about a second (not with `--no-watch`; `r` reads the folders by hand), and opening a folder always reads it fresh.
+The explorer lists every file and folder, hidden ones included; in a git repo what `.gitignore` ignores is greyed. A folder holding only one folder shares its row (`src/explorer`), long names are cut in the middle so the extension stays, and it is drawn a shade darker than the document. Files added or deleted show at once (not with `--no-watch`; `r` reads the folders by hand), and opening a folder always reads it fresh.
 
 | Key | Action |
 |---|---|
@@ -70,7 +70,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
 | `D` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `D` again or `Esc` lists every file |
-| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines; `{` `}` or its arrows step through them, and past the first or last change the same step again goes on to the previous or next file, opened at its last or first change. Markdown is shown as source while `d` is on; with nothing changed, no file is shown. `scribe --diff DIR` starts here |
+| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back in red (`-`) above where they were, new or changed lines marked with a green `+`. The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines; `{` `}` or its arrows step through them, and past the first or last change the same step again goes on to the previous or next file, opened at its last or first change. Markdown is shown as source while `d` is on; with nothing changed, no file is shown. The list follows the disk: a file an agent edits, adds or deletes, or a commit, shows without a key. `scribe --diff DIR` starts here |
 | `B` | pick a commit from the last 200 (type to narrow by hash, date or subject); `d` then compares the work tree against it, so everything committed since it is marked too, as one diff: what an agent did over several commits. The banner reads "Since a1b2c3d". The newest commit is `d` against `HEAD` again; leaving `d` / `D` or browsing another folder does too |
 | `/` `s` | content search (`/` in the explorer, `s` anywhere): the explorer lists only files containing the text, with a count; `j` `k` flip through them, each opened at its first match with `n` `N` set. Needs git; in `d` / `D` only changed files are searched. `Esc` ends it |
 

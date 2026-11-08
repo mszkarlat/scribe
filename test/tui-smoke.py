@@ -208,6 +208,14 @@ def row_of(text):
     for i, r in enumerate(screen_rows()):
         if text in r: return i
     return -1
+def until(cond, limit=3.0):
+    """Read output until `cond()` holds, at most `limit` s: for what scribe does on its own (a
+    change on disk), whose timing a slow runner stretches."""
+    end = time.time() + limit
+    while time.time() < end:
+        if cond(): return True
+        if not read_once(0.1): break
+    return cond()
 def folder_row(arrow, name):
     """The explorer row of folder `name` open (▾) or closed (▸), a file-type icon or not before the name."""
     pattern = re.compile(re.escape(arrow) + r' (?:\S )?' + re.escape(name) + r'\b')
@@ -1155,6 +1163,23 @@ if section('git'):
     key(b'd', 0.8)
     checks['git: d again leaves it; the next d is against HEAD'] = row_of('README.md') >= 0 and not any(' Since ' in r for r in screen_rows())
     key(b'\x1b', 0.2)
+    stop()
+
+    # Live in d, as while an agent works: from a clean start, edits (one in a closed subfolder) and
+    # a commit show with no key pressed.
+    os.makedirs(os.path.join(gdir, 'sub'))
+    with open(os.path.join(gdir, 'sub', 'deep.md'), 'w') as f: f.write('# Deep\n')
+    git('add', '-A'); git('commit', '-qm', 'sub')
+    nav_run([gdir, '--no-restore', '--diff'], cols=100)
+    drain(0.8)
+    checks['git live: a clean start in d shows nothing differs'] = row_of('nothing differs from HEAD') >= 0
+    with open(os.path.join(gdir, 'README.md'), 'a') as f: f.write('\nLIVE-EDIT\n')
+    checks['git live: an edit after a clean start lists the file and shows it'] = until(lambda: row_of('README.md') >= 0 and row_of('LIVE-EDIT') >= 0)
+    with open(os.path.join(gdir, 'doc.md'), 'a') as f: f.write('\nmore\n')
+    with open(os.path.join(gdir, 'sub', 'deep.md'), 'a') as f: f.write('\nmore\n')
+    checks['git live: other edited files join the list, one in a closed subfolder too'] = until(lambda: row_of('doc.md') >= 0 and row_of('deep.md') >= 0)
+    git('commit', '-qam', 'agent')
+    checks['git live: a commit leaves nothing listed'] = until(lambda: row_of('nothing differs from HEAD') >= 0)
     stop()
 
 # ---- stdin: markdown piped in, keys from the terminal; q must still end scribe; `!` shell ----

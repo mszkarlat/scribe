@@ -14,10 +14,10 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use super::files::{FileList, FileScope};
+use super::files::{FileList, FileScope, Ignored, ignored_at};
 use super::grep::GrepResult;
 use super::icons::icon_for;
-use super::status::{ChangeKind, ChangeList, ChangedFile, LineCount};
+use super::status::{ChangeKind, ChangeList, ChangedFile, LineCount, Pathspec};
 use super::tree::{DiskFs, FileTree, RowKind, TreeRow};
 
 /// What a key or click in the explorer asks the viewer to do.
@@ -87,6 +87,8 @@ pub enum Fetched {
     Superseded,
     /// The folder is not in a git work tree: the mode turned itself off.
     NotGit,
+    /// A changes listing asked for by `relist_changes` found what is shown already.
+    Unchanged,
 }
 
 /// The `d` banner, and the arrows under it: a click on one steps through the document's changes.
@@ -275,7 +277,10 @@ fn is_readme(name: &str) -> bool {
         )
 }
 
+#[derive(PartialEq)]
 struct Changes {
+    /// The commit compared against (None before the first commit).
+    base: Option<String>,
     by_path: HashMap<PathBuf, ChangedFile>,
     partial: bool,
 }
@@ -302,6 +307,9 @@ pub struct Explorer {
     /// The changed files; None until listed, and with the mode off.
     changes: Option<Changes>,
     changes_ticket: Option<Ticket>,
+    /// The listing in flight came from `relist_changes`, covering these files: its result is
+    /// merged into the list shown, and the same list again is `Unchanged`.
+    changes_merge: Option<Pathspec>,
     /// The changed-files mode also marks each file against HEAD (`d`, not `D`).
     pub marked: bool,
     /// The short hash of the commit `d` / `D` compare against (`B`); None: HEAD.
@@ -318,6 +326,8 @@ pub struct Explorer {
     /// What git ignores under the root (relative paths), drawn dim.
     ignored: HashSet<String>,
     ignored_ticket: Option<Ticket>,
+    /// Bumped when the root or the ignored paths change: the folder watcher is told then.
+    watch_version: u64,
 }
 
 /// Supersede a ticket: its work stops and its result will be dropped.
@@ -352,6 +362,7 @@ impl Explorer {
             changes_wanted: false,
             changes: None,
             changes_ticket: None,
+            changes_merge: None,
             marked: false,
             since: None,
             grep_text: None,
@@ -361,6 +372,7 @@ impl Explorer {
             all_files: FileListing::default(),
             ignored: HashSet::new(),
             ignored_ticket: None,
+            watch_version: 1,
         }
     }
 
@@ -396,6 +408,7 @@ impl Explorer {
         self.scroll = 0;
         self.ignored.clear();
         self.grep_hits = None;
+        self.watch_version += 1;
     }
 
     pub fn rows(&mut self) -> &[TreeRow] {
@@ -472,14 +485,33 @@ impl Explorer {
         self.changes.as_ref()?.by_path.get(path)
     }
 
-    /// Turn the changed-files mode on (or list again): the caller lists the changes under
-    /// `root()` with this ticket and hands the result to `take_changes`.
+    /// Turn the changed-files mode on (or list against another base): a listing in flight is
+    /// stopped. The caller lists the changes under `root()` with this ticket and hands the result
+    /// to `take_changes`, which shows it even when it is the same as before.
     pub fn request_changes(&mut self) -> Ticket {
         cancel(&mut self.changes_ticket);
         let ticket = self.ticket();
         self.changes_ticket = Some(ticket.clone());
         self.changes_wanted = true;
+        self.changes_merge = None;
         ticket
+    }
+
+    /// List the changes in the files `pathspec` covers again, as the disk may have changed: the
+    /// ticket, and what to list (every file while none are listed yet). None while a listing is in
+    /// flight: stopping it on every change would let a steady stream of writes starve it.
+    pub fn relist_changes(&mut self, pathspec: Pathspec) -> Option<(Ticket, Pathspec)> {
+        if self.changes_ticket.is_some() {
+            return None;
+        }
+        let pathspec = if self.changes.is_some() {
+            pathspec
+        } else {
+            Pathspec::All
+        };
+        let ticket = self.request_changes();
+        self.changes_merge = Some(pathspec.clone());
+        Some((ticket, pathspec))
     }
 
     /// A changes listing's result: None when the folder is not in a git work tree. A failed
@@ -503,17 +535,37 @@ impl Explorer {
                 return Err(e);
             }
         };
-        let at = self.current().map(|r| r.path);
+        let merge = self.changes_merge.take();
         let root = self.tree.root().to_path_buf();
-        let by_path = list
-            .files
-            .into_iter()
-            .map(|f| (root.join(&f.path), f))
-            .collect();
-        self.changes = Some(Changes {
-            by_path,
-            partial: list.partial,
-        });
+        let listed = list.files.into_iter().map(|f| (root.join(&f.path), f));
+        let changes = match (&merge, &self.changes) {
+            (Some(Pathspec::Paths(_)), Some(shown)) if shown.base != list.base => {
+                // HEAD moved meanwhile: the event for it lists every file again.
+                return Ok(Fetched::Unchanged);
+            }
+            (Some(spec @ Pathspec::Paths(_)), Some(shown)) => {
+                let kept = shown
+                    .by_path
+                    .iter()
+                    .filter(|(_, f)| !spec.covers(&f.path))
+                    .map(|(p, f)| (p.clone(), f.clone()));
+                Changes {
+                    base: list.base,
+                    by_path: kept.chain(listed).collect(),
+                    partial: shown.partial || list.partial,
+                }
+            }
+            _ => Changes {
+                base: list.base,
+                by_path: listed.collect(),
+                partial: list.partial,
+            },
+        };
+        if merge.is_some() && self.changes.as_ref() == Some(&changes) {
+            return Ok(Fetched::Unchanged);
+        }
+        let at = self.current().map(|r| r.path);
+        self.changes = Some(changes);
         self.apply_filter(at.as_deref());
         Ok(Fetched::Shown)
     }
@@ -715,34 +767,26 @@ impl Explorer {
             return Ok(false);
         }
         self.ignored = result?.unwrap_or_default();
+        self.watch_version += 1;
         Ok(true)
+    }
+
+    /// What git ignores under the root, by relative path.
+    pub fn ignored(&self) -> &HashSet<String> {
+        &self.ignored
+    }
+
+    /// Changes whenever the root or the ignored paths do.
+    pub fn watch_version(&self) -> u64 {
+        self.watch_version
     }
 
     /// `path` or a folder above it (up to the root) is one git ignores.
     pub fn is_ignored(&self, path: &Path) -> bool {
-        if self.ignored.is_empty() {
-            return false;
-        }
-        // The browsed folder is itself ignored (`scribe node_modules`): so is everything in it.
-        if self.ignored.contains(".") {
-            return true;
-        }
         let Ok(rel) = path.strip_prefix(self.tree.root()) else {
             return false;
         };
-        let mut prefix = String::new();
-        for part in rel.components() {
-            let part = part.as_os_str().to_string_lossy();
-            prefix = if prefix.is_empty() {
-                part.into_owned()
-            } else {
-                format!("{prefix}/{part}")
-            };
-            if self.ignored.contains(&prefix) {
-                return true;
-            }
-        }
-        false
+        ignored_at(rel, &self.ignored) != Ignored::No
     }
 
     /// Stop the listings in flight and forget the file list. The search's text stays: the caller
