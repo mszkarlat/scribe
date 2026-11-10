@@ -193,7 +193,12 @@ impl Viewer {
         let Some(explorer) = self.explorer.as_mut() else {
             return Ok(());
         };
-        explorer.take_ignored(ticket, result).map(|_| ())
+        let taken = explorer.take_ignored(ticket, result);
+        // Asked for again while this lookup ran (the folder changed): look once more.
+        if explorer.take_ignored_again() {
+            self.queue_ignored();
+        }
+        taken.map(|_| ())
     }
 
     /// The browsed folder and what git ignores in it, when either changed since `seen` (a
@@ -339,23 +344,21 @@ impl Viewer {
     }
 
     /// Read the explorer's folders again (new and deleted files) and list every change again:
-    /// after `r`, a shell or a command. Returns whether the finder's file listing was stopped and
-    /// must run again.
-    pub fn refresh_explorer(&mut self) -> bool {
-        self.refresh_tree(Some(Pathspec::All))
+    /// after `r`, a shell or a command. The finder's file list goes stale (`refresh_tree`).
+    pub fn refresh_explorer(&mut self) {
+        self.refresh_tree(Some(Pathspec::All));
     }
 
     /// `refresh_explorer` for names that changed on disk: only the changes in the files `changes`
-    /// covers are listed again (none: None).
-    pub fn refresh_tree(&mut self, changes: Option<Pathspec>) -> bool {
+    /// covers are listed again (none: None). A file listing running keeps running; the open
+    /// finder's files are listed again once it lands (`request_files`).
+    pub fn refresh_tree(&mut self, changes: Option<Pathspec>) {
         let height = self.explorer_height();
         self.meta_cache.clear();
-        let mut list_again = false;
         if let Some(e) = self.explorer.as_mut() {
-            list_again = e.refresh(height);
+            e.refresh(height);
         }
         self.relist(changes);
-        list_again
     }
 
     /// After the folders were read again: if the explorer's cursor is on a file other than the
@@ -594,7 +597,8 @@ impl Viewer {
         self.fill_finder()
     }
 
-    /// Hand the finder its scope's list when it is listed; else ask the run loop to list it.
+    /// Hand the finder its scope's list when it is listed; ask the run loop to list it when it is
+    /// not, or is stale (the stale list is shown meanwhile).
     fn fill_finder(&mut self) -> Outcome {
         let Some(finder) = self.finder.as_mut() else {
             return Outcome::Paint;
@@ -602,8 +606,10 @@ impl Viewer {
         let Some(scope) = finder.scope else {
             return Outcome::Paint;
         };
-        let listed = self.explorer.as_ref().and_then(|e| e.files(scope));
-        let Some(list) = listed.cloned() else {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return Outcome::Paint;
+        };
+        let Some(list) = explorer.files(scope).cloned() else {
             return Outcome::ListFiles;
         };
         finder.set_list(if finder.kind == FinderKind::Folder {
@@ -611,19 +617,25 @@ impl Viewer {
         } else {
             list
         });
+        if explorer.files_stale(scope) {
+            return Outcome::ListFiles;
+        }
         Outcome::Paint
     }
 
     /// For the run loop: a ticket for listing the browsed folder's files in the open finder's
-    /// scope, if one is needed.
+    /// scope, if one is needed (none is, while one runs, or after one failed: reopening the box
+    /// tries again).
     pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope)> {
-        let scope = self.finder.as_ref()?.scope?;
+        let finder = self.finder.as_ref().filter(|f| f.error.is_none())?;
+        let scope = finder.scope?;
         let explorer = self.explorer.as_mut()?;
         let root = explorer.root().to_path_buf();
         Some((explorer.request_files(scope)?, root, scope))
     }
 
-    /// The listing landed; the open finder gets it when it searches that scope.
+    /// The listing landed; the open finder gets it when it searches that scope. If the folders were
+    /// read again meanwhile, the next `request_files` lists them again.
     pub fn take_files(
         &mut self,
         scope: FileScope,

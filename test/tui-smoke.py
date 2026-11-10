@@ -18,7 +18,7 @@ usage: test/smoke.sh [FILE.md]       (makes the venv with pyte, then runs this)
        SMOKE_SECTIONS=viewer,reload test/smoke.sh     runs only those sections
 """
 import errno, os, pty, select, sys, time, struct, fcntl, termios, shutil, tempfile, glob, shlex, traceback
-import re, base64, unicodedata, signal, subprocess
+import re, base64, unicodedata, signal, subprocess, threading
 import pyte
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1058,6 +1058,34 @@ if section('browse'):
     drain(1.5)
     checks['browse: a file deleted on disk leaves the explorer'] = listed and row_of('blob.bin') < 0 and row_of('notes.yaml') >= 0
     checks['browse run: exit status 0'] = nav_quit()
+
+    # The finder while files are written steadily, as by an agent at work: each change reads the
+    # folders again, which must not stop the listing running, or a folder slower to list than the
+    # changes come never shows its files. A fresh start for each box, so each lists from nothing.
+    busy = os.path.join(tmpdir, 'busy')
+    for d in range(40):
+        os.makedirs(os.path.join(busy, f'd{d:02}'))
+        for i in range(1000): open(os.path.join(busy, f'd{d:02}', f'f{i}.txt'), 'w').close()
+    os.makedirs(os.path.join(busy, 'out'))
+    writing = threading.Event(); writing.set()
+    def write_steadily():
+        n = 0
+        while writing.is_set():
+            open(os.path.join(busy, 'out', f'w{n}.txt'), 'w').close(); n += 1
+            time.sleep(0.05)
+    writer = threading.Thread(target=write_steadily, daemon=True); writer.start()
+    # Generous allowances for a slow runner (each lands in about 1-2 s on a laptop's debug build).
+    # `l` is held tighter, though its folders come from the same file listing as `p`.
+    for k, noun, limit in [(b'p', 'files', 10.0), (b'l', 'folders', 5.0)]:
+        nav_run([busy, '--no-restore'])
+        key(k, 0.05)
+        started = time.time()
+        landed = until(lambda: any(re.search(r'\d+ of \d+ ' + noun, r) for r in screen_rows()), limit=limit)
+        print(f'  busy folder: {k.decode()} listed its {noun} in {time.time() - started:.1f} s' if landed else f'  busy folder: {k.decode()} never listed its {noun}')
+        checks[f'browse busy: {k.decode()} lists the {noun} while files are being written'] = landed
+        key(b'\x1b', 0.2)
+        stop()
+    writing.clear(); writer.join()
 
 # ---- git: d / D list the changed files, d marks against HEAD, s searches contents ----
 if section('git'):

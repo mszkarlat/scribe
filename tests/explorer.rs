@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use scribe::explorer::files::{
     FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, list_files, walk_files,
 };
-use scribe::explorer::pane::{Explorer, ExplorerAction, fit_name, indent_of};
+use scribe::explorer::pane::{Explorer, ExplorerAction, Fetched, fit_name, indent_of};
 use scribe::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
 use scribe::style::text::{Segment, Style, seg, text_width};
 
@@ -479,26 +479,51 @@ fn forgets_a_deleted_folder_on_refresh() {
 }
 
 #[test]
-fn a_refresh_that_stops_a_file_listing_says_so_and_the_files_can_be_asked_for_again() {
+fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
     let f = Fixture::new("relist");
     let mut e = Explorer::new(f.root.clone(), false);
-    assert!(!e.refresh(20), "no listing was running");
-    let stopped = e.request_files(FileScope::Usual).expect("a first listing");
+    let running = e.request_files(FileScope::Usual).expect("a first listing");
     // Each scope has its own listing: asking for all files does not stop the usual ones.
     let all = e
         .request_files(FileScope::All)
         .expect("a listing of all files");
+    // The folders change on disk while it runs: the listing keeps going.
+    e.refresh(20);
+    assert!(!running.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!all.cancel.load(std::sync::atomic::Ordering::SeqCst));
     assert!(
         e.request_files(FileScope::Usual).is_none(),
-        "already running"
+        "one listing at a time"
     );
-    assert!(e.refresh(20), "the running listings were stopped");
-    assert!(stopped.cancel.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(all.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
+    assert_eq!(
+        e.take_files(FileScope::Usual, &running, Ok(listed)),
+        Ok(Fetched::Shown)
+    );
     assert!(
-        e.request_files(FileScope::Usual).is_some(),
-        "a new listing can start"
+        e.files(FileScope::Usual).is_some(),
+        "the stale list is kept"
     );
+    assert!(e.files_stale(FileScope::Usual));
+    let again = e
+        .request_files(FileScope::Usual)
+        .expect("a stale list is listed again");
+    assert!(!e.files_stale(FileScope::Usual));
+    let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
+    e.take_files(FileScope::Usual, &again, Ok(listed)).unwrap();
+    assert!(
+        e.request_files(FileScope::Usual).is_none(),
+        "a current list is not listed again"
+    );
+}
+
+#[test]
+fn a_refresh_with_nothing_listed_leaves_nothing_stale() {
+    let f = Fixture::new("relist-none");
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.refresh(20);
+    assert!(!e.files_stale(FileScope::Usual));
+    assert!(e.request_files(FileScope::Usual).is_some());
 }
 
 #[test]
@@ -524,7 +549,7 @@ fn greys_what_git_ignores_and_everything_under_an_ignored_folder() {
     std::fs::write(f.path("node_modules/pkg/a.js"), "").unwrap();
     std::fs::write(f.path("docs/deep/x.log"), "").unwrap();
     let mut e = Explorer::new(f.root.clone(), false);
-    let ticket = e.request_ignored();
+    let ticket = e.request_ignored().expect("a lookup");
     let found = ignored_paths(e.root(), &ticket.cancel).map_err(|e| e.to_string());
     assert_eq!(e.take_ignored(&ticket, found), Ok(true));
     assert!(e.is_ignored(&f.path("node_modules")));
@@ -550,7 +575,7 @@ fn greys_everything_when_the_browsed_folder_is_itself_ignored() {
     std::fs::write(f.path(".gitignore"), "docs/\n").unwrap();
     for at in [f.path("docs"), f.path("docs/deep")] {
         let mut e = Explorer::new(at, false);
-        let ticket = e.request_ignored();
+        let ticket = e.request_ignored().expect("a lookup");
         let found = ignored_paths(e.root(), &ticket.cancel).map_err(|e| e.to_string());
         assert_eq!(e.take_ignored(&ticket, found), Ok(true));
         let paths: Vec<PathBuf> = e.rows().iter().map(|r| r.path.clone()).collect();
@@ -559,14 +584,25 @@ fn greys_everything_when_the_browsed_folder_is_itself_ignored() {
 }
 
 #[test]
-fn drops_a_lookup_a_later_one_replaced() {
+fn a_lookup_asked_for_while_one_runs_runs_once_after_it() {
     let f = Fixture::new("superseded");
     let mut e = Explorer::new(f.root.clone(), false);
-    let first = e.request_ignored();
-    let second = e.request_ignored();
-    assert!(first.cancel.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(e.take_ignored(&first, Ok(None)), Ok(false));
-    assert_eq!(e.take_ignored(&second, Ok(None)), Ok(true));
+    let first = e.request_ignored().expect("a first lookup");
+    // Asked again while it runs (the folder changed): it is not stopped, and runs once more after.
+    assert!(e.request_ignored().is_none());
+    assert!(e.request_ignored().is_none());
+    assert!(!first.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(e.take_ignored(&first, Ok(None)), Ok(true));
+    assert!(e.take_ignored_again(), "asked for again once");
+    assert!(!e.take_ignored_again());
+    let second = e.request_ignored().expect("the lookup after");
+    e.set_root(f.root.clone());
+    assert!(second.cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        e.take_ignored(&second, Ok(None)),
+        Ok(false),
+        "another folder: dropped"
+    );
 }
 
 #[test]

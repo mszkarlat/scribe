@@ -117,7 +117,10 @@ impl Finder {
         self.commits.get(i)
     }
 
+    /// The list to search; a new list for the one shown (the folder changed) keeps the selected
+    /// path selected while it is still listed and matches.
     pub fn set_list(&mut self, list: FileList) {
+        let kept = self.selected().map(str::to_string);
         self.commits.clear();
         self.names = list
             .paths
@@ -135,6 +138,18 @@ impl Finder {
             .collect();
         self.list = Some(list);
         self.filter();
+        let Some(kept) = kept else {
+            return;
+        };
+        let at = self.matches.iter().position(|&i| {
+            self.list
+                .as_ref()
+                .and_then(|l| l.paths.get(i))
+                .is_some_and(|p| *p == kept)
+        });
+        if let Some(at) = at {
+            self.sel = at;
+        }
     }
 
     /// Search the other scope: the list is gone until the caller hands over that scope's. The
@@ -227,6 +242,19 @@ mod tests {
             from: ListedFrom::Walk,
             partial: false,
         }
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_selected_path_while_it_matches() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(list(&["a.md", "b.md", "c.md"]));
+        f.move_by(2);
+        // The folder changed: a file appears before the selected one.
+        f.set_list(list(&["a.md", "aa.md", "b.md", "c.md"]));
+        assert_eq!(f.selected(), Some("c.md"));
+        // The selected file is gone: the selection goes back to the top.
+        f.set_list(list(&["a.md", "b.md"]));
+        assert_eq!(f.selected(), Some("a.md"));
     }
 
     #[test]

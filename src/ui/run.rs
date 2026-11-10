@@ -632,11 +632,10 @@ impl Session {
                 }))) => {
                     // As after a `!` command: the folders read again (and the changes in what
                     // changed listed again), and the cursor's file shown if the one shown is gone.
-                    // An open finder still waiting for its files gets them listed again: the
-                    // refresh stopped that listing.
-                    if self.viewer.refresh_tree(changes) {
-                        self.list_files();
-                    }
+                    // An open finder's files are listed again, unless a listing is running: it
+                    // keeps running, and lists again once it lands.
+                    self.viewer.refresh_tree(changes);
+                    self.list_files();
                     let outcome = self.viewer.sync_explorer();
                     match self.act(outcome)? {
                         Flow::Quit => return Ok(()),
@@ -661,6 +660,8 @@ impl Session {
                 }
                 Ok(Event::Files(scope, ticket, result)) => {
                     self.viewer.take_files(scope, &ticket, result);
+                    // The folders changed while it ran: the open finder's files are listed again.
+                    self.list_files();
                     paint = true;
                 }
                 Ok(Event::Ignored(ticket, result)) => {
@@ -710,6 +711,8 @@ impl Session {
                         Flow::Go { .. } => {}
                     }
                     self.reload_if_changed()?;
+                    // The command may have changed the folder: an open finder lists it again.
+                    self.list_files();
                     paint = true;
                 }
                 Ok(Event::CopyProblem(note)) => {

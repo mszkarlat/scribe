@@ -200,7 +200,9 @@ impl Viewer {
         let Some(explorer) = self.explorer.as_mut() else {
             return;
         };
-        let ticket = explorer.request_ignored();
+        let Some(ticket) = explorer.request_ignored() else {
+            return;
+        };
         let root = explorer.root().to_path_buf();
         self.git.jobs.push(Job::Ignored { ticket, root });
     }

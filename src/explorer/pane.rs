@@ -77,6 +77,9 @@ pub struct Ticket {
 struct FileListing {
     list: Option<FileList>,
     ticket: Option<Ticket>,
+    /// The folders were read again since the listing running (or the list held) began: list once
+    /// more. A refresh never stops a listing, so a steady stream of changes cannot starve it.
+    stale: bool,
 }
 
 /// What became of a listing's result.
@@ -326,6 +329,8 @@ pub struct Explorer {
     /// What git ignores under the root (relative paths), drawn dim.
     ignored: HashSet<String>,
     ignored_ticket: Option<Ticket>,
+    /// Asked for again while a lookup ran: look again once it lands.
+    ignored_again: bool,
     /// Bumped when the root or the ignored paths change: the folder watcher is told then.
     watch_version: u64,
 }
@@ -372,6 +377,7 @@ impl Explorer {
             all_files: FileListing::default(),
             ignored: HashSet::new(),
             ignored_ticket: None,
+            ignored_again: false,
             watch_version: 1,
         }
     }
@@ -711,28 +717,40 @@ impl Explorer {
         }
     }
 
-    /// The files under the root in `scope`, once listed.
-    pub fn files(&self, scope: FileScope) -> Option<&FileList> {
+    fn listing(&self, scope: FileScope) -> &FileListing {
         match scope {
-            FileScope::Usual => self.usual_files.list.as_ref(),
-            FileScope::All => self.all_files.list.as_ref(),
+            FileScope::Usual => &self.usual_files,
+            FileScope::All => &self.all_files,
         }
     }
 
-    /// Ask for the files in `scope`: None when they are listed already, or a listing is running;
-    /// else the caller lists `root()` with this ticket and hands the list to `take_files`. A
-    /// listing of the other scope keeps running: switching back finds it done.
+    /// The files under the root in `scope`, once listed (perhaps `files_stale`).
+    pub fn files(&self, scope: FileScope) -> Option<&FileList> {
+        self.listing(scope).list.as_ref()
+    }
+
+    /// The folders were read again since the files in `scope` were listed (or began to be).
+    pub fn files_stale(&self, scope: FileScope) -> bool {
+        self.listing(scope).stale
+    }
+
+    /// Ask for the files in `scope`: None while a listing is running, or when the list held is
+    /// current; else the caller lists `root()` with this ticket and hands the list to
+    /// `take_files`. A listing of the other scope keeps running: switching back finds it done.
     pub fn request_files(&mut self, scope: FileScope) -> Option<Ticket> {
         let listing = self.listing_mut(scope);
-        if listing.list.is_some() || listing.ticket.is_some() {
+        if listing.ticket.is_some() || (listing.list.is_some() && !listing.stale) {
             return None;
         }
         let ticket = self.ticket();
-        self.listing_mut(scope).ticket = Some(ticket.clone());
+        let listing = self.listing_mut(scope);
+        listing.ticket = Some(ticket.clone());
+        listing.stale = false;
         Some(ticket)
     }
 
-    /// A file listing's result. A failed listing is not kept: the next request tries again.
+    /// A file listing's result, kept even when stale (the next request lists again). A failed
+    /// listing is not kept: the next request tries again.
     pub fn take_files(
         &mut self,
         scope: FileScope,
@@ -748,16 +766,26 @@ impl Explorer {
     }
 
     /// Ask what git ignores (once at start, again after `refresh`): the caller looks it up under
-    /// `root()` with this ticket and hands the result to `take_ignored`.
-    pub fn request_ignored(&mut self) -> Ticket {
-        cancel(&mut self.ignored_ticket);
+    /// `root()` with this ticket and hands the result to `take_ignored`. None while a lookup runs:
+    /// it is not stopped (a steady stream of changes would starve it), and `ignored_again` then
+    /// says to ask once more when it lands.
+    pub fn request_ignored(&mut self) -> Option<Ticket> {
+        if self.ignored_ticket.is_some() {
+            self.ignored_again = true;
+            return None;
+        }
         let ticket = self.ticket();
         self.ignored_ticket = Some(ticket.clone());
-        ticket
+        Some(ticket)
     }
 
-    /// The ignored paths; None outside a git work tree (nothing is ignored). Ok(false) when a later
-    /// request superseded this one.
+    /// Whether the ignored paths were asked for while the last lookup ran; asking clears it.
+    pub fn take_ignored_again(&mut self) -> bool {
+        std::mem::take(&mut self.ignored_again)
+    }
+
+    /// The ignored paths; None outside a git work tree (nothing is ignored). Ok(false) when the
+    /// lookup was stopped (another folder browsed).
     pub fn take_ignored(
         &mut self,
         ticket: &Ticket,
@@ -789,14 +817,16 @@ impl Explorer {
         ignored_at(rel, &self.ignored) != Ignored::No
     }
 
-    /// Stop the listings in flight and forget the file list. The search's text stays: the caller
-    /// searches again when it reads the folders again.
-    pub fn stop_listing(&mut self) {
+    /// Another folder is browsed: stop the listings in flight and forget the file lists. The
+    /// search's text stays: the caller searches the new folder.
+    fn stop_listing(&mut self) {
         for listing in [&mut self.usual_files, &mut self.all_files] {
             cancel(&mut listing.ticket);
             listing.list = None;
+            listing.stale = false;
         }
         cancel(&mut self.ignored_ticket);
+        self.ignored_again = false;
         cancel(&mut self.grep_ticket);
     }
 
@@ -1007,16 +1037,19 @@ impl Explorer {
     }
 
     /// Read the folders again. The cursor stays on the same path, or, when that is gone, moves to
-    /// the nearest folder above it that is still there (else the top). Returns whether a file
-    /// listing was running: it is stopped, and the caller asks for the files again.
-    pub fn refresh(&mut self, height: usize) -> bool {
+    /// the nearest folder above it that is still there (else the top). The file lists held, and
+    /// those being listed, go stale: a listing running is never stopped, so one slower than the
+    /// changes on disk still lands; the next `request_files` lists again.
+    pub fn refresh(&mut self, height: usize) {
         let at = self.current().map(|r| r.path);
-        let was_listing = self.usual_files.ticket.is_some() || self.all_files.ticket.is_some();
         self.tree.refresh();
-        self.stop_listing();
+        for listing in [&mut self.usual_files, &mut self.all_files] {
+            if listing.list.is_some() || listing.ticket.is_some() {
+                listing.stale = true;
+            }
+        }
         self.place_cursor(at.as_deref());
         self.keep_visible(height);
-        was_listing
     }
 
     // ---- drawing ----
