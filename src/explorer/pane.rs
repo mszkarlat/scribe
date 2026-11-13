@@ -856,10 +856,15 @@ impl Explorer {
             .is_some_and(|c| !c.by_path.is_empty() && !c.partial)
     }
 
-    /// In `d`: the lines every listed file adds and removes, the shown file's from `count` (its
-    /// diff as shown, which follows edits the listing has not seen). None outside `d` and while
-    /// the banner is not shown.
-    fn total_lines(&self, shown: Option<&Path>, count: Option<ChangeCount>) -> Option<LineCount> {
+    /// In `d`: the lines every listed file under `folder` adds and removes, the shown file's from
+    /// `count` (its diff as shown, which follows edits the listing has not seen). None outside `d`
+    /// and while the banner is not shown.
+    fn lines_under(
+        &self,
+        folder: &Path,
+        shown: Option<&Path>,
+        count: Option<ChangeCount>,
+    ) -> Option<LineCount> {
         if !self.shows_arrows() {
             return None;
         }
@@ -867,6 +872,9 @@ impl Explorer {
         let live = count.and_then(|c| c.lines);
         let mut total = LineCount::default();
         for (path, file) in &changes.by_path {
+            if !path.starts_with(folder) {
+                continue;
+            }
             let lines = match live {
                 Some(live) if shown == Some(path.as_path()) => Some(live),
                 _ => file.lines,
@@ -1086,7 +1094,7 @@ impl Explorer {
             None => format!(" {}", one_line(&root.to_string_lossy())),
         };
         let title_tail = self
-            .total_lines(shown, count)
+            .lines_under(root, shown, count)
             .map(line_count_segments)
             .unwrap_or_default();
         let mut out = vec![header_line(
@@ -1097,16 +1105,24 @@ impl Explorer {
         )];
         if header >= 2 && height >= 2 {
             if self.shows_arrows() {
-                let tail = self
-                    .shown_lines(shown, count)
-                    .map(line_count_segments)
-                    .unwrap_or_default();
-                out.push(header_line(
-                    &diff_banner(self.since.as_deref(), count),
-                    &theme::EXPLORER_NOTE,
-                    tail,
-                    width,
-                ));
+                let folder = self
+                    .tree
+                    .rows()
+                    .get(self.cursor)
+                    .filter(|r| focused && r.kind == RowKind::Dir)
+                    .cloned();
+                let (text, lines) = match folder {
+                    Some(r) => (
+                        format!(" {}/", one_line(&r.name)),
+                        self.lines_under(&r.path, shown, count),
+                    ),
+                    None => (
+                        diff_banner(self.since.as_deref(), count),
+                        self.shown_lines(shown, count),
+                    ),
+                };
+                let tail = lines.map(line_count_segments).unwrap_or_default();
+                out.push(header_line(&text, &theme::EXPLORER_NOTE, tail, width));
             } else {
                 let note = format!(" {}", self.filter_note());
                 out.push(line(&note, &theme::EXPLORER_NOTE));

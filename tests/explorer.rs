@@ -734,3 +734,41 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
         Err(ListError::Cancelled)
     ));
 }
+
+#[test]
+fn in_d_the_banner_sums_the_lines_under_the_folder_on_the_cursor() {
+    use scribe::explorer::status::{ChangeKind, ChangeList, ChangedFile, LineCount};
+    let f = Fixture::new("folder-lines");
+    let changed = |path: &str, added: usize, removed: usize| ChangedFile {
+        path: path.to_string(),
+        kind: ChangeKind::M,
+        base_path: Some(path.to_string()),
+        lines: Some(LineCount { added, removed }),
+    };
+    let mut e = Explorer::new(f.root.clone(), false);
+    e.marked = true;
+    let ticket = e.request_changes();
+    let list = ChangeList {
+        base: None,
+        files: vec![
+            changed("README.md", 5, 4),
+            changed("docs/deep/x.sh", 2, 0),
+            changed("docs/guide.md", 3, 1),
+        ],
+        partial: false,
+    };
+    e.take_changes(&ticket, Ok(Some(list))).unwrap();
+    let banner = |e: &mut Explorer, focused: bool| text(&e.render(40, 10, focused, None, None)[1]);
+
+    assert!(e.select(&f.path("docs"), Some(10)));
+    assert!(text(&e.render(40, 10, true, None, None)[0]).contains("+10 -5"));
+    assert!(banner(&mut e, true).starts_with(" docs/ +5 -1"));
+    // Unfocused, the cursor is not drawn: the banner is the file's.
+    assert!(banner(&mut e, false).starts_with(" File Diff"));
+
+    assert!(e.select(&f.path("docs/deep"), Some(10)));
+    assert!(banner(&mut e, true).starts_with(" deep/ +2 -0"));
+
+    assert!(e.select(&f.path("README.md"), Some(10)));
+    assert!(banner(&mut e, true).starts_with(" File Diff"));
+}
