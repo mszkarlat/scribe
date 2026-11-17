@@ -21,3 +21,21 @@ install-updater = false
 # needs the HOMEBREW_TAP_TOKEN secret and the mszkarlat/homebrew-tap repository
 tap = "mszkarlat/homebrew-tap"
 publish-jobs = ["homebrew"]
+global-artifacts-jobs = ["./linux-glibc-check"]
+
+# Linux archives are built on glibc 2.34 (AlmaLinux 9, as RHEL 9 ships) so they run on RHEL 9 and
+# every newer glibc; Ubuntu 22.04's 2.35 links hypot@GLIBC_2.35, which RHEL 9 cannot load.
+# The release's glibc check (MAX_GLIBC in .github/workflows/linux-glibc-check.yml) and the
+# installer's min-glibc-version hold the same floor; change all three together.
+# The shell installer refuses an older glibc (it would otherwise guess from the build, or 2.31)
+[dist.min-glibc-version]
+x86_64-unknown-linux-gnu = "2.34"
+aarch64-unknown-linux-gnu = "2.34"
+
+[dist.github-custom-runners.x86_64-unknown-linux-gnu]
+runner = "ubuntu-22.04"
+container = { image = "quay.io/pypa/manylinux_2_34_x86_64", host = "x86_64-unknown-linux-gnu" }
+
+[dist.github-custom-runners.aarch64-unknown-linux-gnu]
+runner = "ubuntu-22.04-arm"
+container = { image = "quay.io/pypa/manylinux_2_34_aarch64", host = "aarch64-unknown-linux-gnu" }

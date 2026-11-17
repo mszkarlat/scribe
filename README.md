@@ -11,7 +11,7 @@ scribe is one Rust binary (about 12 MB) with no runtime to install.
 
 ## Install
 
-macOS or Linux; Windows is not supported. With a Rust toolchain:
+macOS or Linux; Windows is not supported. The Linux release archives and shell installer need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later). With a Rust toolchain:
 
 ```
 cargo install --git https://github.com/mszkarlat/scribe

@@ -1,0 +1,63 @@
+# Holds the Linux archives to the oldest glibc scribe supports (RHEL 9's 2.34) before anything is
+# published: the release workflow's `host` job waits for this one (dist-workspace.toml,
+# global-artifacts-jobs). Each archive's binary must need no glibc symbol newer than MAX_GLIBC, and
+# must start on Rocky Linux 9. Supporting an older system means lowering MAX_GLIBC together with
+# the build image in dist-workspace.toml (github-custom-runners) and the README's requirement.
+name: Linux glibc check
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+env:
+  MAX_GLIBC: "2.34"
+  RUN_ON: rockylinux/rockylinux:9
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Fetch the archive
+        uses: actions/download-artifact@v8
+        with:
+          name: artifacts-build-local-${{ matrix.target }}
+          path: artifacts
+      - name: Unpack
+        run: |
+          mkdir unpacked
+          tar -xJf "artifacts/scribe-${{ matrix.target }}.tar.xz" -C unpacked
+          find unpacked -type f -name scribe -exec cp {} ./scribe \;
+          test -x ./scribe
+      - name: Needs glibc ${{ env.MAX_GLIBC }} at most
+        run: |
+          needed=$(objdump -T ./scribe | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          if [ -z "$needed" ]; then
+            echo "::error::no glibc symbol versions found in scribe-${{ matrix.target }}"
+            exit 1
+          fi
+          echo "highest glibc symbol version: $needed (allowed: $MAX_GLIBC)"
+          highest=$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)
+          if [ "$highest" != "$MAX_GLIBC" ]; then
+            echo "::error::scribe-${{ matrix.target }} needs glibc $needed; the supported floor is $MAX_GLIBC"
+            objdump -T ./scribe | grep "GLIBC_$needed"
+            exit 1
+          fi
+      - name: Runs on ${{ env.RUN_ON }}
+        run: |
+          docker run --rm -v "$PWD/scribe:/usr/local/bin/scribe:ro" "$RUN_ON" sh -c '
+            set -e
+            scribe --version
+            scribe --health
+            printf "# Check\n\nA paragraph.\n" > /tmp/check.md
+            scribe --width 40 /tmp/check.md
+          '

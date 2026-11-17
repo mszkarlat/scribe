@@ -12,3 +12,4 @@ First release: a terminal markdown reader, one Rust binary with nothing to insta
 - **Commands:** `!` runs a shell command in the folder under the cursor with `$f` set to its path.
 - **stdin:** `cat FILE.md | scribe` or `scribe -`.
 - **Config:** `~/.config/scribe/config.toml` (strict), `[keys]` remaps, `scribe --config` and `scribe --health`.
+- **Platforms:** macOS and Linux, arm64 and x86_64; the Linux archives need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later).

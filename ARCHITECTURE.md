@@ -94,7 +94,7 @@ Each choice, why it was made, and what would change it.
 | Arguments | Hand-written parser | Keeps the usage text, exit codes and `--` / `-` rules exact | — |
 | Clipboard, links, editor, shell | `std::process::Command`, no shell interpolation; OSC 52 plus `pbcopy` / `wl-copy` / `xclip` | No `arboard` (links X11 / objc) | — |
 | Errors | Typed enums where a caller branches; `anyhow` only in `main`; no `unwrap` outside tests | No swallowed errors | — |
-| Release | `cargo-dist`: GitHub release archives (macOS, Linux; arm64, x86_64), shell installer, Homebrew tap. No npm package | One config for every channel; steps in `TODO.md` | cargo-dist unmaintained: a hand-written workflow |
+| Release | `cargo-dist`: GitHub release archives (macOS, Linux; arm64, x86_64), shell installer, Homebrew tap. No npm package. Linux archives are built in manylinux_2_34 containers (glibc 2.34, as RHEL 9) and checked before release (`linux-glibc-check.yml`: no glibc symbol past 2.34, starts on Rocky Linux 9) | One config for every channel; steps in `TODO.md`. An Ubuntu 22.04 build links `hypot@GLIBC_2.35`, which RHEL 9 cannot load | cargo-dist unmaintained: a hand-written workflow |
 
 ## Tests
 
