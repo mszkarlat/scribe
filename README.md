@@ -11,13 +11,19 @@ scribe is one Rust binary (about 12 MB) with no runtime to install.
 
 ## Install
 
-macOS or Linux; Windows is not supported. The Linux release archives and shell installer need glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later). With a Rust toolchain:
+macOS or Linux; Windows is not supported. The shell installer picks the build for your system (macOS or Linux, arm64 or x86_64); on Linux it needs glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later):
+
+```
+curl -fsSL https://github.com/mszkarlat/scribe/releases/latest/download/scribe-installer.sh | sh
+```
+
+With a Rust toolchain, on any glibc:
 
 ```
 cargo install --git https://github.com/mszkarlat/scribe
 ```
 
-Release archives, a shell installer and a Homebrew tap (`brew install mszkarlat/tap/scribe`) come with the first tagged release.
+The shell installer, the release archives and a Homebrew tap (`brew install mszkarlat/tap/scribe`) work from the first tagged release.
 
 ```
 scribe FILE.md
