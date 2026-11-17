@@ -159,3 +159,7 @@ scribe tests/visual-check.md       # every rendering case, with what to expect
 ```
 
 How the code is laid out is in [ARCHITECTURE.md](ARCHITECTURE.md), with why each choice was made and the security checklist; how it works, with diagrams, in [HOW-IT-WORKS.md](HOW-IT-WORKS.md).
+
+## License
+
+MIT ([LICENSE](LICENSE)), except `tests/fixtures/commonmark-spec.json` and `tests/fixtures/gfm-spec.json`: examples extracted as JSON from the [CommonMark spec](https://spec.commonmark.org/) by John MacFarlane and the [GitHub Flavored Markdown spec](https://github.github.com/gfm/) by GitHub, both under [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
