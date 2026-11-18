@@ -305,6 +305,8 @@ pub struct Viewer {
     finder: Option<Finder>,
     /// The terminal's background, for the explorer's darker tint.
     background: Option<String>,
+    /// `d`'s row tints, from the terminal's background; None when it did not say.
+    diff_tints: Option<theme::DiffTints>,
     /// The folder browsed before the last re-root (`cd -`).
     previous_root: Option<PathBuf>,
     command: command::CommandState,
@@ -400,6 +402,7 @@ impl Viewer {
             meta_cache: HashMap::new(),
             finder: None,
             background: None,
+            diff_tints: None,
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
@@ -432,7 +435,24 @@ impl Viewer {
 
     /// The terminal's background colour, from the probe.
     pub fn set_background(&mut self, bg: Option<String>) {
+        let tints = match theme::diff_tints(bg.as_deref()) {
+            Ok(tints) => tints,
+            Err(e) => {
+                self.notify(
+                    &format!("background colour ignored: {e}"),
+                    4000,
+                    Instant::now(),
+                );
+                None
+            }
+        };
         self.background = bg;
+        // `d` lays the old lines out red without a tint, in their colours with one.
+        let relayout = self.git.head_marks && tints != self.diff_tints;
+        self.diff_tints = tints;
+        if relayout {
+            self.relayout(None);
+        }
     }
 
     /// The document's pane: its first screen column and its width.
@@ -523,9 +543,10 @@ impl Viewer {
                 d.end_layout();
             }
         }
+        // Before the anchor is looked up: the removed rows are part of what is on screen. Before
+        // the misses are sent: the old file's highlighting is one of them.
+        let removed = self.removed_view(&lines, &lookup);
         let requested = highlights.map(Highlights::request_missing);
-        // Before the anchor is looked up: the removed rows are part of what is on screen.
-        let removed = self.removed_view(&lines);
         self.git.removed_at = None;
         let mut head_marks = None;
         match removed {
@@ -2089,25 +2110,34 @@ impl Viewer {
             }
             _ => Vec::new(),
         };
-        let gutter = self
-            .marks
-            .as_ref()
-            .and_then(|m| m.rows.get(&i))
-            .copied()
-            .map(|kind| {
-                let base = if mark_is_addition(kind) {
-                    theme::CHANGE_MARK
-                } else {
-                    theme::DELETE_MARK
-                };
-                (
-                    mark_glyph(kind),
-                    Style {
-                        bold: on_current,
-                        ..base
-                    },
-                )
-            });
+        let kind = self.marks.as_ref().and_then(|m| m.rows.get(&i)).copied();
+        // `d`'s added and removed rows, when the terminal gave a background to tint.
+        let side = kind.and_then(|k| {
+            let tints = self.diff_tints.as_ref()?;
+            match k {
+                MarkKind::Added => Some(&tints.added),
+                MarkKind::Removed => Some(&tints.removed),
+                _ => None,
+            }
+        });
+        let gutter = kind.map(|kind| {
+            if let Some(side) = side {
+                return (mark_glyph(kind), side.gutter.clone());
+            }
+            let base = if mark_is_addition(kind) {
+                theme::CHANGE_MARK
+            } else {
+                theme::DELETE_MARK
+            };
+            (
+                mark_glyph(kind),
+                Style {
+                    bold: on_current,
+                    ..base
+                },
+            )
+        });
+        let fill = side.map(|s| (s.row.clone(), self.pane_cols()));
         let hscroll = (!self.wrap && line.scroll_from.is_some()).then(|| HScroll {
             offset: self.offset_of(i),
             cols: self.pane_cols(),
@@ -2115,6 +2145,7 @@ impl Viewer {
         });
         let options = RowOptions {
             gutter,
+            fill,
             marks,
             hints,
             hint_style: theme::HINT,

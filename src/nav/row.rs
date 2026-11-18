@@ -26,6 +26,8 @@ pub struct HScroll {
 #[derive(Clone, Debug, Default)]
 pub struct RowOptions {
     pub gutter: Option<(&'static str, Style)>,
+    /// A background under the whole row, padded out to this many cells: `d`'s row tints.
+    pub fill: Option<(Style, usize)>,
     /// Applied in order; a later one replaces an earlier one where they overlap.
     pub marks: Vec<Mark>,
     /// Link hint labels: (start cell, label), in the hint style.
@@ -92,7 +94,7 @@ pub fn render_row(line: &Line, o: &RowOptions) -> Vec<Segment> {
         }
     }
     let (Some(scroll), Some(from)) = (o.hscroll, line.scroll_from) else {
-        return to_segments(&cells);
+        return to_segments(&filled(cells, o.fill.as_ref()));
     };
     let avail = scroll_width(from, scroll.cols, scroll.margin);
     let mut out: Vec<Cell> = slice_cells(&cells, 0, from.min(scroll.cols));
@@ -125,5 +127,74 @@ pub fn render_row(line: &Line, o: &RowOptions) -> Vec<Segment> {
             out.push(mark("›"));
         }
     }
-    to_segments(&out)
+    to_segments(&filled(out, o.fill.as_ref()))
+}
+
+/// `cells` on the fill's background, padded to its width; unchanged without one. A cell's own
+/// background (an overlay's, the gutter's) stays on top.
+fn filled(cells: Vec<Cell>, fill: Option<&(Style, usize)>) -> Vec<Cell> {
+    let Some((style, width)) = fill else {
+        return cells;
+    };
+    let mut out: Vec<Cell> = cells
+        .into_iter()
+        .map(|c| Cell {
+            style: style.merge(&c.style),
+            ..c
+        })
+        .collect();
+    let mut w: usize = out.iter().map(|c| usize::from(c.w)).sum();
+    while w < *width {
+        out.push(Cell {
+            g: " ".into(),
+            w: 1,
+            style: style.clone(),
+            over: None,
+        });
+        w += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::parse_code;
+    use crate::layout::{LayoutOptions, layout};
+    use crate::style::text::segments_width;
+
+    #[test]
+    fn a_fill_spans_the_row_under_its_overlays_and_gutter() {
+        let lines = layout(&parse_code("ab\n", "text"), &LayoutOptions::new(20));
+        let line = lines.iter().find(|l| l.width > 0).unwrap();
+        let tint = Style {
+            bg_sgr: Some("48;2;1;2;3".into()),
+            ..Style::PLAIN
+        };
+        let gutter = Style {
+            bg_sgr: Some("48;2;9;9;9".into()),
+            ..Style::PLAIN
+        };
+        let search = Style {
+            bg: Some(3),
+            ..Style::PLAIN
+        };
+        let options = RowOptions {
+            gutter: Some(("+", gutter.clone())),
+            fill: Some((tint.clone(), 10)),
+            marks: vec![Mark {
+                start: 2,
+                end: 3,
+                style: search.clone(),
+            }],
+            ..RowOptions::default()
+        };
+        let segs = render_row(line, &options);
+        assert_eq!(segments_width(&segs), 10);
+        assert_eq!(segs[0].text, "+");
+        assert_eq!(segs[0].style.bg_sgr, gutter.bg_sgr);
+        let a = segs.iter().find(|s| s.text.starts_with('a')).unwrap();
+        assert_eq!((a.style.bg, a.style.bg_sgr.clone()), (Some(3), None));
+        assert_eq!(segs.last().unwrap().style.bg_sgr, tint.bg_sgr);
+    }
 }

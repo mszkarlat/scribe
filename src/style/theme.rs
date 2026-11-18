@@ -158,7 +158,8 @@ pub mod code {
 // contrast on light backgrounds as well as dark ones.
 pub const CHANGE_MARK: Style = fg(2);
 pub const DELETE_MARK: Style = fg(1);
-/// `d`: a line HEAD has and the file lost, put back above where it was.
+/// `d`: a line HEAD has and the file lost, put back above where it was, on a terminal that does
+/// not report its background (no tint to set it apart; see `diff_tints`).
 pub const REMOVED_LINE: Style = fg(1);
 /// The brief highlight of the rows a change touched.
 pub const CHANGE_FLASH: Style = Style {
@@ -287,9 +288,81 @@ pub fn sidebar_background(bg: Option<&str>) -> Result<Option<Style>, String> {
     }))
 }
 
+/// `d`'s colours for one side of the diff: the row's tint and its gutter cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffSide {
+    /// Laid under the whole row, out to the pane's edge: the accent at `DIFF_TINT_SHARE`.
+    pub row: Style,
+    /// The `+` / `-` cell: the terminal's background on the full accent, the row's edge.
+    pub gutter: Style,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffTints {
+    pub added: DiffSide,
+    pub removed: DiffSide,
+}
+
+/// GitHub's diff accents; the terminal's palette red and green are not known as colours.
+const DIFF_ADDED: (u8, u8, u8) = (46, 160, 67);
+const DIFF_REMOVED: (u8, u8, u8) = (248, 81, 73);
+/// How much of the accent a row's tint takes over the background.
+const DIFF_TINT_SHARE: f64 = 0.2;
+
+fn mix(from: (u8, u8, u8), to: (u8, u8, u8), share: f64) -> (u8, u8, u8) {
+    let one = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * share).round() as u8;
+    (one(from.0, to.0), one(from.1, to.1), one(from.2, to.2))
+}
+
+fn diff_side(bg: (u8, u8, u8), accent: (u8, u8, u8)) -> DiffSide {
+    let (r, g, b) = mix(bg, accent, DIFF_TINT_SHARE);
+    let (ar, ag, ab) = accent;
+    let (br, bg_, bb) = bg;
+    DiffSide {
+        row: Style {
+            bg_sgr: Some(format!("48;2;{r};{g};{b}").into()),
+            ..Style::PLAIN
+        },
+        gutter: Style {
+            fg_sgr: Some(format!("38;2;{br};{bg_};{bb}").into()),
+            bg_sgr: Some(format!("48;2;{ar};{ag};{ab}").into()),
+            bold: true,
+            ..Style::PLAIN
+        },
+    }
+}
+
+/// `d`'s row tints over the terminal's background (`#rrggbb`, as the probe reports it). None
+/// when the terminal did not say: the rows are then told apart by red text. Err for a colour
+/// that is not `#rrggbb`.
+pub fn diff_tints(bg: Option<&str>) -> Result<Option<DiffTints>, String> {
+    let Some(bg) = bg else { return Ok(None) };
+    let bg = rgb(bg).ok_or_else(|| format!("not a #rrggbb colour: {bg}"))?;
+    Ok(Some(DiffTints {
+        added: diff_side(bg, DIFF_ADDED),
+        removed: diff_side(bg, DIFF_REMOVED),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_rows_are_a_fifth_of_the_accent_over_the_background() {
+        let tints = diff_tints(Some("#000000")).unwrap().unwrap();
+        assert_eq!(tints.added.row.bg_sgr.as_deref(), Some("48;2;9;32;13"));
+        assert_eq!(tints.removed.row.bg_sgr.as_deref(), Some("48;2;50;16;15"));
+        assert_eq!(
+            tints.removed.gutter.bg_sgr.as_deref(),
+            Some("48;2;248;81;73")
+        );
+        assert_eq!(tints.removed.gutter.fg_sgr.as_deref(), Some("38;2;0;0;0"));
+        let light = diff_tints(Some("#ffffff")).unwrap().unwrap();
+        assert_eq!(light.added.row.bg_sgr.as_deref(), Some("48;2;213;236;217"));
+        assert_eq!(diff_tints(None), Ok(None));
+        assert!(diff_tints(Some("navy")).is_err());
+    }
 
     #[test]
     fn the_sidebar_is_the_terminal_background_darkened() {

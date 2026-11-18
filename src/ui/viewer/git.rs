@@ -15,9 +15,9 @@ use crate::explorer::finder::{Finder, FinderKind};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
 use crate::explorer::status::{ChangeKind, ChangeList, LineCount, Pathspec};
-use crate::layout::Line;
+use crate::layout::{HighlightFn, Line};
 use crate::nav::changes::{NoMarks, edge_message, no_marks_message, step_message};
-use crate::nav::diff::{diff_lines, split_lines};
+use crate::nav::diff::diff_lines;
 use crate::nav::removed::{RemovedOptions, RemovedView, with_removed};
 
 use super::{MARGIN, Mode, NOTE_MS, Outcome, Viewer, one_line};
@@ -269,11 +269,24 @@ impl Viewer {
     }
 
     /// `d` on a file shown whole as code: the rows with each line HEAD has and the file lost put
-    /// back in red above where it was. None otherwise.
-    pub(super) fn removed_view(&self, lines: &[Line]) -> Option<RemovedView> {
-        if !self.git.head_marks || !is_bare_code(self.layout_doc()) {
+    /// back above where it was, in its syntax colours (red when the terminal gives no background
+    /// to tint the rows with). None otherwise.
+    pub(super) fn removed_view(
+        &self,
+        lines: &[Line],
+        highlight: &HighlightFn<'_>,
+    ) -> Option<RemovedView> {
+        if !self.git.head_marks {
             return None;
         }
+        let [
+            Block::Code {
+                bare: true, lang, ..
+            },
+        ] = self.layout_doc().blocks.as_slice()
+        else {
+            return None;
+        };
         let (Some(base), Some(hunks)) = (&self.git.base, &self.changes) else {
             return None;
         };
@@ -281,8 +294,11 @@ impl Viewer {
             width: self.layout_width(),
             wrap: self.wrap,
             margin: MARGIN,
+            lang: lang.as_deref(),
+            highlight: Some(highlight),
+            red: self.diff_tints.is_none(),
         };
-        Some(with_removed(lines, hunks, &split_lines(base), &options))
+        Some(with_removed(lines, hunks, base, &options))
     }
 
     /// The hunks against the base for new content in `d`; None outside it or before the base's

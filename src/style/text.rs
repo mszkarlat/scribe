@@ -40,11 +40,18 @@ impl Style {
         href: None,
     };
 
-    /// `self` with `over` laid on top: `over` wins on conflicts.
+    /// `self` with `over` laid on top: `over` wins on conflicts. A background is one colour, so
+    /// `over`'s (palette or raw) replaces both of `self`'s.
     pub fn merge(&self, over: &Style) -> Style {
+        let over_bg = over.bg.is_some() || over.bg_sgr.is_some();
+        let (bg, bg_sgr) = if over_bg {
+            (over.bg, over.bg_sgr.clone())
+        } else {
+            (self.bg, self.bg_sgr.clone())
+        };
         Style {
             fg: over.fg.or(self.fg),
-            bg: over.bg.or(self.bg),
+            bg,
             bold: self.bold || over.bold,
             dim: self.dim || over.dim,
             italic: self.italic || over.italic,
@@ -52,7 +59,7 @@ impl Style {
             strike: self.strike || over.strike,
             inverse: self.inverse || over.inverse,
             fg_sgr: over.fg_sgr.clone().or_else(|| self.fg_sgr.clone()),
-            bg_sgr: over.bg_sgr.clone().or_else(|| self.bg_sgr.clone()),
+            bg_sgr,
             href: over.href.clone().or_else(|| self.href.clone()),
         }
     }
@@ -408,6 +415,25 @@ mod tests {
             .map(|l| l.iter().map(|s| s.text.as_str()).collect())
             .collect();
         assert_eq!(texts, ["日", "本", "語"]);
+    }
+
+    #[test]
+    fn an_overlay_background_replaces_a_raw_one() {
+        let tint = Style {
+            bg_sgr: Some("48;2;1;2;3".into()),
+            ..Style::PLAIN
+        };
+        let search = Style {
+            bg: Some(3),
+            ..Style::PLAIN
+        };
+        let shown = tint.merge(&search);
+        assert_eq!((shown.bg, shown.bg_sgr), (Some(3), None));
+        let kept = tint.merge(&Style {
+            bold: true,
+            ..Style::PLAIN
+        });
+        assert_eq!(kept.bg_sgr.as_deref(), Some("48;2;1;2;3"));
     }
 
     #[test]

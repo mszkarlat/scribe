@@ -238,10 +238,10 @@ sequenceDiagram
     L->>G: git cat-file HEAD copy
     G-->>L: Event Base with generation
     L->>V: take_base
-    V->>V: diff against HEAD, removed lines in red
+    V->>V: diff against HEAD, removed lines put back
 ```
 
-In `d`, markdown files are laid out as raw source lines rather than rendered prose so every changed line can be marked and every removed line inserted in red.
+In `d`, markdown files are laid out as raw source lines rather than rendered prose so every changed line can be marked and every removed line inserted. The old file is laid out and highlighted whole, so removed lines keep their syntax colours; added and removed rows are tinted 20% red or green over the terminal's reported background, out to the pane's edge, with a solid red or green `-` / `+` gutter cell. Without a reported background the removed lines are drawn red instead.
 
 `B` lists the recent commits (`Job::Commits`, `git log`) in the finder box. Picking one sets `GitState::since`: from then on `Job::Changes` lists `git diff --raw <commit>` plus the untracked files instead of `git status` (a binary file it calls modified, with its mode and type unchanged, stays listed only when its bytes on disk hash differently from the commit's blob that `--raw` names: with the index never refreshed, a newer timestamp alone looks modified), and `Job::Base` reads the old copy from that commit instead of HEAD. The new side is still the file on disk, so watching, `e` and `{` `}` work as in plain `d`. Leaving `d` / `D`, browsing another folder, or a listing that fails (git's own message is shown) resets it to HEAD.
 

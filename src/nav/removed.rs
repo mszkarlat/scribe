@@ -1,14 +1,16 @@
-// Removed lines for `d`: the old lines each hunk deleted or replaced, laid out as red code rows and
+// Removed lines for `d`: the old lines each hunk deleted or replaced, laid out as code rows and
 // put back just above where they were, so a file shown whole as code reads as a diff against HEAD.
-// Pure: rows in, rows out.
+// The old file is laid out whole, so its lines keep their syntax colours (the viewer tints the
+// rows); in red instead when the terminal gives no background to tint. Pure: rows in, rows out.
 //
 // Removed rows share the code block's id (so no-wrap mode scrolls them with their neighbours) and
 // carry a `code` range (so search and copy treat them as code), but have no source line: line
 // numbering (`exact_lines`), the reading anchor and `e` skip them, and the current lines keep theirs.
 use std::collections::HashMap;
 
+use crate::document::{Block, parse_code};
 use crate::layout::code::{CodeRange, CodeRow, render_code};
-use crate::layout::{Line, LineKind};
+use crate::layout::{HighlightFn, Line, LineKind};
 use crate::style::text::{Segment, Style, seg, segments_width};
 use crate::style::theme;
 
@@ -16,12 +18,17 @@ use super::anchor::exact_lines;
 use super::changes::{ChangeMarks, MarkKind, Target};
 use super::diff::Hunk;
 
-pub struct RemovedOptions {
+pub struct RemovedOptions<'a> {
     /// The width the layout was given, margins included.
     pub width: usize,
     pub wrap: bool,
     /// Cells each side, as the layout used.
     pub margin: usize,
+    /// The shown file's language and highlighter, for the old lines' colours.
+    pub lang: Option<&'a str>,
+    pub highlight: Option<&'a HighlightFn<'a>>,
+    /// The old lines' text in red instead of their syntax colours.
+    pub red: bool,
 }
 
 pub struct RemovedView {
@@ -34,14 +41,13 @@ pub struct RemovedView {
     pub marks: ChangeMarks,
 }
 
-/// `lines` is the layout of a file shown whole as code (one bare code block), `hunks` turn
-/// `old_lines` into it. Each hunk's old lines go just above its new start: above their
-/// replacement, or above the line after a pure deletion (after the last row for a deletion at the
-/// end).
+/// `lines` is the layout of a file shown whole as code (one bare code block), `hunks` turn `base`
+/// into it. Each hunk's old lines go just above its new start: above their replacement, or above
+/// the line after a pure deletion (after the last row for a deletion at the end).
 pub fn with_removed(
     lines: &[Line],
     hunks: &[Hunk],
-    old_lines: &[String],
+    base: &str,
     opts: &RemovedOptions,
 ) -> RemovedView {
     let exact = exact_lines(lines);
@@ -58,6 +64,7 @@ pub fn with_removed(
         .iter()
         .find(|l| l.kind == LineKind::Code && l.code.is_some())
         .and_then(|l| l.block);
+    let old = old_rows(base, opts);
 
     let mut out: Vec<Line> = Vec::with_capacity(lines.len());
     let mut edit_at = HashMap::new();
@@ -70,12 +77,12 @@ pub fn with_removed(
             next += 1;
         }
         let first = out.len();
-        let old_end = (h.old_start - 1 + h.old_count).min(old_lines.len());
+        let old_end = (h.old_start - 1 + h.old_count).min(old.len());
         let old_from = (h.old_start - 1).min(old_end);
-        for old in &old_lines[old_from..old_end] {
-            for row in removed_rows(old, block, opts) {
+        for rows in &old[old_from..old_end] {
+            for row in rows {
                 edit_at.insert(out.len(), h.new_start.min(last_line));
-                out.push(row);
+                out.push(removed_line(row, block, opts));
             }
         }
         removed_ranges.push((out.len() > first).then(|| (first, out.len() - 1)));
@@ -90,65 +97,81 @@ pub fn with_removed(
     }
 }
 
-/// One old line as red code rows: wrapped like the code around it, without syntax colours.
-fn removed_rows(old: &str, block: Option<u32>, opts: &RemovedOptions) -> Vec<Line> {
+/// The old file laid out as the shown one is (cleaned up by `parse_code`, wrapped, highlighted),
+/// as each line's rows: a line's first row is the one that is not a continuation.
+fn old_rows(base: &str, opts: &RemovedOptions) -> Vec<Vec<CodeRow>> {
+    let lang = opts.lang.unwrap_or("text");
+    let doc = parse_code(base, lang);
+    let Some(Block::Code { value, .. }) = doc.blocks.first() else {
+        return Vec::new();
+    };
     let width = opts.width.saturating_sub(2 * opts.margin).max(10);
-    let mut rows: Vec<CodeRow> = render_code(old, None, width, None, opts.wrap, true);
-    // An empty line renders no rows; it still needs one to show it was removed.
-    if rows.is_empty() {
-        rows.push(CodeRow {
+    let highlight = if opts.red { None } else { opts.highlight };
+    let rows = render_code(value, Some(lang), width, highlight, opts.wrap, true);
+    let mut grouped: Vec<Vec<CodeRow>> = Vec::new();
+    for row in rows {
+        let cont = row.code.is_some_and(|c| c.cont);
+        match grouped.last_mut() {
+            Some(last) if cont => last.push(row),
+            _ => grouped.push(vec![row]),
+        }
+    }
+    // An empty old file lays out no rows; its one (empty) line still shows it was removed.
+    if grouped.is_empty() && !base.is_empty() {
+        grouped.push(vec![CodeRow {
             segs: Vec::new(),
             code: Some(CodeRange {
                 start: 0,
                 end: 0,
                 cont: false,
             }),
-        });
+        }]);
     }
-    rows.into_iter()
-        .map(|r| {
-            let cont = r.code.is_some_and(|c| c.cont);
-            // A continuation row starts with its `↳` marker, which keeps its own style.
-            let segs: Vec<Segment> = r
-                .segs
-                .into_iter()
-                .enumerate()
-                .map(|(k, s)| {
-                    if cont && k == 0 {
-                        s
-                    } else {
-                        seg(s.text, &theme::REMOVED_LINE)
-                    }
-                })
-                .collect();
-            let total = segments_width(&segs);
-            let line_width = if segs.is_empty() {
-                0
+    grouped
+}
+
+/// One row of an old line, in its syntax colours or, with `red`, red.
+fn removed_line(row: &CodeRow, block: Option<u32>, opts: &RemovedOptions) -> Line {
+    let cont = row.code.is_some_and(|c| c.cont);
+    // A continuation row starts with its `↳` marker, which keeps its own style.
+    let segs: Vec<Segment> = row
+        .segs
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            if opts.red && !(cont && k == 0) {
+                seg(s.text.clone(), &theme::REMOVED_LINE)
             } else {
-                opts.margin + total
-            };
-            let mut line_segs = Vec::with_capacity(segs.len() + 1);
-            if !segs.is_empty() {
-                line_segs.push(seg(" ".repeat(opts.margin), &Style::PLAIN));
-                line_segs.extend(segs);
-            }
-            Line {
-                segs: line_segs,
-                width: line_width,
-                source: None,
-                block,
-                kind: LineKind::Code,
-                heading: None,
-                links: Vec::new(),
-                code: r.code.map(|c| CodeRange {
-                    start: opts.margin + c.start,
-                    end: line_width.min(opts.margin + c.end),
-                    cont: c.cont,
-                }),
-                scroll_from: (!opts.wrap).then_some(opts.margin),
+                s.clone()
             }
         })
-        .collect()
+        .collect();
+    let total = segments_width(&segs);
+    let line_width = if segs.is_empty() {
+        0
+    } else {
+        opts.margin + total
+    };
+    let mut line_segs = Vec::with_capacity(segs.len() + 1);
+    if !segs.is_empty() {
+        line_segs.push(seg(" ".repeat(opts.margin), &Style::PLAIN));
+        line_segs.extend(segs);
+    }
+    Line {
+        segs: line_segs,
+        width: line_width,
+        source: None,
+        block,
+        kind: LineKind::Code,
+        heading: None,
+        links: Vec::new(),
+        code: row.code.map(|c| CodeRange {
+            start: opts.margin + c.start,
+            end: line_width.min(opts.margin + c.end),
+            cont: c.cont,
+        }),
+        scroll_from: (!opts.wrap).then_some(opts.margin),
+    }
 }
 
 /// Marks and `{` / `}` targets over the spliced rows: each hunk's removed rows, then its new ones.
@@ -197,7 +220,7 @@ mod tests {
     use super::*;
     use crate::document::parse_code;
     use crate::layout::{LayoutOptions, layout};
-    use crate::nav::diff::{diff_lines, split_lines};
+    use crate::nav::diff::diff_lines;
 
     fn view(old: &str, new: &str) -> (Vec<String>, RemovedView) {
         let doc = parse_code(new, "text");
@@ -206,11 +229,14 @@ mod tests {
         let v = with_removed(
             &lines,
             &hunks,
-            &split_lines(old),
+            old,
             &RemovedOptions {
                 width: 40,
                 wrap: true,
                 margin: 2,
+                lang: None,
+                highlight: None,
+                red: true,
             },
         );
         let text = v
@@ -230,6 +256,59 @@ mod tests {
         assert_eq!(v.marks.targets, [Target { first: 2, last: 3 }]);
         // `e` on the removed row opens the line that replaced it.
         assert_eq!(v.edit_at.get(&2), Some(&2));
+    }
+
+    /// The removed row's text segments after the margin, for "b" removed from "a\nb\n".
+    fn removed_segs(red: bool) -> Vec<Segment> {
+        let bold = Style {
+            bold: true,
+            ..Style::PLAIN
+        };
+        // A stand-in highlighter: every line of the block in bold.
+        let highlight = |code: &str, _: &str| {
+            let lines = code.split('\n').map(|l| vec![seg(l, &bold)]).collect();
+            Some(std::sync::Arc::new(lines))
+        };
+        let lines = layout(&parse_code("a\n", "rust"), &LayoutOptions::new(40));
+        let v = with_removed(
+            &lines,
+            &diff_lines("a\nb\n", "a\n"),
+            "a\nb\n",
+            &RemovedOptions {
+                width: 40,
+                wrap: true,
+                margin: 2,
+                lang: Some("rust"),
+                highlight: Some(&highlight),
+                red,
+            },
+        );
+        v.lines[2].segs[1..].to_vec()
+    }
+
+    #[test]
+    fn removed_lines_keep_their_syntax_colours_unless_red() {
+        let bold = Style {
+            bold: true,
+            ..Style::PLAIN
+        };
+        assert_eq!(removed_segs(false), [seg("b", &bold)]);
+        assert_eq!(removed_segs(true), [seg("b", &theme::REMOVED_LINE)]);
+    }
+
+    #[test]
+    fn a_wrapped_old_line_and_an_empty_one_keep_their_rows() {
+        let (text, v) = view(
+            "a\n\n0123456789012345678901234567890123456789\nb\n",
+            "a\nb\n",
+        );
+        assert_eq!(text[2], "");
+        assert!(text[3].starts_with("0123"));
+        assert!(text[4].starts_with('↳'));
+        assert_eq!(text[5], "b");
+        for row in 2..=4 {
+            assert_eq!(v.marks.rows.get(&row), Some(&MarkKind::Removed));
+        }
     }
 
     #[test]
