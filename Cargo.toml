@@ -5,7 +5,6 @@ edition = "2024"
 description = "A terminal markdown reader: glow-style rendering, framed code blocks, mermaid diagrams, live reload"
 license = "MIT"
 repository = "https://github.com/mszkarlat/scribe"
-homepage = "https://github.com/mszkarlat/scribe"
 readme = "README.md"
 
 [[bin]]
