@@ -408,7 +408,7 @@ While a search is active, every match also carries its number in black on bright
 
 ### 12.3 Outline and heading jumps
 
-Press `o`: a box lists every heading in this file, indented by level, with the section you are reading preselected. Move with `j`/`k` (the list scrolls when it is taller than the window), press Enter to jump, or `Esc` to close. `]` jumps to the next heading, `[` to the previous one.
+Press `O`: a box lists every heading in this file, indented by level, with the section you are reading preselected. Move with `j`/`k` (the list scrolls when it is taller than the window), press Enter to jump, or `Esc` to close. `]` jumps to the next heading, `[` to the previous one.
 
 ### 12.4 No-wrap mode and sideways scrolling
 

@@ -29,7 +29,7 @@ usage: scribe [options] FILE
   -h, --help     show this help
 
 keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, / search, n/N next/previous match,
-      o outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
+      O outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
       F follow mode, z jump-to-change mode, c copy the whole file, { / } (or the mouse's forward / back)
       previous/next change, e edit in $VISUAL / $EDITOR (default vi) at the line being read, r reload,
       ? help, q quit; drag with the mouse to select and copy. Lines changed on disk are marked in the
@@ -37,8 +37,9 @@ keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, / search, 
 explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
       in it j/k move (showing each file), →/Enter/space open a folder (Enter or space again closes it), ← closes it or goes up,
       l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
-      the folders again, / n N search names in open folders; o or p finds a file anywhere in the folder
-      by name, or by path when the query holds a / (Tab in it: all files, the skip-folders and git-ignored ones too)
+      the folders again, / n N search names in open folders; o finds a file anywhere in the folder
+      by name, or by path when the query holds a /; p does the same over all files, the skip-folders and git-ignored ones too
+      (Tab in either switches between the two)
 
 config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml; scribe --config
       opens it): mouse, images, watch, restore, wrap, icons (true or false), max-width = N columns,

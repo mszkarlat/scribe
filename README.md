@@ -41,7 +41,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | `g` `G` `Home` `End` | top, bottom |
 | `/` `n` `N` | search (ignores case); next, previous match |
 | `1`-`999` | while searching, each match shows a number; type it as drawn (`7`, `07`, `007`, no Enter) to jump there. No numbers past 999 matches |
-| `o` | outline: Enter jumps to a heading |
+| `O` | outline: Enter jumps to a heading |
 | `[` `]` | previous, next heading |
 | `f` | number the links on screen; type a number to open one. Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML), after resolving symlinks. HTML, SVG and CSV are never opened |
 | `w` | no-wrap mode: code blocks and tables keep their width |
@@ -68,7 +68,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `Tab` | move the keys between the explorer and the file (a click does the same) |
 | `t` | hide or show the explorer (hidden under 50 columns) |
 | `<` `>` | narrow or widen the explorer |
-| `o` `p` | find a file by name, or by path when the query holds a `/` (`docs/guide` finds `docs/guide.md`, `guide` alone does not list every file under `guide/`). `o` in the explorer, `p` anywhere. In a git repo, git's files only; elsewhere every file outside the `skip-folders` (see Config file). `Tab` in the box searches all files instead, and back. At most 200,000 |
+| `o` `p` | find a file by name, or by path when the query holds a `/` (`docs/guide` finds `docs/guide.md`, `guide` alone does not list every file under `guide/`). `o` searches git's files in a git repo, elsewhere every file outside the `skip-folders` (see Config file); `p` searches all files, ignored and skipped ones too. `Tab` in the box switches between the two. At most 200,000 |
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |
 | `←` | close a folder, or go to its parent |

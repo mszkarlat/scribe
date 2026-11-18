@@ -498,8 +498,8 @@ if section('navigation'):
     checks['search: prompt keys do not act (q typed, no quit)'] = b'\x1b[?1049l' not in out
     checks['search: no matches message'] = 'no matches for "qzq"' in screen_rows()[-1]
 
-    # outline: o opens it, j j moves to the third heading, Enter jumps there
-    key(b'g', 0.2); key(b'o', 0.3)
+    # outline: O opens it, j j moves to the third heading, Enter jumps there
+    key(b'g', 0.2); key(b'O', 0.3)
     checks['outline: overlay lists 4 headings'] = any('outline: 4 headings' in r for r in screen_rows())
     key(b'j', 0.1); key(b'j', 0.1); key(b'\r', 0.3)
     checks['outline: Enter jumps to the heading (top row)'] = 'Third section' in screen_rows()[0]
@@ -811,7 +811,7 @@ if section('review'):
     outline_doc = os.path.join(tmpdir, 'outline.md')
     shutil.copy(nav, outline_doc)
     nav_run([outline_doc, '--no-restore'])
-    key(b'o', 0.3); key(b'j', 0.1); key(b'j', 0.1)        # Third section selected
+    key(b'O', 0.3); key(b'j', 0.1); key(b'j', 0.1)        # Third section selected
     text = open(outline_doc).read().replace('## Second section', '## Inserted heading\n\nNew.\n\n## Second section', 1)
     with open(outline_doc, 'w') as f: f.write(text)
     drain(1.0)
@@ -1075,8 +1075,8 @@ if section('browse'):
             time.sleep(0.05)
     writer = threading.Thread(target=write_steadily, daemon=True); writer.start()
     # Generous allowances for a slow runner (each lands in about 1-2 s on a laptop's debug build).
-    # `l` is held tighter, though its folders come from the same file listing as `p`.
-    for k, noun, limit in [(b'p', 'files', 10.0), (b'l', 'folders', 5.0)]:
+    # `l` is held tighter, though its folders come from the same file listing as `o`.
+    for k, noun, limit in [(b'o', 'files', 10.0), (b'l', 'folders', 5.0)]:
         nav_run([busy, '--no-restore'])
         key(k, 0.05)
         started = time.time()
@@ -1295,12 +1295,19 @@ if section('command'):
     # The finder outside git skips the skip-folders (node_modules by default); Tab searches all.
     os.makedirs(os.path.join(cdir, 'node_modules'))
     with open(os.path.join(cdir, 'node_modules', 'SKIPPED-PKG.md'), 'w') as f: f.write('x\n')
+    key(b'o', 0.5)
+    for c in b'SKIPPED': key(bytes([c]), 0.01)
+    time.sleep(0.5)
+    checks['o: outside git, a skipped folder is not searched'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
+    key(b'\t', 1.0)
+    checks['o: Tab searches all files, the query kept'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
+    key(b'\x1b', 0.3)
     key(b'p', 0.5)
     for c in b'SKIPPED': key(bytes([c]), 0.01)
     time.sleep(0.5)
-    checks['p: outside git, a skipped folder is not searched'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
+    checks['p: searches all files at once'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\t', 1.0)
-    checks['p: Tab searches all files, the query kept'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
+    checks['p: Tab goes back to the usual files'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\x1b', 0.3)
     checks['command run: exit status 0'] = nav_quit()
 

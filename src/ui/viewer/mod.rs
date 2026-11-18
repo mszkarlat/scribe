@@ -67,7 +67,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("J K", "half page, down / up"),
             ("space b PgDn PgUp", "page, down / up"),
             ("g G Home End", "top / bottom"),
-            ("o [ ]", "outline (in the file); previous / next heading"),
+            ("O [ ]", "outline (in the file); previous / next heading"),
             ("w", "no-wrap: code and tables keep their width"),
             ("h l ← →", "no-wrap: scroll the topmost wide block sideways"),
         ],
@@ -132,7 +132,7 @@ pub enum Mode {
     Outline,
     /// Link numbers on screen, waiting for one to be typed (`f`).
     Hints,
-    /// The find-a-file (or folder) box (`p`, `o` and `l` in the explorer).
+    /// The find-a-file (or folder) box (`o`, `p` on all files, and `l` in the explorer).
     Finder,
     /// Typing a `!` command.
     Command,
@@ -1242,7 +1242,8 @@ impl Viewer {
             }
             "n" => self.step(true, now),
             "N" => self.step(false, now),
-            "o" => self.open_outline(now),
+            "O" => self.open_outline(now),
+            "o" | "p" => self.say("o / p find a file when browsing a folder (scribe DIR)", now),
             "[" => self.jump_heading(false, now),
             "]" => self.jump_heading(true, now),
             "f" => self.open_hints(now),
@@ -2469,7 +2470,7 @@ mod tests {
             from: ListedFrom::Git,
             partial: false,
         };
-        assert_eq!(v.handle(&Key::named("p"), now), Outcome::ListFiles);
+        assert_eq!(v.handle(&Key::named("o"), now), Outcome::ListFiles);
         let (first, _, _) = v.request_files().expect("a file listing");
         // An agent writes files while the listing runs: each change reads the folders again.
         v.refresh_tree(None);
@@ -2492,6 +2493,28 @@ mod tests {
     }
 
     #[test]
+    fn o_finds_the_usual_files_and_p_all_of_them_and_tab_switches_either() {
+        use crate::explorer::files::FileScope;
+        use crate::explorer::pane::Explorer;
+        let (root, _git) = temp_repo("finder-scopes");
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        let scope = |v: &Viewer| v.finder.as_ref().and_then(|f| f.scope);
+        for (key, first, second) in [
+            ("o", FileScope::Usual, FileScope::All),
+            ("p", FileScope::All, FileScope::Usual),
+        ] {
+            v.handle(&Key::named(key), now);
+            assert_eq!(scope(&v), Some(first), "{key} opens on {first:?}");
+            v.handle(&Key::named("tab"), now);
+            assert_eq!(scope(&v), Some(second), "Tab in {key}'s box");
+            v.handle(&Key::named("escape"), now);
+        }
+    }
+
+    #[test]
     fn a_file_listing_never_lands_in_the_commit_box() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::pane::Explorer;
@@ -2500,8 +2523,8 @@ mod tests {
         let mut v = viewer(5);
         let explorer = Explorer::new(root.clone(), false);
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
-        // `p` starts a file listing; its box closes before the listing lands.
-        assert_eq!(v.handle(&Key::named("p"), now), Outcome::ListFiles);
+        // `o` starts a file listing; its box closes before the listing lands.
+        assert_eq!(v.handle(&Key::named("o"), now), Outcome::ListFiles);
         let (ticket, _, _) = v.request_files().expect("a file listing");
         v.handle(&Key::named("escape"), now);
         v.handle(&Key::named("B"), now);

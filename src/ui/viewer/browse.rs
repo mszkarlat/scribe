@@ -231,14 +231,14 @@ impl Viewer {
             "t" => self.toggle_explorer(now),
             "<" => self.resize_explorer(false, now),
             ">" => self.resize_explorer(true, now),
-            "p" => self.open_finder(FinderKind::File),
-            "o" if focused => self.open_finder(FinderKind::File),
+            "o" => self.open_finder(FinderKind::File, FileScope::Usual),
+            "p" => self.open_finder(FinderKind::File, FileScope::All),
             "D" => self.toggle_changes(now),
             "d" => self.toggle_head_marks(now),
             "B" => self.open_commits(),
             "s" => self.open_grep(),
             "/" if focused => self.open_grep(),
-            "l" if focused => self.open_finder(FinderKind::Folder),
+            "l" if focused => self.open_finder(FinderKind::Folder, FileScope::Usual),
             "h" if focused => self.cd_up(now),
             "r" if focused => {
                 // `r` reads the folders again, and the file shown too.
@@ -580,8 +580,11 @@ impl Viewer {
 
     // ---- finding a file or a folder ----
 
-    fn open_finder(&mut self, kind: FinderKind) -> Outcome {
-        self.finder = Some(Finder::new(kind));
+    /// The file or folder box, searching `scope` first (Tab switches).
+    fn open_finder(&mut self, kind: FinderKind, scope: FileScope) -> Outcome {
+        let mut finder = Finder::new(kind);
+        finder.scope = Some(scope);
+        self.finder = Some(finder);
         self.set_mode(Mode::Finder);
         self.fill_finder()
     }
