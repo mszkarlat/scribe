@@ -45,7 +45,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | `[` `]` | previous, next heading |
 | `f` | number the links on screen; type a number to open one. Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML), after resolving symlinks. HTML, SVG and CSV are never opened |
 | `w` | no-wrap mode: code blocks and tables keep their width |
-| `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block sideways |
+| `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block sideways (browsing, `←` moves to the explorer once no block on screen is scrolled right) |
 | `c` | copy the whole file, as on disk |
 | mouse drag | select; copied on release. Double-click: word, triple-click: line |
 | `F` | follow mode: jump to the end on every change; scrolling up pauses it |
@@ -65,7 +65,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 
 | Key | Action |
 |---|---|
-| `Tab` | move the keys between the explorer and the file (a click does the same) |
+| `Tab` | move the keys between the explorer and the file (a click does the same); `←` in the file moves them to the explorer, `→` on a file moves them back |
 | `t` | hide or show the explorer (hidden under 50 columns) |
 | `<` `>` | narrow or widen the explorer |
 | `o` `p` | find a file by name, or by path when the query holds a `/` (`docs/guide` finds `docs/guide.md`, `guide` alone does not list every file under `guide/`). `o` searches git's files in a git repo, elsewhere every file outside the `skip-folders` (see Config file); `p` searches all files, ignored and skipped ones too. `Tab` in the box switches between the two. At most 200,000 |

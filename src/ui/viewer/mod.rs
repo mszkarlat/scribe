@@ -2008,6 +2008,15 @@ impl Viewer {
         }
     }
 
+    /// Whether a wide block on screen is scrolled right (← then scrolls it rather than leaving).
+    pub(super) fn scrolled_sideways(&self) -> bool {
+        if self.wrap {
+            return false;
+        }
+        let end = (self.top + self.body_height()).min(self.lines.len());
+        (self.top..end).any(|i| self.lines[i].scroll_from.is_some() && self.offset_of(i) > 0)
+    }
+
     fn hscroll_block(&mut self, i: usize, delta: isize) {
         let max = self
             .block_overflow
@@ -2543,6 +2552,51 @@ mod tests {
             assert_eq!(scope(&v), Some(second), "Tab in {key}'s box");
             v.handle(&Key::named("escape"), now);
         }
+    }
+
+    #[test]
+    fn left_in_the_file_moves_the_keys_to_the_explorer_and_right_on_a_file_back() {
+        use crate::explorer::pane::Explorer;
+        let (root, _git) = temp_repo("arrow-focus");
+        std::fs::write(root.join("a.md"), "# A\n").unwrap();
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        v.initial_file();
+        v.explorer_focused = false;
+        v.handle(&Key::named("left"), now);
+        assert!(v.explorer_focused, "← in the file");
+        v.handle(&Key::named("right"), now);
+        assert!(!v.explorer_focused, "→ on a file");
+    }
+
+    #[test]
+    fn left_scrolls_a_block_scrolled_right_back_before_leaving_the_file() {
+        use crate::explorer::pane::Explorer;
+        let (root, _git) = temp_repo("arrow-hscroll");
+        let now = Instant::now();
+        let wide = format!("```\n{}\n```\n", "x".repeat(300));
+        let mut v = Viewer::new(
+            parse_markdown(&wide),
+            wide.clone(),
+            "doc.md",
+            root.join("doc.md"),
+            80,
+            24,
+            None,
+        );
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("doc.md")), false, Some(explorer), Some(30));
+        v.handle(&Key::named("w"), now);
+        v.explorer_focused = false;
+        v.handle(&Key::named("right"), now);
+        assert!(v.scrolled_sideways(), "→ scrolls the wide block");
+        v.handle(&Key::named("left"), now);
+        assert!(!v.explorer_focused, "← scrolls it back first");
+        assert!(!v.scrolled_sideways());
+        v.handle(&Key::named("left"), now);
+        assert!(v.explorer_focused, "then ← moves to the explorer");
     }
 
     #[test]

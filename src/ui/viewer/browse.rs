@@ -240,6 +240,13 @@ impl Viewer {
             "/" if focused => self.open_grep(),
             "l" if focused => self.open_finder(FinderKind::Folder, FileScope::Usual),
             "h" if focused => self.cd_up(now),
+            // ← in the file moves the keys to the explorer, once no wide block is scrolled right
+            // (it scrolls that back first). → on a file in the explorer moves them back.
+            "left" if !focused && self.explorer_cols() > 0 && !self.scrolled_sideways() => {
+                self.explorer_focused = true;
+                self.clear_selection();
+                Outcome::Paint
+            }
             "r" if focused => {
                 // `r` reads the folders again, and the file shown too.
                 self.refresh_explorer();

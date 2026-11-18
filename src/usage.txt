@@ -34,7 +34,8 @@ keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, / search, 
       previous/next change, e edit in $VISUAL / $EDITOR (default vi) at the line being read, r reload,
       ? help, q quit; drag with the mouse to select and copy. Lines changed on disk are marked in the
       left margin until Esc
-explorer (browsing a folder): Tab moves the keys between it and the file, t hides or shows it;
+explorer (browsing a folder): Tab moves the keys between it and the file (← in the file to it, → on a file back),
+      t hides or shows it;
       in it j/k move (showing each file), →/Enter/space open a folder (Enter or space again closes it), ← closes it or goes up,
       l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
       the folders again, / n N search names in open folders; o finds a file anywhere in the folder
