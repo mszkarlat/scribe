@@ -84,6 +84,10 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 
 Every other key acts on the file shown. A search stays when another file is shown.
 
+In a git folder, a bar under the tree shows which view the explorer is in: `All`, `D Changed` or `d Diff`. Click a view to go to it; `D` and `d` still toggle theirs. The view that is on keeps the file's background, like an active tab, and the status bar names it in a blue tag: `CHANGED` or `DIFF`, followed by `since a1b2c3d` when a commit was picked with `B`. In a narrow explorer the bar first drops its key letters (as it does when `d` or `D` is remapped), then below 20 columns shows only the view that is on. In a very short window (8 body rows or fewer) it is hidden.
+
+The status bar has its own shade: the terminal's background moved 15% toward white, or toward black on a light theme. A terminal that does not report its background gets an inverted status bar.
+
 ### Running commands
 
 `!` opens a `$ ` prompt; `Tab` completes a program or file name. The command runs with `sh` in the folder under the explorer's cursor, with `$f` set (in the environment, never pasted) to the path under it: `rm -r "$f"` deletes the highlighted row. It gets no terminal, so anything that asks a question fails at once; `Esc` stops it. Output shows in the status bar or a panel; then the folders are read again and the file reloaded if it changed. A command that ends in another folder (`cd ../other`) makes the explorer browse it; `cd -` goes back. `Enter` on an empty prompt opens your `$SHELL`.

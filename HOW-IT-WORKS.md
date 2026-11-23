@@ -245,6 +245,8 @@ In `d`, markdown files are laid out as raw source lines rather than rendered pro
 
 `B` lists the recent commits (`Job::Commits`, `git log`) in the finder box. Picking one sets `GitState::since`: from then on `Job::Changes` lists `git diff --raw <commit>` plus the untracked files instead of `git status` (a binary file it calls modified, with its mode and type unchanged, stays listed only when its bytes on disk hash differently from the commit's blob that `--raw` names: with the index never refreshed, a newer timestamp alone looks modified), and `Job::Base` reads the old copy from that commit instead of HEAD. The new side is still the file on disk, so watching, `e` and `{` `}` work as in plain `d`. Leaving `d` / `D`, browsing another folder, or a listing that fails (git's own message is shown) resets it to HEAD.
 
+In a git work tree the explorer gives one row under the tree to a mode bar (`explorer::modes`). The view it shows (all files, changed, diff) is derived from the state `d` and `D` already keep, so it cannot disagree with them, and a click runs the same toggles as the keys. The status bar tags the view on a surface of its own: the terminal's reported background moved 15% toward white, or toward black on a light one, and inverse when no background was reported.
+
 The explorer's listing modes:
 
 ```mermaid
