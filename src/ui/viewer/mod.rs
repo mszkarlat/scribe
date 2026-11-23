@@ -17,6 +17,9 @@ use crate::nav::changes::{
     mark_is_addition, no_marks_message, step_message, step_target, summarize, where_of,
 };
 use crate::nav::diff::{Hunk, diff_lines, map_old_line};
+use crate::nav::gutter::{
+    MAX_GOTO_DIGITS, gutter_cols, gutter_text, line_count, row_numbers, row_of_line,
+};
 use crate::nav::links::{
     Hint, Target, assign_hints, describe_target, hint_count, hint_prompt, resolve_target,
 };
@@ -67,6 +70,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("J K", "half page, down / up"),
             ("space b PgDn PgUp", "page, down / up"),
             ("g G Home End", "top / bottom"),
+            (": number Enter", "go to a source line, :50 for line 50"),
+            ("L", "line numbers on / off"),
             ("O [ ]", "outline (in the file); previous / next heading"),
             ("w", "no-wrap: code and tables keep their width"),
             ("h l ← →", "no-wrap: scroll the topmost wide block sideways"),
@@ -129,6 +134,8 @@ pub enum Mode {
     Help,
     /// Typing a search (`/`).
     Search,
+    /// Typing a line number to go to (`:`).
+    Goto,
     Outline,
     /// Link numbers on screen, waiting for one to be typed (`f`).
     Hints,
@@ -272,6 +279,13 @@ pub struct Viewer {
     prompt: String,
     /// A search-result number partly typed.
     number_typed: String,
+    /// The line number being typed after `:`.
+    goto: String,
+    /// `L`'s choice for this run; None until pressed: on for code files, off for markdown.
+    numbers_choice: Option<bool>,
+    /// The number column's width (0: hidden) and each row's number, set by every layout.
+    number_cols: usize,
+    row_numbers: Vec<Option<usize>>,
     outline: Option<OutlineBox>,
     hints: Vec<Hint>,
     hint_typed: String,
@@ -379,6 +393,10 @@ impl Viewer {
             search: None,
             prompt: String::new(),
             number_typed: String::new(),
+            goto: String::new(),
+            numbers_choice: None,
+            number_cols: 0,
+            row_numbers: Vec::new(),
             outline: None,
             hints: Vec::new(),
             hint_typed: String::new(),
@@ -457,10 +475,27 @@ impl Viewer {
 
     /// The document's pane: its first screen column and its width.
     fn pane_left(&self) -> usize {
+        self.explorer_edge() + self.number_cols
+    }
+
+    /// The first screen column past the explorer and its border.
+    fn explorer_edge(&self) -> usize {
         match self.explorer_cols() {
             0 => 0,
             w => w + 1,
         }
+    }
+
+    /// The number column's width for the file shown, at the current window size.
+    fn wanted_number_cols(&self) -> usize {
+        let shown = self
+            .numbers_choice
+            .unwrap_or_else(|| git::is_bare_code(&self.doc));
+        if !shown {
+            return 0;
+        }
+        let pane = self.cols.saturating_sub(self.explorer_edge());
+        gutter_cols(line_count(&self.source), pane)
     }
 
     fn pane_cols(&self) -> usize {
@@ -513,6 +548,7 @@ impl Viewer {
             None => a,
         });
         let before = (self.lines.len(), self.layout_width());
+        self.number_cols = self.wanted_number_cols();
         let highlights = self.highlights.as_ref();
         let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
         let diagrams = self.diagrams.as_ref();
@@ -557,6 +593,7 @@ impl Viewer {
             }
             None => self.lines = lines,
         }
+        self.row_numbers = row_numbers(&self.lines);
         self.layout_gen += 1;
         if let Some(anchor) = anchor {
             self.top = top_for(&self.lines, &anchor);
@@ -1102,7 +1139,7 @@ impl Viewer {
         ) {
             return Outcome::Ignore;
         }
-        if x.saturating_sub(1) < self.pane_left() {
+        if x.saturating_sub(1) < self.explorer_edge() {
             // Over the explorer: scroll its list.
             if matches!(dir, WheelDir::Up | WheelDir::Down) {
                 let height = self.explorer_height();
@@ -1162,6 +1199,7 @@ impl Viewer {
                 return Outcome::Paint;
             }
             Mode::Search => return self.search_key(name, ctrl, alt, now),
+            Mode::Goto => return self.goto_key(name, ctrl, alt, now),
             Mode::Outline => return self.outline_key(name),
             Mode::Hints => return self.hint_key(name, ctrl, alt, now),
             Mode::Normal => {}
@@ -1230,6 +1268,12 @@ impl Viewer {
             "b" | "pgup" => self.scroll_to(top - h),
             "g" | "home" => self.scroll_to(0),
             "G" | "end" => self.scroll_to(self.max_top() as isize),
+            ":" => {
+                self.goto.clear();
+                self.set_mode(Mode::Goto);
+                Outcome::Paint
+            }
+            "L" => self.toggle_numbers(now),
             "?" => {
                 self.set_mode(Mode::Help);
                 Outcome::Paint
@@ -1298,6 +1342,72 @@ impl Viewer {
         Outcome::Paint
     }
 
+    // ---- line numbers and `:N` ----
+
+    fn toggle_numbers(&mut self, now: Instant) -> Outcome {
+        let was_on = self
+            .numbers_choice
+            .unwrap_or_else(|| git::is_bare_code(&self.doc));
+        let on = !was_on;
+        self.numbers_choice = Some(on);
+        self.clear_selection();
+        self.relayout(None);
+        if on && self.number_cols == 0 {
+            return self.say("line numbers on, hidden: the pane is too narrow", now);
+        }
+        self.say(
+            if on {
+                "line numbers on"
+            } else {
+                "line numbers off"
+            },
+            now,
+        )
+    }
+
+    fn goto_key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
+        match name {
+            "escape" => {
+                self.mode = Mode::Normal;
+                Outcome::Paint
+            }
+            "enter" => {
+                self.mode = Mode::Normal;
+                self.go_to_typed_line(now)
+            }
+            "backspace" => {
+                self.goto.pop();
+                Outcome::Paint
+            }
+            _ if ctrl || alt => Outcome::Ignore,
+            _ if name.len() == 1
+                && name.as_bytes()[0].is_ascii_digit()
+                && self.goto.len() < MAX_GOTO_DIGITS =>
+            {
+                self.goto.push_str(name);
+                Outcome::Paint
+            }
+            _ => Outcome::Ignore,
+        }
+    }
+
+    /// Put the typed source line at the top of the screen; past the end, go to the last line.
+    fn go_to_typed_line(&mut self, now: Instant) -> Outcome {
+        if self.goto.is_empty() {
+            return Outcome::Paint;
+        }
+        let line = match self.goto.parse::<usize>() {
+            Ok(line) => line,
+            Err(e) => return self.say(&format!("not a line number: {e}"), now),
+        };
+        let last = line_count(&self.source).max(1);
+        self.set_top(row_of_line(&self.lines, line.min(last)) as isize);
+        if line > last {
+            return self.say(&format!("line {line} is past the end: went to {last}"), now);
+        }
+        self.say(&format!("line {}", line.max(1)), now)
+    }
+
     // ---- mouse: wheel, selection and copying ----
 
     /// The document position under a screen cell (0-based), clamped to the document; None below
@@ -1345,12 +1455,14 @@ impl Viewer {
             return Outcome::Ignore;
         }
         // Columns of the document's pane: the explorer (browse mode) is to its left.
-        let Some(col) = screen_col.checked_sub(self.pane_left()) else {
+        if screen_col < self.explorer_edge() {
             if action == MouseAction::Press && !self.dragging {
                 return self.explorer_click(row, screen_col);
             }
             return Outcome::Ignore;
-        };
+        }
+        // Over the number column counts as the row's first cell.
+        let col = screen_col.saturating_sub(self.pane_left());
         if action == MouseAction::Press && self.explorer.is_some() {
             self.explorer_focused = false;
         }
@@ -2191,6 +2303,7 @@ impl Viewer {
         if let Some(rows) = help.as_ref().filter(|_| help_fits) {
             draw_box(&mut body, rows, self.pane_cols(), h);
         }
+        self.prefix_numbers(&mut body);
         self.prefix_explorer(&mut body, h);
         if let Some(rows) = help.as_ref().filter(|_| !help_fits) {
             draw_box(&mut body, rows, self.cols, h);
@@ -2210,8 +2323,34 @@ impl Viewer {
         }
     }
 
+    /// The number column before each body row; blank past the document's end.
+    fn prefix_numbers(&self, body: &mut [Vec<Segment>]) {
+        if self.number_cols == 0 {
+            return;
+        }
+        for (r, row) in body.iter_mut().enumerate() {
+            let i = self.top + r;
+            let cell = if i < self.lines.len() {
+                let number = self.row_numbers.get(i).copied().flatten();
+                seg(gutter_text(number, self.number_cols), &theme::LINE_NUMBER)
+            } else {
+                seg(" ".repeat(self.number_cols), &Style::PLAIN)
+            };
+            row.insert(0, cell);
+        }
+    }
+
     fn status_bar(&self, now: Instant) -> Vec<Segment> {
         let cols = self.cols;
+        if self.mode == Mode::Goto {
+            let text = format!(":{}", self.goto);
+            let rest = cols.saturating_sub(text_width(&text) + 1);
+            return vec![
+                seg(text, &theme::STATUS_KEY),
+                seg(" ", &Style::PLAIN),
+                seg(" ".repeat(rest), &theme::STATUS_BAR),
+            ];
+        }
         if self.mode == Mode::Search {
             // The end of a long query (where the typing happens) stays on screen; the plain cell
             // is the cursor.

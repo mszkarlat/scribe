@@ -5,6 +5,7 @@ pub mod command;
 pub mod complete;
 pub mod diff;
 pub mod editor;
+pub mod gutter;
 pub mod links;
 pub mod numbers;
 pub mod outline;

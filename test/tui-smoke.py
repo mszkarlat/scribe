@@ -34,7 +34,7 @@ def resolve_cmd(words):
 SCRIBE = resolve_cmd(shlex.split(os.environ.get('SCRIBE_CMD', 'target/debug/scribe')))
 
 ALL_SECTIONS = ['viewer', 'reload', 'diagrams', 'small-diagram', 'slow-probe', 'no-images', 'navigation',
-                'numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command']
+                'numbers', 'line-numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command']
 wanted = [s for s in os.environ.get('SMOKE_SECTIONS', '').split(',') if s]
 unknown = [s for s in wanted if s not in ALL_SECTIONS]
 if unknown:
@@ -580,6 +580,59 @@ if section('numbers'):
     key(b'5', 0.2)
     checks['numbers: a digit with too many jumps nowhere'] = '/zed 2/1200' in screen_rows()[-1]
     checks['many run: exit status 0'] = nav_quit()
+
+# ---- line-numbers: L shows source lines, :N goes to one, the column stays out of copies ----
+if section('line-numbers'):
+    code = os.path.join(tmpdir, 'numbered.txt')
+    with open(code, 'w') as f: f.write(''.join(f'value {i:03d}\n' for i in range(1, 201)))
+    nav_run([code, '--no-restore'])
+    checks['line numbers: a code file opens numbered'] = body_rows()[1].startswith('   1 │  value 001')
+    typed(':50\r')
+    checks['line numbers: :50 puts line 50 at the top'] = body_rows()[0].startswith('  50 │  value 050')
+    typed(':999\r')
+    checks['line numbers: past the end goes to the last line and says so'] = any('200 │  value 200' in r for r in body_rows()) and 'past the end' in screen_rows()[-1]
+    typed(':7')
+    checks['line numbers: the prompt shows what is typed'] = screen_rows()[-1].startswith(':7')
+    key(b'\x1b', 0.2)
+    checks['line numbers: Esc cancels the jump'] = any('200 │  value 200' in r for r in body_rows())
+    typed(':1\r')
+    mouse(0, 9, 3); mouse(32, 13, 3); mouse(0, 13, 3, release=True); drain(0.3)
+    checks['line numbers: a drag copies the text without its number'] = copies()[-1:] == ['value']
+    shown = list(body_rows())
+    key(b'L', 0.3)
+    checks['line numbers: L hides them'] = body_rows()[0].startswith('  value 001')
+    checks['line numbers: hidden, no bar is left on any row'] = not any('│' in r for r in body_rows())
+    key(b'L', 0.3)
+    checks['line numbers: L twice redraws a code file exactly'] = list(body_rows()) == shown
+    checks['line numbers: code run exit status 0'] = nav_quit()
+    nav_run([nav, '--no-restore'])
+    checks['line numbers: markdown opens without them'] = '│' not in body_rows()[0]
+    key(b'L', 0.3)
+    checks['line numbers: L numbers markdown by source line'] = re.match(r'\s+1 │', body_rows()[1]) is not None
+    shown = list(body_rows())
+    key(b'L', 0.3); key(b'L', 0.3)
+    checks['line numbers: L twice redraws markdown exactly'] = list(body_rows()) == shown
+    checks['line numbers: markdown run exit status 0'] = nav_quit()
+
+    numbered = os.path.join(tmpdir, 'numbered-browse')
+    os.makedirs(numbered)
+    with open(os.path.join(numbered, 'a.txt'), 'w') as f: f.write(''.join(f'item {i:02d}\n' for i in range(1, 41)))
+    with open(os.path.join(numbered, 'b.txt'), 'w') as f: f.write('other file\n')
+    nav_run([numbered, '--no-restore'])
+    key(b'g', 0.5)
+    typed(':5\r')
+    checks['line numbers: :5 works while the explorer has the keys'] = any(re.search(r'│\s+5 │  item 05', r) for r in body_rows())
+    y = row_of('item 07')
+    row = screen_rows()[y]
+    x = cells(row[:row.index('item 07')]) + 1
+    mouse(0, x, y + 1); mouse(32, x + 6, y + 1); mouse(0, x + 6, y + 1, True); drain(0.3)
+    checks['line numbers: a drag beside the explorer copies the exact text'] = copies()[-1:] == ['item 07']
+    y = row_of('b.txt')
+    mouse(0, 3, y + 1); mouse(0, 3, y + 1, True); drain(0.6)
+    checks['line numbers: a click still selects an explorer row'] = 'b.txt' in screen_rows()[-1] and row_of('other file') >= 0
+    key(b'L', 0.3)
+    checks['line numbers: L works while the explorer has the keys'] = not any(re.search(r'│\s+\d+ │', r) for r in body_rows())
+    checks['line numbers: browse run exit status 0'] = nav_quit()
 
 # ---- restore: the remembered position; --no-restore ignores it; --no-mouse ----
 if section('restore'):

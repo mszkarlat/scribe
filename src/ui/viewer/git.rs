@@ -132,7 +132,7 @@ impl GitState {
 }
 
 /// A file shown whole as code: one code block without the frame a fence gets.
-fn is_bare_code(doc: &Doc) -> bool {
+pub(super) fn is_bare_code(doc: &Doc) -> bool {
     matches!(doc.blocks.as_slice(), [Block::Code { bare: true, .. }])
 }
 

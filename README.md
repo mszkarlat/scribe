@@ -39,6 +39,8 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | `J` `K` | half page |
 | `space` `b` `PgDn` `PgUp` | page |
 | `g` `G` `Home` `End` | top, bottom |
+| `:` number `Enter` | go to a source line: `:50` puts line 50 at the top. Past the end goes to the last line and says so |
+| `L` | line numbers on or off for this run. They start on for code files and off for markdown, show source lines, and are never piped or copied |
 | `/` `n` `N` | search (ignores case); next, previous match |
 | `1`-`999` | while searching, each match shows a number; type it as drawn (`7`, `07`, `007`, no Enter) to jump there. No numbers past 999 matches |
 | `O` | outline: Enter jumps to a heading |

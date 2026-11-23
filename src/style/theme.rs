@@ -211,6 +211,7 @@ pub const MATCH_LABEL_SELECTED: Style = Style {
     ..Style::PLAIN
 };
 pub const SCROLL_MARK: Style = fg_bold(BRIGHT_YELLOW);
+pub const LINE_NUMBER: Style = fg(BRIGHT_BLACK);
 pub const OUTLINE_SELECTED: Style = Style {
     inverse: true,
     bold: true,
