@@ -44,6 +44,7 @@ use crate::term::input::{Key, MouseAction, WheelDir};
 use super::highlights::Highlights;
 use crate::explorer::finder::Finder;
 use crate::explorer::meta::Meta;
+use crate::explorer::modes;
 use crate::explorer::pane::Explorer;
 use crate::nav::command::{output_rows, prompt_status};
 
@@ -321,6 +322,8 @@ pub struct Viewer {
     background: Option<String>,
     /// `d`'s row tints, from the terminal's background; None when it did not say.
     diff_tints: Option<theme::DiffTints>,
+    /// The status bar's background; None when the terminal did not report its own.
+    status_surface: Option<Style>,
     /// The folder browsed before the last re-root (`cd -`).
     previous_root: Option<PathBuf>,
     command: command::CommandState,
@@ -421,6 +424,7 @@ impl Viewer {
             finder: None,
             background: None,
             diff_tints: None,
+            status_surface: None,
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
@@ -464,6 +468,8 @@ impl Viewer {
                 None
             }
         };
+        // The same colour `diff_tints` read: a bad one was reported just above.
+        self.status_surface = theme::status_surface(bg.as_deref()).ok().flatten();
         self.background = bg;
         // `d` lays the old lines out red without a tint, in their colours with one.
         let relayout = self.git.head_marks && tints != self.diff_tints;
@@ -2317,10 +2323,12 @@ impl Viewer {
             let rows = self.finder_rows();
             draw_box(&mut body, &rows, self.cols, h);
         }
-        Frame {
-            body,
-            status: self.status_bar(now),
-        }
+        let status = self.status_bar(now);
+        let status = match &self.status_surface {
+            Some(surface) => on_surface(status, surface),
+            None => status,
+        };
+        Frame { body, status }
     }
 
     /// The number column before each body row; blank past the document's end.
@@ -2389,6 +2397,7 @@ impl Viewer {
             Follow::Paused => " follow paused ",
             Follow::Off => "",
         };
+        let view = modes::tag(self.view(), self.git.since.as_ref().map(|c| c.short()));
         let jump = if self.jump { " JUMP " } else { "" };
         let nowrap = if self.wrap { "" } else { " NOWRAP " };
         let found = match &self.search {
@@ -2411,6 +2420,7 @@ impl Viewer {
         let right = format!(" {pct}%  ?:help  q:quit ");
         let fixed = [
             name.as_str(),
+            view.as_str(),
             follow,
             jump,
             nowrap,
@@ -2466,6 +2476,7 @@ impl Viewer {
         // Past the width the painter cuts the row by cells, never inside a character.
         vec![
             seg(name, &theme::STATUS_KEY),
+            seg(view, &theme::STATUS_TAG),
             seg(follow, &theme::STATUS_KEY),
             seg(jump, &theme::STATUS_KEY),
             seg(nowrap, &theme::STATUS_KEY),
@@ -2475,6 +2486,26 @@ impl Viewer {
             seg(right, &theme::STATUS_BAR),
         ]
     }
+}
+
+/// The status bar on its own surface: what was inverted takes it, and a prompt's cursor (the one
+/// plain cell) is inverted so it still shows. The tag keeps its colour.
+fn on_surface(row: Vec<Segment>, surface: &Style) -> Vec<Segment> {
+    row.into_iter()
+        .map(|s| {
+            let style = if s.style.inverse {
+                Style {
+                    inverse: false,
+                    ..s.style.merge(surface)
+                }
+            } else if s.style == Style::PLAIN {
+                theme::STATUS_BAR
+            } else {
+                s.style
+            };
+            seg(s.text, &style)
+        })
+        .collect()
 }
 
 /// The outline box's rows: a title, the headings indented by level (the selected one inverted),
@@ -2622,6 +2653,28 @@ mod tests {
 
     fn row_text(row: &[Segment]) -> String {
         row.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    #[test]
+    fn the_status_bar_takes_its_surface_and_keeps_the_tag_and_the_cursor_visible() {
+        let surface = Style {
+            bg_sgr: Some("48;2;9;9;9".into()),
+            ..Style::PLAIN
+        };
+        let row = on_surface(
+            vec![
+                seg("name", &theme::STATUS_KEY),
+                seg(" DIFF ", &theme::STATUS_TAG),
+                seg(" ", &Style::PLAIN),
+                seg("rest", &theme::STATUS_BAR),
+            ],
+            &surface,
+        );
+        assert!(!row[0].style.inverse && row[0].style.bold);
+        assert_eq!(row[0].style.bg_sgr, surface.bg_sgr);
+        assert_eq!(row[1].style, theme::STATUS_TAG);
+        assert!(row[2].style.inverse);
+        assert_eq!(row[3].style, surface);
     }
 
     /// The commits job `B` queued: its generation.

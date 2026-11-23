@@ -10,6 +10,7 @@ use crate::explorer::finder::{Finder, FinderKind, folder_list};
 use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
+use crate::explorer::modes::{self, View};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
 use crate::explorer::status::Pathspec;
 use crate::nav::changes::NoMarks;
@@ -31,7 +32,7 @@ const MIN_WIDTH: usize = 12;
 const WIDTH_STEP: usize = 4;
 const EXPLORER_MIN_COLS: usize = 50;
 const DOCUMENT_MIN_COLS: usize = 30;
-/// The info strip shows only while it leaves the tree at least this many rows.
+/// The mode bar and the info strip show only while they leave the tree at least this many rows.
 const MIN_TREE_ROWS: usize = 8;
 
 impl Viewer {
@@ -58,16 +59,68 @@ impl Viewer {
             return 0;
         }
         let rows = META_ROWS + 1;
-        if self.body_height().saturating_sub(rows) >= MIN_TREE_ROWS {
+        if self.body_height().saturating_sub(self.bar_rows() + rows) >= MIN_TREE_ROWS {
             rows
         } else {
             0
         }
     }
 
-    /// Rows the explorer's tree takes: the body, less the info strip.
+    /// Rows the mode bar takes under the tree: 1 in a git folder with room for it, else 0.
+    fn bar_rows(&self) -> usize {
+        let in_git = self.explorer.as_ref().is_some_and(|e| e.in_git());
+        if !in_git || self.explorer_cols() == 0 || self.body_height() <= MIN_TREE_ROWS {
+            return 0;
+        }
+        1
+    }
+
+    /// Rows the explorer's tree takes: the body, less the mode bar and the info strip.
     pub(super) fn explorer_height(&self) -> usize {
-        self.body_height() - self.strip_rows()
+        self.body_height() - self.bar_rows() - self.strip_rows()
+    }
+
+    /// Which of the explorer's views is on, from the state `d` and `D` keep.
+    pub(super) fn view(&self) -> View {
+        if self.git.head_marks {
+            return View::Diff;
+        }
+        if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
+            return View::Changed;
+        }
+        View::All
+    }
+
+    /// The bar names `d` and `D` only while they still mean these views.
+    fn bar_shows_keys(&self) -> bool {
+        !self.keys.contains_key("d") && !self.keys.contains_key("D")
+    }
+
+    /// A click on the mode bar goes to that view; on the view that is on, it does nothing.
+    fn bar_click(&mut self, col: usize, now: Instant) -> Outcome {
+        let view = self.view();
+        let width = self.explorer_cols();
+        let Some(wanted) = modes::view_at(col, view, width, self.bar_shows_keys()) else {
+            return Outcome::Ignore;
+        };
+        if wanted == view {
+            return Outcome::Ignore;
+        }
+        match wanted {
+            View::All => self.show_every_file(now),
+            View::Changed => self.toggle_changes(now),
+            View::Diff => self.toggle_head_marks(now),
+        }
+    }
+
+    /// The tree got shorter or taller: keep the cursor in view.
+    fn keep_cursor_in_view(&mut self) {
+        let height = self.explorer_height();
+        if let Some(e) = self.explorer.as_mut()
+            && let Some(row) = e.current()
+        {
+            e.select(&row.path, Some(height));
+        }
     }
 
     fn explorer_has_keys(&self) -> bool {
@@ -198,6 +251,8 @@ impl Viewer {
         if explorer.take_ignored_again() {
             self.queue_ignored();
         }
+        // The mode bar may have just appeared or gone.
+        self.keep_cursor_in_view();
         taken.map(|_| ())
     }
 
@@ -277,6 +332,9 @@ impl Viewer {
     }
 
     pub(super) fn explorer_click(&mut self, row: usize, col: usize) -> Outcome {
+        if self.bar_rows() > 0 && row == self.explorer_height() {
+            return self.bar_click(col, Instant::now());
+        }
         // The status bar, or the info strip under the tree.
         if row >= self.explorer_height() || self.explorer.is_none() {
             return Outcome::Ignore;
@@ -454,13 +512,7 @@ impl Viewer {
             self.meta_shown = false;
             return self.say("the window is too short for the info strip", now);
         }
-        // The tree got shorter or taller: keep the cursor in view.
-        let height = self.explorer_height();
-        if let Some(e) = self.explorer.as_mut()
-            && let Some(row) = e.current()
-        {
-            e.select(&row.path, Some(height));
-        }
+        self.keep_cursor_in_view();
         Outcome::Paint
     }
 
@@ -553,6 +605,19 @@ impl Viewer {
             return;
         };
         let mut rows = explorer.render(side, tree_height, focused, shown.as_deref(), count);
+        // Darker than the document, when the terminal said what its background is.
+        let tint = theme::sidebar_background(self.background.as_deref())
+            .ok()
+            .flatten();
+        let bar_row = (self.bar_rows() > 0).then_some(tree_height);
+        if bar_row.is_some() {
+            rows.push(modes::bar(
+                self.view(),
+                side,
+                self.bar_shows_keys(),
+                tint.as_ref(),
+            ));
+        }
         if self.strip_rows() > 0 {
             rows.append(&mut self.meta_strip(side));
         }
@@ -561,10 +626,6 @@ impl Viewer {
         } else {
             theme::EXPLORER_BORDER_VIEWER
         };
-        // Darker than the document, when the terminal said what its background is.
-        let tint = theme::sidebar_background(self.background.as_deref())
-            .ok()
-            .flatten();
         while body.len() < height {
             body.push(Vec::new());
         }
@@ -573,7 +634,10 @@ impl Viewer {
                 .get(r)
                 .cloned()
                 .unwrap_or_else(|| vec![seg(" ".repeat(side), &Style::PLAIN)]);
-            if let Some(tint) = &tint {
+            // The bar tinted itself: the view that is on keeps the document's background.
+            if let Some(tint) = &tint
+                && Some(r) != bar_row
+            {
                 row = row
                     .into_iter()
                     .map(|s| seg(s.text, &s.style.merge(tint)))

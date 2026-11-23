@@ -333,6 +333,8 @@ pub struct Explorer {
     ignored_again: bool,
     /// Bumped when the root or the ignored paths change: the folder watcher is told then.
     watch_version: u64,
+    /// A git listing found the root in a work tree: the mode bar shows.
+    in_git: bool,
 }
 
 /// Supersede a ticket: its work stops and its result will be dropped.
@@ -379,6 +381,7 @@ impl Explorer {
             ignored_ticket: None,
             ignored_again: false,
             watch_version: 1,
+            in_git: false,
         }
     }
 
@@ -415,6 +418,7 @@ impl Explorer {
         self.ignored.clear();
         self.grep_hits = None;
         self.watch_version += 1;
+        self.in_git = false;
     }
 
     pub fn rows(&mut self) -> &[TreeRow] {
@@ -477,6 +481,11 @@ impl Explorer {
         self.changes_wanted
     }
 
+    /// Whether a git listing found the root in a work tree.
+    pub fn in_git(&self) -> bool {
+        self.in_git
+    }
+
     /// The listed file after `from` (`forward`) or before it, in the tree's order, closed folders
     /// included; None past the last or first one, or when the tree lists the disk.
     pub fn neighbour_file(&self, from: &Path, forward: bool) -> Option<PathBuf> {
@@ -533,6 +542,7 @@ impl Explorer {
         let list = match result {
             Ok(Some(list)) => list,
             Ok(None) => {
+                self.in_git = false;
                 self.hide_changes();
                 return Ok(Fetched::NotGit);
             }
@@ -541,6 +551,7 @@ impl Explorer {
                 return Err(e);
             }
         };
+        self.in_git = true;
         let merge = self.changes_merge.take();
         let root = self.tree.root().to_path_buf();
         let listed = list.files.into_iter().map(|f| (root.join(&f.path), f));
@@ -794,7 +805,9 @@ impl Explorer {
         if !is_current(&mut self.ignored_ticket, ticket) {
             return Ok(false);
         }
-        self.ignored = result?.unwrap_or_default();
+        let found = result?;
+        self.in_git = found.is_some();
+        self.ignored = found.unwrap_or_default();
         self.watch_version += 1;
         Ok(true)
     }

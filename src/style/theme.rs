@@ -113,6 +113,13 @@ pub const STATUS_KEY: Style = Style {
     bold: true,
     ..Style::PLAIN
 };
+/// The status bar's `DIFF` / `CHANGED` tag: its one solid colour.
+pub const STATUS_TAG: Style = Style {
+    fg: Some(15),
+    bg: Some(4),
+    bold: true,
+    ..Style::PLAIN
+};
 pub const HELP_BOX: Style = fg(BRIGHT_BLACK);
 pub const HELP_HEADING: Style = BOLD;
 
@@ -241,6 +248,9 @@ pub const EXPLORER_CURSOR: Style = Style {
     bold: true,
     ..Style::PLAIN
 };
+/// The mode bar under the tree: the views that are off, and the one that is on.
+pub const EXPLORER_MODE: Style = DIM;
+pub const EXPLORER_MODE_ON: Style = fg_bold(BRIGHT_BLUE);
 pub const EXPLORER_BORDER: Style = fg(BRIGHT_BLACK);
 /// The finder's matches: the folder dim, the file name in the text's own colour.
 pub const FINDER_PATH: Style = fg(BRIGHT_BLACK);
@@ -283,6 +293,31 @@ pub fn sidebar_background(bg: Option<&str>) -> Result<Option<Style>, String> {
     if (r, g, b) == (0, 0, 0) {
         return Ok(None);
     }
+    Ok(Some(Style {
+        bg_sgr: Some(format!("48;2;{r};{g};{b}").into()),
+        ..Style::PLAIN
+    }))
+}
+
+/// How far the status bar's surface moves from the terminal's background.
+const STATUS_SHARE: f64 = 0.15;
+
+fn is_light((r, g, b): (u8, u8, u8)) -> bool {
+    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b) > 127.5
+}
+
+/// The status bar's background: the terminal's (`#rrggbb`, as the probe reports it) moved toward
+/// white on a dark terminal, black on a light one. None when the terminal did not say: the bar
+/// is then inverted. Err for a colour that is not `#rrggbb`.
+pub fn status_surface(bg: Option<&str>) -> Result<Option<Style>, String> {
+    let Some(bg) = bg else { return Ok(None) };
+    let bg = rgb(bg).ok_or_else(|| format!("not a #rrggbb colour: {bg}"))?;
+    let toward = if is_light(bg) {
+        (0, 0, 0)
+    } else {
+        (255, 255, 255)
+    };
+    let (r, g, b) = mix(bg, toward, STATUS_SHARE);
     Ok(Some(Style {
         bg_sgr: Some(format!("48;2;{r};{g};{b}").into()),
         ..Style::PLAIN
@@ -363,6 +398,16 @@ mod tests {
         assert_eq!(light.added.row.bg_sgr.as_deref(), Some("48;2;213;236;217"));
         assert_eq!(diff_tints(None), Ok(None));
         assert!(diff_tints(Some("navy")).is_err());
+    }
+
+    #[test]
+    fn the_status_surface_moves_away_from_the_background() {
+        let dark = status_surface(Some("#000000")).unwrap().unwrap();
+        assert_eq!(dark.bg_sgr.as_deref(), Some("48;2;38;38;38"));
+        let light = status_surface(Some("#ffffff")).unwrap().unwrap();
+        assert_eq!(light.bg_sgr.as_deref(), Some("48;2;217;217;217"));
+        assert_eq!(status_surface(None), Ok(None));
+        assert!(status_surface(Some("navy")).is_err());
     }
 
     #[test]

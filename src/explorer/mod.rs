@@ -8,6 +8,7 @@ pub mod grep;
 pub mod icons;
 pub mod load;
 pub mod meta;
+pub mod modes;
 pub mod pane;
 pub mod status;
 #[cfg(test)]

@@ -1161,6 +1161,31 @@ if section('git'):
     key(b'\x1b', 0.2)
     stop()
 
+    # The mode bar: the row above the status bar, its labels clickable, the status bar tagged
+    nav_run([gdir, '--no-restore'], cols=100)
+    until(lambda: 'All  D Changed  d Diff' in screen_rows()[22])
+    checks['git: the mode bar shows in a git folder, with no tag on All'] = 'All  D Changed  d Diff' in screen_rows()[22] and ' DIFF ' not in screen_rows()[-1] and ' CHANGED ' not in screen_rows()[-1]
+    def click_bar(x):
+        mouse(0, x, 23); mouse(0, x, 23, release=True); drain(0.7)
+    click_bar(8)
+    checks['git: a click on Changed lists the changed files and tags the status bar'] = row_of('README.md') < 0 and ' CHANGED ' in screen_rows()[-1]
+    click_bar(19)
+    checks['git: a click on Diff goes to the diff and tags the status bar'] = any('File Diff' in r for r in screen_rows()) and ' DIFF ' in screen_rows()[-1]
+    click_bar(19)
+    checks['git: a click on the view that is on leaves it on'] = ' DIFF ' in screen_rows()[-1]
+    key(b'D', 0.6)
+    checks['git: the key D moves the bar and the tag too'] = ' CHANGED ' in screen_rows()[-1]
+    click_bar(2)
+    checks['git: a click on All lists every file and clears the tag'] = row_of('README.md') >= 0 and ' CHANGED ' not in screen_rows()[-1]
+    stop()
+    plain = os.path.join(tmpdir, 'notgit')
+    os.makedirs(plain)
+    with open(os.path.join(plain, 'a.md'), 'w') as f: f.write('# Not in git\n')
+    nav_run([plain, '--no-restore'], cols=100)
+    drain(0.5)
+    checks['git: no mode bar outside a git folder'] = not any('D Changed' in r for r in screen_rows())
+    stop()
+
     nav_run([gdir, '--no-restore', '--diff'], cols=100)
     drain(0.8)
     fr = screen_rows()
