@@ -14,7 +14,8 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use super::files::{FileList, FileScope, Ignored, ignored_at};
+use super::files::{FileScope, Ignored, ignored_at};
+use super::finder::{FinderKind, Listed};
 use super::grep::GrepResult;
 use super::icons::icon_for;
 use super::status::{ChangeKind, ChangeList, ChangedFile, LineCount, Pathspec};
@@ -75,7 +76,7 @@ pub struct Ticket {
 /// One scope's file list for the finder, and the listing running for it.
 #[derive(Debug, Default)]
 struct FileListing {
-    list: Option<FileList>,
+    list: Option<Listed>,
     ticket: Option<Ticket>,
     /// The folders were read again since the listing running (or the list held) began: list once
     /// more. A refresh never stops a listing, so a steady stream of changes cannot starve it.
@@ -736,7 +737,7 @@ impl Explorer {
     }
 
     /// The files under the root in `scope`, once listed (perhaps `files_stale`).
-    pub fn files(&self, scope: FileScope) -> Option<&FileList> {
+    pub fn files(&self, scope: FileScope) -> Option<&Listed> {
         self.listing(scope).list.as_ref()
     }
 
@@ -760,13 +761,31 @@ impl Explorer {
         Some(ticket)
     }
 
+    /// Ask to prepare the listing held for the box of `kind`: None while a listing is running, or
+    /// when it is ready. The caller prepares it (`Listed::ready_for`) and hands it to `take_files`.
+    pub fn request_search(
+        &mut self,
+        scope: FileScope,
+        kind: FinderKind,
+    ) -> Option<(Ticket, Listed)> {
+        let listing = self.listing(scope);
+        if listing.ticket.is_some() {
+            return None;
+        }
+        let held = listing.list.as_ref().filter(|l| l.search(kind).is_none())?;
+        let held = held.clone();
+        let ticket = self.ticket();
+        self.listing_mut(scope).ticket = Some(ticket.clone());
+        Some((ticket, held))
+    }
+
     /// A file listing's result, kept even when stale (the next request lists again). A failed
     /// listing is not kept: the next request tries again.
     pub fn take_files(
         &mut self,
         scope: FileScope,
         ticket: &Ticket,
-        result: Result<FileList, String>,
+        result: Result<Listed, String>,
     ) -> Result<Fetched, String> {
         let listing = self.listing_mut(scope);
         if !is_current(&mut listing.ticket, ticket) {

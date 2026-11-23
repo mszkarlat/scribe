@@ -1,6 +1,7 @@
 // The explorer's file tree: every entry of a folder (hidden ones too), flattened into the rows
-// that are visible. A folder is read when it is opened, or when it is on screen, to see whether it
-// holds only one folder: such a chain is one row (`src/explorer`), as in VS Code. With
+// that are visible. A folder is read when it is opened; a closed one is only peeked at (its first
+// two entries), to see whether it holds only one folder: such a chain is one row (`src/explorer`),
+// as in VS Code. With
 // `show_only`, the entries come from a list of files instead of the disk (the changed-files mode),
 // so a deleted file can be listed. Opening a folder reads it again; the explorer's watcher
 // (`explorer/watch.rs`) compares the folders read with the disk.
@@ -46,6 +47,12 @@ pub trait TreeFs {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>>;
     /// Follows symlinks: whether the target is a folder (an error for a broken link).
     fn is_dir(&self, path: &Path) -> io::Result<bool>;
+    /// At most two of the folder's entries: enough to tell whether it holds only one.
+    fn first_two(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+        let mut entries = self.read_dir(path)?;
+        entries.truncate(2);
+        Ok(entries)
+    }
 }
 
 /// The real filesystem.
@@ -53,22 +60,26 @@ pub struct DiskFs;
 
 impl TreeFs for DiskFs {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
-        let mut out = Vec::new();
-        for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            out.push(DirEntryInfo {
-                name: entry.file_name().to_string_lossy().into_owned(),
-                is_dir: kind.is_dir(),
-                is_symlink: kind.is_symlink(),
-            });
-        }
-        Ok(out)
+        std::fs::read_dir(path)?.map(entry_info).collect()
     }
 
     fn is_dir(&self, path: &Path) -> io::Result<bool> {
         Ok(std::fs::metadata(path)?.is_dir())
     }
+
+    fn first_two(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+        std::fs::read_dir(path)?.take(2).map(entry_info).collect()
+    }
+}
+
+fn entry_info(entry: io::Result<std::fs::DirEntry>) -> io::Result<DirEntryInfo> {
+    let entry = entry?;
+    let kind = entry.file_type()?;
+    Ok(DirEntryInfo {
+        name: entry.file_name().to_string_lossy().into_owned(),
+        is_dir: kind.is_dir(),
+        is_symlink: kind.is_symlink(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,8 +99,10 @@ enum Listing {
 const MAX_CHAIN: usize = 64;
 
 /// A name as runs of digits and of everything else, for natural order (2 before 10).
-fn chunks(name: &str) -> Vec<(bool, String)> {
-    let mut out: Vec<(bool, String)> = Vec::new();
+type NameKey = Vec<(bool, String)>;
+
+fn chunks(name: &str) -> NameKey {
+    let mut out: NameKey = Vec::new();
     for c in name.chars() {
         let digit = c.is_ascii_digit();
         match out.last_mut() {
@@ -100,9 +113,8 @@ fn chunks(name: &str) -> Vec<(bool, String)> {
     out
 }
 
-/// Two names in natural order, ignoring case: numbers compared by value.
-fn natural(a: &str, b: &str) -> Ordering {
-    let (ca, cb) = (chunks(&a.to_lowercase()), chunks(&b.to_lowercase()));
+/// Two names' keys in natural order: numbers compared by value.
+fn natural(ca: &NameKey, cb: &NameKey) -> Ordering {
     for ((da, ta), (db, tb)) in ca.iter().zip(cb.iter()) {
         let order = if *da && *db {
             let (na, nb) = (ta.trim_start_matches('0'), tb.trim_start_matches('0'));
@@ -118,12 +130,20 @@ fn natural(a: &str, b: &str) -> Ordering {
 }
 
 /// Folders first, then files; each by name, ignoring case, numbers in numeric order (2 before 10);
-/// names equal so are ordered by their bytes, so the order is total.
-fn compare_entries(a: &Entry, b: &Entry) -> Ordering {
-    b.dir
-        .cmp(&a.dir)
-        .then_with(|| natural(&a.name, &b.name))
-        .then_with(|| a.name.cmp(&b.name))
+/// names equal so are ordered by their bytes, so the order is total. Each name's key is made once:
+/// this runs on the UI thread whenever a watched folder changes.
+fn sorted(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut keyed: Vec<(NameKey, Entry)> = entries
+        .into_iter()
+        .map(|entry| (chunks(&entry.name.to_lowercase()), entry))
+        .collect();
+    keyed.sort_by(|(ka, a), (kb, b)| {
+        b.dir
+            .cmp(&a.dir)
+            .then_with(|| natural(ka, kb))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    keyed.into_iter().map(|(_, entry)| entry).collect()
 }
 
 pub struct FileTree {
@@ -132,6 +152,8 @@ pub struct FileTree {
     /// Folder path → its entries, read when first shown and again each time it is opened (and
     /// after `refresh`).
     listings: HashMap<PathBuf, Listing>,
+    /// Closed folder → the one folder it holds, if that is all it holds (see `first_two`).
+    peeked: HashMap<PathBuf, Option<Entry>>,
     expanded: HashSet<PathBuf>,
     cache: Option<Vec<TreeRow>>,
     /// Folder path → its entries, built from `show_only`'s files; None while listing the disk.
@@ -144,6 +166,7 @@ impl FileTree {
             root,
             fs,
             listings: HashMap::new(),
+            peeked: HashMap::new(),
             expanded: HashSet::new(),
             cache: None,
             only: None,
@@ -219,15 +242,54 @@ impl FileTree {
         let mut path = e.path.clone();
         let mut name = e.name.clone();
         for _ in 0..MAX_CHAIN {
-            self.ensure_listing(&path);
-            let only = match self.listed(&path) {
-                Ok([single]) if single.dir => single.clone(),
-                _ => break,
+            let Some(only) = self.only_folder(&path) else {
+                break;
             };
             path = only.path;
             name = format!("{name}/{}", only.name);
         }
         (path, name)
+    }
+
+    /// The one folder `dir` holds, if that is all it holds. A folder not read yet is peeked at.
+    fn only_folder(&mut self, dir: &Path) -> Option<Entry> {
+        if self.only.is_some() || self.listings.contains_key(dir) {
+            return match self.listed(dir) {
+                Ok([single]) if single.dir => Some(single.clone()),
+                _ => None,
+            };
+        }
+        if let Some(known) = self.peeked.get(dir) {
+            return known.clone();
+        }
+        let found = self.peek(dir);
+        self.peeked.insert(dir.to_path_buf(), found.clone());
+        found
+    }
+
+    /// An unreadable folder ends a chain: opening it reads it again and its row says why.
+    fn peek(&self, dir: &Path) -> Option<Entry> {
+        let entries = self.fs.first_two(dir).ok()?;
+        let [info] = entries.as_slice() else {
+            return None;
+        };
+        let entry = self.entry_in(dir, info.clone());
+        entry.dir.then_some(entry)
+    }
+
+    /// A symlink is shown as what it points to; a broken one as a file (opening it says why).
+    fn entry_in(&self, dir: &Path, info: DirEntryInfo) -> Entry {
+        let path = dir.join(&info.name);
+        let is_dir = if info.is_symlink {
+            self.fs.is_dir(&path).unwrap_or(false)
+        } else {
+            info.is_dir
+        };
+        Entry {
+            name: info.name,
+            path,
+            dir: is_dir,
+        }
     }
 
     /// A folder's entries (or why it could not be read), once `ensure_listing` read it.
@@ -249,26 +311,8 @@ impl FileTree {
         }
         let listing = match self.fs.read_dir(dir) {
             Ok(entries) => {
-                let mut out: Vec<Entry> = entries
-                    .into_iter()
-                    .map(|d| {
-                        let path = dir.join(&d.name);
-                        // A symlink is shown as what it points to; a broken one as a file (opening
-                        // it says why).
-                        let dir_like = if d.is_symlink {
-                            self.fs.is_dir(&path).unwrap_or(false)
-                        } else {
-                            d.is_dir
-                        };
-                        Entry {
-                            name: d.name,
-                            path,
-                            dir: dir_like,
-                        }
-                    })
-                    .collect();
-                out.sort_by(compare_entries);
-                Listing::Entries(out)
+                let out = entries.into_iter().map(|d| self.entry_in(dir, d));
+                Listing::Entries(sorted(out.collect()))
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
                 Listing::Error("(permission denied)".into())
@@ -288,6 +332,7 @@ impl FileTree {
         if self.expanded.insert(dir.to_path_buf()) {
             self.cache = None;
             self.listings.remove(dir);
+            self.peeked.remove(dir);
         }
     }
 
@@ -359,7 +404,7 @@ impl FileTree {
             }
         }
         for entries in only.values_mut() {
-            entries.sort_by(compare_entries);
+            *entries = sorted(std::mem::take(entries));
         }
         self.only = Some(only);
     }
@@ -399,6 +444,7 @@ impl FileTree {
     /// exist.
     pub fn refresh(&mut self) {
         self.listings.clear();
+        self.peeked.clear();
         self.cache = None;
         // Listing changed files: the caller lists them again (`show_only`).
         if self.only.is_some() {
@@ -420,8 +466,68 @@ mod tests {
 
     #[test]
     fn natural_order_ignores_case_and_reads_numbers() {
-        let mut names = vec!["file10.md", "README.md", "file2.md", ".env"];
-        names.sort_by(|a, b| natural(a, b).then_with(|| a.cmp(b)));
+        let entries = ["file10.md", "README.md", "file2.md", ".env"].map(|name| Entry {
+            name: name.to_string(),
+            path: PathBuf::from(name),
+            dir: false,
+        });
+        let names: Vec<String> = sorted(entries.to_vec())
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
         assert_eq!(names, [".env", "file2.md", "file10.md", "README.md"]);
+    }
+
+    /// Two closed folders under the root: `big` holds many files, `chain` only `next`.
+    struct Peeked {
+        full_reads: std::rc::Rc<std::cell::RefCell<Vec<PathBuf>>>,
+    }
+
+    impl TreeFs for Peeked {
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+            self.full_reads.borrow_mut().push(path.to_path_buf());
+            let folder = |name: &str| DirEntryInfo {
+                name: name.to_string(),
+                is_dir: true,
+                is_symlink: false,
+            };
+            let file = |i: usize| DirEntryInfo {
+                name: format!("f{i}"),
+                is_dir: false,
+                is_symlink: false,
+            };
+            Ok(match path.file_name().and_then(|n| n.to_str()) {
+                Some("r") => vec![folder("big"), folder("chain")],
+                Some("big") => (0..1000).map(file).collect(),
+                Some("chain") => vec![folder("next")],
+                _ => vec![file(0), file(1)],
+            })
+        }
+
+        fn is_dir(&self, _: &Path) -> io::Result<bool> {
+            Ok(true)
+        }
+
+        fn first_two(&self, path: &Path) -> io::Result<Vec<DirEntryInfo>> {
+            let mut entries = self.read_dir(path)?;
+            self.full_reads.borrow_mut().pop();
+            entries.truncate(2);
+            Ok(entries)
+        }
+    }
+
+    #[test]
+    fn a_closed_folder_is_peeked_at_and_read_in_full_only_when_opened() {
+        let full_reads = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let fs = Peeked {
+            full_reads: full_reads.clone(),
+        };
+        let mut tree = FileTree::new(PathBuf::from("/r"), Box::new(fs));
+        let names: Vec<String> = tree.rows().iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, ["big", "chain/next"]);
+        assert_eq!(*full_reads.borrow(), [PathBuf::from("/r")]);
+        tree.expand(Path::new("/r/big"));
+        assert_eq!(tree.rows().len(), 1002);
+        assert!(full_reads.borrow().contains(&PathBuf::from("/r/big")));
     }
 }

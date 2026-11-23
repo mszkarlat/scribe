@@ -2691,37 +2691,69 @@ mod tests {
     #[test]
     fn a_change_on_disk_during_a_file_listing_lets_it_land_then_lists_again() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::pane::Explorer;
         let (root, _git) = temp_repo("listing-under-changes");
         let now = Instant::now();
         let mut v = viewer(5);
         let explorer = Explorer::new(root.clone(), false);
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
-        let list = |paths: &[&str]| FileList {
-            paths: paths.iter().map(|p| p.to_string()).collect(),
-            from: ListedFrom::Git,
-            partial: false,
+        let list = |paths: &[&str]| {
+            let files = FileList {
+                paths: paths.iter().map(|p| p.to_string()).collect(),
+                from: ListedFrom::Git,
+                partial: false,
+            };
+            Listed::new(files, FinderKind::File)
         };
         assert_eq!(v.handle(&Key::named("o"), now), Outcome::ListFiles);
-        let (first, _, _) = v.request_files().expect("a file listing");
+        let (first, ..) = v.request_files().expect("a file listing");
         // An agent writes files while the listing runs: each change reads the folders again.
         v.refresh_tree(None);
         v.refresh_tree(None);
         assert!(!first.cancel.load(std::sync::atomic::Ordering::SeqCst));
         assert!(v.request_files().is_none(), "the running listing is kept");
         v.take_files(FileScope::Usual, &first, Ok(list(&["a.md", "b.md"])));
-        let shown = v.finder.as_ref().and_then(|f| f.list.as_ref());
+        let shown = v.finder.as_ref().and_then(|f| f.list());
         assert_eq!(shown.map(|l| l.paths.len()), Some(2), "it landed");
         // It is stale: the files are listed once more, the old list shown meanwhile.
-        let (second, _, _) = v.request_files().expect("listed again");
+        let (second, ..) = v.request_files().expect("listed again");
         v.take_files(
             FileScope::Usual,
             &second,
             Ok(list(&["a.md", "b.md", "c.md"])),
         );
-        let shown = v.finder.as_ref().and_then(|f| f.list.as_ref());
+        let shown = v.finder.as_ref().and_then(|f| f.list());
         assert_eq!(shown.map(|l| l.paths.len()), Some(3));
         assert!(v.request_files().is_none(), "current: nothing more to list");
+        // The box shares the prepared list, also when it is opened again: nothing is rebuilt.
+        let shares = |v: &Viewer| {
+            let listed = v
+                .explorer
+                .as_ref()
+                .unwrap()
+                .files(FileScope::Usual)
+                .unwrap();
+            let held = listed.search(FinderKind::File).unwrap();
+            let shown = v.finder.as_ref().unwrap().search.as_ref().unwrap();
+            std::sync::Arc::ptr_eq(held, shown)
+        };
+        assert!(shares(&v));
+        v.handle(&Key::named("escape"), now);
+        v.handle(&Key::named("o"), now);
+        assert!(shares(&v));
+        // The cd box waits for its folders, built from the same files.
+        v.handle(&Key::named("escape"), now);
+        v.open_finder(FinderKind::Folder, FileScope::Usual);
+        assert!(v.finder.as_ref().unwrap().list().is_none());
+        // A stale list must not hold them up: files written steadily keep it stale.
+        v.refresh_tree(None);
+        let (ticket, scope, kind, held) = v.request_search().expect("folders to build");
+        assert!(v.request_search().is_none(), "one at a time");
+        assert!(v.request_files().is_none(), "one listing per scope");
+        v.take_files(scope, &ticket, Ok(held.ready_for(kind)));
+        assert!(v.finder.as_ref().unwrap().list().is_some());
+        assert!(v.request_search().is_none(), "the folders are held");
     }
 
     #[test]
@@ -2794,6 +2826,7 @@ mod tests {
     #[test]
     fn a_file_listing_never_lands_in_the_commit_box() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::pane::Explorer;
         let (root, _git) = temp_repo("commit-box");
         let now = Instant::now();
@@ -2802,7 +2835,7 @@ mod tests {
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
         // `o` starts a file listing; its box closes before the listing lands.
         assert_eq!(v.handle(&Key::named("o"), now), Outcome::ListFiles);
-        let (ticket, _, _) = v.request_files().expect("a file listing");
+        let (ticket, ..) = v.request_files().expect("a file listing");
         v.handle(&Key::named("escape"), now);
         v.handle(&Key::named("B"), now);
         assert!(v.request_files().is_none(), "the commit box lists no files");
@@ -2818,7 +2851,11 @@ mod tests {
             from: ListedFrom::Git,
             partial: false,
         };
-        v.take_files(FileScope::Usual, &ticket, Ok(files));
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(files, FinderKind::File)),
+        );
         for c in "bravo".chars() {
             v.handle(&Key::named(&c.to_string()), now);
         }

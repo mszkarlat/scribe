@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use scribe::explorer::files::{
     FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, list_files, walk_files,
 };
+use scribe::explorer::finder::{FinderKind, Listed};
 use scribe::explorer::pane::{Explorer, ExplorerAction, Fetched, fit_name, indent_of};
 use scribe::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
 use scribe::style::text::{Segment, Style, seg, text_width};
@@ -497,7 +498,11 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
     );
     let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
     assert_eq!(
-        e.take_files(FileScope::Usual, &running, Ok(listed)),
+        e.take_files(
+            FileScope::Usual,
+            &running,
+            Ok(Listed::new(listed, FinderKind::File))
+        ),
         Ok(Fetched::Shown)
     );
     assert!(
@@ -510,7 +515,12 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
         .expect("a stale list is listed again");
     assert!(!e.files_stale(FileScope::Usual));
     let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
-    e.take_files(FileScope::Usual, &again, Ok(listed)).unwrap();
+    e.take_files(
+        FileScope::Usual,
+        &again,
+        Ok(Listed::new(listed, FinderKind::File)),
+    )
+    .unwrap();
     assert!(
         e.request_files(FileScope::Usual).is_none(),
         "a current list is not listed again"

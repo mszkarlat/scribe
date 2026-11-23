@@ -2,11 +2,12 @@
 // find-a-file and cd boxes, `h` / `l` to browse another folder, and the info strip (`m`).
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use crate::explorer::commits::Commit;
-use crate::explorer::files::{FileList, FileScope};
-use crate::explorer::finder::{Finder, FinderKind, folder_list};
+use crate::explorer::files::FileScope;
+use crate::explorer::finder::{Finder, FinderKind, Listed};
 use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
@@ -652,7 +653,7 @@ impl Viewer {
     // ---- finding a file or a folder ----
 
     /// The file or folder box, searching `scope` first (Tab switches).
-    fn open_finder(&mut self, kind: FinderKind, scope: FileScope) -> Outcome {
+    pub(super) fn open_finder(&mut self, kind: FinderKind, scope: FileScope) -> Outcome {
         let mut finder = Finder::new(kind);
         finder.scope = Some(scope);
         self.finder = Some(finder);
@@ -683,14 +684,13 @@ impl Viewer {
         let Some(explorer) = self.explorer.as_ref() else {
             return Outcome::Paint;
         };
-        let Some(list) = explorer.files(scope).cloned() else {
+        let Some(listed) = explorer.files(scope) else {
             return Outcome::ListFiles;
         };
-        finder.set_list(if finder.kind == FinderKind::Folder {
-            folder_list(&list)
-        } else {
-            list
-        });
+        let Some(search) = listed.search(finder.kind) else {
+            return Outcome::ListFiles;
+        };
+        finder.set_list(Arc::clone(search));
         if explorer.files_stale(scope) {
             return Outcome::ListFiles;
         }
@@ -700,12 +700,21 @@ impl Viewer {
     /// For the run loop: a ticket for listing the browsed folder's files in the open finder's
     /// scope, if one is needed (none is, while one runs, or after one failed: reopening the box
     /// tries again).
-    pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope)> {
+    pub fn request_files(&mut self) -> Option<(Ticket, PathBuf, FileScope, FinderKind)> {
         let finder = self.finder.as_ref().filter(|f| f.error.is_none())?;
-        let scope = finder.scope?;
+        let (scope, kind) = (finder.scope?, finder.kind);
         let explorer = self.explorer.as_mut()?;
         let root = explorer.root().to_path_buf();
-        Some((explorer.request_files(scope)?, root, scope))
+        Some((explorer.request_files(scope)?, root, scope, kind))
+    }
+
+    /// For the run loop: the listing held, when the open box needs it prepared for its kind (`o`
+    /// after `l`, say), and a ticket for doing so.
+    pub fn request_search(&mut self) -> Option<(Ticket, FileScope, FinderKind, Listed)> {
+        let finder = self.finder.as_ref().filter(|f| f.error.is_none())?;
+        let (scope, kind) = (finder.scope?, finder.kind);
+        let (ticket, held) = self.explorer.as_mut()?.request_search(scope, kind)?;
+        Some((ticket, scope, kind, held))
     }
 
     /// The listing landed; the open finder gets it when it searches that scope. If the folders were
@@ -714,7 +723,7 @@ impl Viewer {
         &mut self,
         scope: FileScope,
         ticket: &Ticket,
-        result: Result<FileList, String>,
+        result: Result<Listed, String>,
     ) {
         let Some(explorer) = self.explorer.as_mut() else {
             return;
@@ -867,7 +876,7 @@ impl Viewer {
             FinderKind::Folder => "folders",
             FinderKind::Commit => "commits",
         };
-        let count = match (&finder.error, &finder.list) {
+        let count = match (&finder.error, finder.list()) {
             (Some(_), _) => "failed".to_string(),
             (None, Some(list)) => {
                 let limit = if !list.partial {
@@ -914,7 +923,7 @@ impl Viewer {
                 rows.push(line(&format!(" {}", one_line(e)), &theme::HELP_BOX));
                 continue;
             }
-            match (&finder.list, finder.matches.get(scroll + k)) {
+            match (finder.list(), finder.matches.get(scroll + k)) {
                 (Some(list), Some(&m)) => {
                     let selected = scroll + k == sel;
                     let segs = match finder.commit(m) {

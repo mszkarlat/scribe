@@ -1,9 +1,11 @@
 // The find-a-file box (`o` / `p` in browse mode), the cd box (`l` in the explorer) and the commit
 // box (`B`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
-// folders) whose name contains the query (whose path does, when the query holds a `/`), or the
-// commits whose line does, and the selected one.
+// folders) whose name contains the query (whose path does, when the query holds a `/`), closest
+// first, or the commits whose line does, newest first, and the selected one.
 // Drawing and keys are the viewer's; this holds only the state.
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::thread;
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -36,6 +38,127 @@ pub fn folder_list(list: &FileList) -> FileList {
     }
 }
 
+/// A list made ready to search. Folding every path is too slow for the UI thread with a home
+/// folder's files, so it is done once, where the list is made, and the result is only read after.
+#[derive(Debug)]
+pub struct SearchList {
+    pub list: Arc<FileList>,
+    /// Each path's file name (a commit's whole line), folded once (see `fold_name`).
+    names: Vec<String>,
+    /// Each whole path (a commit's whole line), folded once; a folder's with a `/` after it, so
+    /// `docs/` finds `docs` itself.
+    paths: Vec<String>,
+    /// Each path's depth and length, as they sit in its sort key (see `shape_of`).
+    shapes: Vec<u64>,
+}
+
+impl SearchList {
+    /// `tail` goes after each folded path: `/` for folders.
+    fn new(list: Arc<FileList>, tail: &str) -> SearchList {
+        let names = list
+            .paths
+            .iter()
+            .map(|p| fold_name(p.rsplit('/').next().unwrap_or(p)))
+            .collect();
+        let paths: Vec<String> = list
+            .paths
+            .iter()
+            .map(|p| format!("{}{tail}", fold_name(p)))
+            .collect();
+        let shapes = paths.iter().map(|p| shape_of(p)).collect();
+        SearchList {
+            list,
+            names,
+            paths,
+            shapes,
+        }
+    }
+
+    /// Commits are matched by their whole line and never ranked: no shapes.
+    fn of_commits(commits: &[Commit]) -> SearchList {
+        let paths: Vec<String> = commits.iter().map(commit_line).collect();
+        let names: Vec<String> = paths.iter().map(|line| fold_name(line)).collect();
+        SearchList {
+            list: Arc::new(FileList {
+                paths,
+                from: ListedFrom::Git,
+                partial: commits.len() >= COMMIT_LIMIT,
+            }),
+            paths: names.clone(),
+            names,
+            shapes: Vec::new(),
+        }
+    }
+}
+
+/// From this many paths a list is freed on its own thread: freeing a home folder's stalls the keys.
+const FREED_ELSEWHERE: usize = 10_000;
+
+impl Drop for SearchList {
+    fn drop(&mut self) {
+        if self.paths.len() < FREED_ELSEWHERE {
+            return;
+        }
+        let empty = FileList {
+            paths: Vec::new(),
+            from: self.list.from,
+            partial: self.list.partial,
+        };
+        let list = std::mem::replace(&mut self.list, Arc::new(empty));
+        let names = std::mem::take(&mut self.names);
+        let paths = std::mem::take(&mut self.paths);
+        // No thread to be had: the closure is dropped here, which frees them all the same.
+        let _ = thread::Builder::new().spawn(move || drop((list, names, paths)));
+    }
+}
+
+/// A listing, ready to search for the boxes that have asked for it. Built on a listing thread
+/// and shared: opening a box or switching what it searches copies nothing. Each kind is prepared
+/// only when its box asks, so the cd box does not wait for every file's name to be folded.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    list: Arc<FileList>,
+    files: Option<Arc<SearchList>>,
+    folders: Option<Arc<SearchList>>,
+}
+
+impl Listed {
+    pub fn new(list: FileList, kind: FinderKind) -> Listed {
+        let listed = Listed {
+            list: Arc::new(list),
+            files: None,
+            folders: None,
+        };
+        listed.ready_for(kind)
+    }
+
+    /// The same listing, ready for the box of `kind` too.
+    pub fn ready_for(mut self, kind: FinderKind) -> Listed {
+        if self.search(kind).is_some() {
+            return self;
+        }
+        match kind {
+            FinderKind::Folder => {
+                let folders = Arc::new(folder_list(&self.list));
+                self.folders = Some(Arc::new(SearchList::new(folders, "/")));
+            }
+            FinderKind::File | FinderKind::Commit => {
+                let files = Arc::clone(&self.list);
+                self.files = Some(Arc::new(SearchList::new(files, "")));
+            }
+        }
+        self
+    }
+
+    /// What the box of `kind` searches, if it is prepared.
+    pub fn search(&self, kind: FinderKind) -> Option<&Arc<SearchList>> {
+        match kind {
+            FinderKind::Folder => self.folders.as_ref(),
+            FinderKind::File | FinderKind::Commit => self.files.as_ref(),
+        }
+    }
+}
+
 /// What the box lists: files to open, folders to browse (`cd`), or commits for `d` to compare
 /// against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,18 +179,13 @@ pub struct Finder {
     /// The first match drawn.
     pub scroll: usize,
     /// None while the files are being listed.
-    pub list: Option<FileList>,
+    pub search: Option<Arc<SearchList>>,
     /// Why the files could not be listed.
     pub error: Option<String>,
-    /// Indices into `list.paths` whose name (or path, see `filter`) contains the query, in list
-    /// order.
+    /// Indices into the list's paths whose name (or path, see `filter`) contains the query, closest
+    /// first (see `rank`); in list order for an empty query and for commits.
     pub matches: Vec<usize>,
-    /// Each path's file name (a commit's whole line), folded once (see `fold_name`).
-    names: Vec<String>,
-    /// Each whole path (a commit's whole line), folded once; a folder's with a `/` after it, so
-    /// `docs/` finds `docs` itself.
-    paths: Vec<String>,
-    /// The commit box's commits, newest first: `list` holds their lines, in the same order.
+    /// The commit box's commits, newest first: `search` holds their lines, in the same order.
     commits: Vec<Commit>,
 }
 
@@ -83,27 +201,23 @@ impl Finder {
             query: String::new(),
             sel: 0,
             scroll: 0,
-            list: None,
+            search: None,
             error: None,
             matches: Vec::new(),
-            names: Vec::new(),
-            paths: Vec::new(),
             commits: Vec::new(),
         }
     }
 
     /// The commit box's list: each commit as one line (short hash, when, subject), matched whole.
     pub fn set_commits(&mut self, commits: Vec<Commit>) {
-        let paths: Vec<String> = commits.iter().map(commit_line).collect();
-        self.names = paths.iter().map(|line| fold_name(line)).collect();
-        self.paths = self.names.clone();
-        self.list = Some(FileList {
-            paths,
-            from: ListedFrom::Git,
-            partial: commits.len() >= COMMIT_LIMIT,
-        });
+        self.search = Some(Arc::new(SearchList::of_commits(&commits)));
         self.commits = commits;
         self.filter();
+    }
+
+    /// The list searched, once it is listed.
+    pub fn list(&self) -> Option<&FileList> {
+        self.search.as_ref().map(|search| search.list.as_ref())
     }
 
     /// The selected commit and its place in the listing (0: the newest, HEAD's).
@@ -119,34 +233,18 @@ impl Finder {
 
     /// The list to search; a new list for the one shown (the folder changed) keeps the selected
     /// path selected while it is still listed and matches.
-    pub fn set_list(&mut self, list: FileList) {
+    pub fn set_list(&mut self, search: Arc<SearchList>) {
         let kept = self.selected().map(str::to_string);
         self.commits.clear();
-        self.names = list
-            .paths
-            .iter()
-            .map(|p| fold_name(p.rsplit('/').next().unwrap_or(p)))
-            .collect();
-        let tail = match self.kind {
-            FinderKind::Folder => "/",
-            FinderKind::File | FinderKind::Commit => "",
-        };
-        self.paths = list
-            .paths
-            .iter()
-            .map(|p| format!("{}{tail}", fold_name(p)))
-            .collect();
-        self.list = Some(list);
+        self.search = Some(search);
         self.filter();
         let Some(kept) = kept else {
             return;
         };
-        let at = self.matches.iter().position(|&i| {
-            self.list
-                .as_ref()
-                .and_then(|l| l.paths.get(i))
-                .is_some_and(|p| *p == kept)
-        });
+        let at = self
+            .matches
+            .iter()
+            .position(|&i| self.list().and_then(|l| l.paths.get(i)) == Some(&kept));
         if let Some(at) = at {
             self.sel = at;
         }
@@ -162,10 +260,8 @@ impl Finder {
             FileScope::Usual => Some(FileScope::All),
             FileScope::All => Some(FileScope::Usual),
         };
-        self.list = None;
+        self.search = None;
         self.error = None;
-        self.names.clear();
-        self.paths.clear();
         self.matches.clear();
         self.sel = 0;
         self.scroll = 0;
@@ -186,7 +282,7 @@ impl Finder {
     /// The selected entry's path, relative to the browsed folder.
     pub fn selected(&self) -> Option<&str> {
         let i = *self.matches.get(self.sel)?;
-        Some(self.list.as_ref()?.paths.get(i)?.as_str())
+        Some(self.list()?.paths.get(i)?.as_str())
     }
 
     /// Keep the selection within `visible` rows from `scroll`.
@@ -202,27 +298,117 @@ impl Finder {
 
     /// A query without a `/` narrows by file name, so `src` does not list every file under
     /// `src/`; one with a `/` narrows by the whole path relative to the browsed folder, a leading
-    /// `/` dropped (the paths have none). A commit's line is not a path: matched whole, as typed.
+    /// `/` dropped (the paths have none). A commit's line is not a path: matched whole, as typed,
+    /// and kept newest first. Paths are ranked, so `src` lists `src` before `functions/src`.
     fn filter(&mut self) {
+        self.sel = 0;
+        self.scroll = 0;
+        let Some(search) = &self.search else {
+            self.matches.clear();
+            return;
+        };
         let query = match self.kind {
             FinderKind::Commit => self.query.as_str(),
             FinderKind::File | FinderKind::Folder => self.query.trim_start_matches('/'),
         };
         let needle = fold_name(query);
         let haystack = if self.query.contains('/') {
-            &self.paths
+            &search.paths
         } else {
-            &self.names
+            &search.names
         };
-        self.matches = haystack
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.contains(&needle))
-            .map(|(i, _)| i)
-            .collect();
-        self.sel = 0;
-        self.scroll = 0;
+        self.matches = if self.kind == FinderKind::Commit || needle.is_empty() {
+            listed_matches(haystack, &needle)
+        } else {
+            ranked_matches(haystack, &search.shapes, &needle)
+        };
     }
+}
+
+/// The indices of the texts holding `needle`, in list order.
+fn listed_matches(texts: &[String], needle: &str) -> Vec<usize> {
+    texts
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.contains(needle))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The indices of the texts holding `needle`, closest first. This runs on every key typed, over
+/// up to `FILE_LIMIT` paths, so the keys are plain integers: sorting them is what keeps it quick.
+fn ranked_matches(texts: &[String], shapes: &[u64], needle: &str) -> Vec<usize> {
+    let mut keys = Vec::new();
+    for (i, text) in texts.iter().enumerate() {
+        if text.contains(needle) {
+            keys.push(sort_key(closeness(text, needle), shapes[i], i));
+        }
+    }
+    keys.sort_unstable();
+    keys.into_iter()
+        .map(|key| (key & INDEX_MASK) as usize)
+        .collect()
+}
+
+/// How closely a name or path holds the query, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Closeness {
+    /// The whole text, or the text without its extension (`main` for `main.rs`).
+    Exact,
+    Prefix,
+    /// At the start of a folder or file name inside a path.
+    Segment,
+    /// After another separator such as `-`, `_` or `.`.
+    Word,
+    Inside,
+}
+
+/// Where `needle`, which `text` contains, sits in it. Both are folded.
+fn closeness(text: &str, needle: &str) -> Closeness {
+    let wanted = needle.trim_end_matches('/');
+    if text.starts_with(wanted) {
+        let whole = text.trim_end_matches('/');
+        let stem = match whole.rsplit_once('.') {
+            Some((stem, ext)) if !ext.contains('/') => stem,
+            _ => whole,
+        };
+        if whole == wanted || stem == wanted {
+            return Closeness::Exact;
+        }
+        if text.starts_with(needle) {
+            return Closeness::Prefix;
+        }
+    }
+    let mut best = Closeness::Inside;
+    for (at, _) in text.match_indices(needle) {
+        match text[..at].chars().next_back() {
+            Some('/') => return Closeness::Segment,
+            Some(c) if c.is_alphanumeric() => {}
+            _ => best = Closeness::Word,
+        }
+    }
+    best
+}
+
+// A match's sort key as one number, compared from the top bits down: how close it is, how few
+// folders deep, how short, then its place in the list, so equal matches keep their order.
+const CLOSENESS_SHIFT: u32 = 61;
+const DEPTH_SHIFT: u32 = 48;
+const LENGTH_SHIFT: u32 = 32;
+const DEPTH_MAX: u64 = (1 << 13) - 1;
+const LENGTH_MAX: u64 = (1 << 16) - 1;
+const INDEX_MASK: u64 = (1 << LENGTH_SHIFT) - 1;
+
+/// A folded path's depth and length, in their places in the sort key.
+fn shape_of(path: &str) -> u64 {
+    let whole = path.trim_end_matches('/');
+    let depth = (whole.matches('/').count() as u64).min(DEPTH_MAX);
+    let length = (whole.len() as u64).min(LENGTH_MAX);
+    (depth << DEPTH_SHIFT) | (length << LENGTH_SHIFT)
+}
+
+fn sort_key(closeness: Closeness, shape: u64, index: usize) -> u64 {
+    ((closeness as u64) << CLOSENESS_SHIFT) | shape | index as u64
 }
 
 /// A commit as the box shows and matches it.
@@ -244,28 +430,141 @@ mod tests {
         }
     }
 
+    fn searched(paths: &[&str], kind: FinderKind) -> Arc<SearchList> {
+        let listed = Listed::new(list(paths), kind);
+        Arc::clone(listed.search(kind).unwrap())
+    }
+
+    fn files(paths: &[&str]) -> Arc<SearchList> {
+        searched(paths, FinderKind::File)
+    }
+
+    fn folders(paths: &[&str]) -> Arc<SearchList> {
+        searched(paths, FinderKind::Folder)
+    }
+
+    fn found(f: &Finder) -> Vec<&str> {
+        let paths = &f.list().unwrap().paths;
+        f.matches.iter().map(|&i| paths[i].as_str()).collect()
+    }
+
+    #[test]
+    fn the_sort_key_weighs_closeness_then_depth_then_length_then_place() {
+        let key = |closeness, path: &str, index| sort_key(closeness, shape_of(path), index);
+        assert!(key(Closeness::Exact, "a/b/long", 9) < key(Closeness::Prefix, "a", 0));
+        assert!(key(Closeness::Prefix, "a/long", 9) < key(Closeness::Prefix, "a/b/c", 0));
+        assert!(key(Closeness::Prefix, "a/b", 9) < key(Closeness::Prefix, "a/bc", 0));
+        assert!(key(Closeness::Prefix, "a/b", 1) < key(Closeness::Prefix, "c/d", 2));
+        // A length or depth past its field stops there, and never reaches the field above it.
+        let long = "a".repeat(70_000);
+        assert!(key(Closeness::Prefix, &long, 9) < key(Closeness::Prefix, "a/b", 0));
+        let deep = format!("{}b", "a/".repeat(9_000));
+        assert!(key(Closeness::Exact, &deep, 9) < key(Closeness::Prefix, "a", 0));
+    }
+
+    #[test]
+    fn a_listing_prepares_only_what_its_box_asked_for_and_keeps_it() {
+        let listed = Listed::new(list(&["docs/a.md"]), FinderKind::Folder);
+        assert!(listed.search(FinderKind::File).is_none());
+        let folders = Arc::clone(listed.search(FinderKind::Folder).unwrap());
+        let both = listed.ready_for(FinderKind::File);
+        assert!(both.search(FinderKind::File).is_some());
+        assert!(Arc::ptr_eq(
+            both.search(FinderKind::Folder).unwrap(),
+            &folders
+        ));
+    }
+
+    #[test]
+    fn the_nearest_folder_of_a_name_comes_first() {
+        let mut f = Finder::new(FinderKind::Folder);
+        f.set_list(folders(&[
+            "functions/src/a.ts",
+            "lib/my-src/b.ts",
+            "lib/srcs/c.ts",
+            "src/d.ts",
+        ]));
+        f.set_query("src");
+        assert_eq!(
+            found(&f),
+            ["src", "functions/src", "lib/srcs", "lib/my-src"]
+        );
+        f.set_query("src/");
+        assert_eq!(found(&f), ["src", "functions/src", "lib/my-src"]);
+    }
+
+    #[test]
+    fn a_path_query_lists_the_nearest_folders_files_first() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(files(&["functions/src/a.ts", "src/b.ts", "src/deep/c.ts"]));
+        f.set_query("src/");
+        assert_eq!(
+            found(&f),
+            ["src/b.ts", "src/deep/c.ts", "functions/src/a.ts"]
+        );
+    }
+
+    #[test]
+    fn an_exact_name_beats_a_shallower_partial_one() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(files(&["main-old.rs", "remain.rs", "src/main.rs"]));
+        f.set_query("main");
+        assert_eq!(found(&f), ["src/main.rs", "main-old.rs", "remain.rs"]);
+    }
+
+    #[test]
+    fn an_empty_query_keeps_the_list_order() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(files(&["z/deep/a.md", "b.md"]));
+        assert_eq!(found(&f), ["z/deep/a.md", "b.md"]);
+        f.set_query("/");
+        assert_eq!(found(&f), ["z/deep/a.md", "b.md"]);
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_selection_among_ranked_matches() {
+        let mut f = Finder::new(FinderKind::Folder);
+        f.set_list(folders(&["functions/src/a.ts", "src/b.ts"]));
+        f.set_query("src");
+        f.move_by(1);
+        assert_eq!(f.selected(), Some("functions/src"));
+        f.set_list(folders(&["app/src/c.ts", "functions/src/a.ts", "src/b.ts"]));
+        assert_eq!(f.selected(), Some("functions/src"));
+    }
+
+    #[test]
+    fn commits_stay_newest_first_however_they_match() {
+        let mut f = Finder::new(FinderKind::Commit);
+        f.set_commits(vec![
+            test_commit('a', "Rework the fix"),
+            test_commit('b', "fix"),
+        ]);
+        f.set_query("fix");
+        assert_eq!(f.matches, [0, 1]);
+    }
+
     #[test]
     fn a_new_list_keeps_the_selected_path_while_it_matches() {
         let mut f = Finder::new(FinderKind::File);
-        f.set_list(list(&["a.md", "b.md", "c.md"]));
+        f.set_list(files(&["a.md", "b.md", "c.md"]));
         f.move_by(2);
         // The folder changed: a file appears before the selected one.
-        f.set_list(list(&["a.md", "aa.md", "b.md", "c.md"]));
+        f.set_list(files(&["a.md", "aa.md", "b.md", "c.md"]));
         assert_eq!(f.selected(), Some("c.md"));
         // The selected file is gone: the selection goes back to the top.
-        f.set_list(list(&["a.md", "b.md"]));
+        f.set_list(files(&["a.md", "b.md"]));
         assert_eq!(f.selected(), Some("a.md"));
     }
 
     #[test]
     fn narrows_by_file_name_ignoring_case_not_by_folder() {
         let mut f = Finder::new(FinderKind::File);
-        f.set_list(list(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
+        f.set_list(files(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
         f.set_query("guide");
         let found: Vec<&str> = f
             .matches
             .iter()
-            .map(|&i| f.list.as_ref().unwrap().paths[i].as_str())
+            .map(|&i| f.list().unwrap().paths[i].as_str())
             .collect();
         assert_eq!(found, ["docs/guide.md", "GUIDE-2.md"]);
         f.move_by(5);
@@ -275,11 +574,11 @@ mod tests {
     #[test]
     fn a_query_with_a_slash_narrows_by_the_whole_path_leading_slash_dropped() {
         let mut f = Finder::new(FinderKind::File);
-        f.set_list(list(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
+        f.set_list(files(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
         let found = |f: &Finder| -> Vec<String> {
             f.matches
                 .iter()
-                .map(|&i| f.list.as_ref().unwrap().paths[i].clone())
+                .map(|&i| f.list().unwrap().paths[i].clone())
                 .collect()
         };
         f.set_query("docs/gui");
@@ -297,7 +596,7 @@ mod tests {
     #[test]
     fn the_cd_box_takes_a_folder_path_too() {
         let mut f = Finder::new(FinderKind::Folder);
-        f.set_list(folder_list(&list(&["docs/deep/x.sh", "src/deep/y.sh"])));
+        f.set_list(folders(&["docs/deep/x.sh", "src/deep/y.sh"]));
         f.set_query("deep");
         assert_eq!(f.matches.len(), 2);
         f.set_query("docs/deep");
@@ -306,7 +605,7 @@ mod tests {
         let found: Vec<&str> = f
             .matches
             .iter()
-            .map(|&i| f.list.as_ref().unwrap().paths[i].as_str())
+            .map(|&i| f.list().unwrap().paths[i].as_str())
             .collect();
         assert_eq!(found, ["docs", "docs/deep"]);
     }
@@ -314,13 +613,13 @@ mod tests {
     #[test]
     fn switching_scope_keeps_the_query_and_waits_for_the_other_list() {
         let mut f = Finder::new(FinderKind::File);
-        f.set_list(list(&["guide.md"]));
+        f.set_list(files(&["guide.md"]));
         f.set_query("guide");
         assert!(f.switch_scope());
         assert_eq!(f.scope, Some(FileScope::All));
-        assert_eq!((f.query.as_str(), f.list.is_none()), ("guide", true));
+        assert_eq!((f.query.as_str(), f.list().is_none()), ("guide", true));
         assert_eq!(f.selected(), None);
-        f.set_list(list(&["guide.md", "target/guide.md"]));
+        f.set_list(files(&["guide.md", "target/guide.md"]));
         assert_eq!(f.matches.len(), 2);
     }
 

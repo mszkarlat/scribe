@@ -25,7 +25,8 @@ use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
-use crate::explorer::files::{FILE_LIMIT, FileList, FileScope, ignored_paths, list_files};
+use crate::explorer::files::{FILE_LIMIT, FileScope, ignored_paths, list_files};
+use crate::explorer::finder::Listed;
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
@@ -71,7 +72,7 @@ enum Event {
     /// A diagram render finished in the worker.
     Diagram(Finished),
     /// The browsed folder's files in a scope, listed for the finder.
-    Files(FileScope, Ticket, Result<FileList, String>),
+    Files(FileScope, Ticket, Result<Listed, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
     /// What differs from HEAD, or the commit picked with `B`, in the browsed folder (`d`, `D`).
@@ -1122,16 +1123,35 @@ impl Session {
 
     /// List the browsed folder's files for the finder, in the background.
     fn list_files(&mut self) {
-        let Some((ticket, root, scope)) = self.viewer.request_files() else {
+        // The list held first: with files changing steadily it is always stale, and listing it
+        // again each time would leave a box that needs it prepared waiting for good.
+        if self.prepare_search() {
+            return;
+        }
+        let Some((ticket, root, scope, kind)) = self.viewer.request_files() else {
             return;
         };
         let events = self.events.clone();
         let skip = self.skip_folders.clone();
         thread::spawn(move || {
             let result = list_files(&root, scope, &skip, &ticket.cancel, FILE_LIMIT)
+                .map(|list| Listed::new(list, kind))
                 .map_err(|e| e.to_string());
             let _ = events.send(Event::Files(scope, ticket, result));
         });
+    }
+
+    /// Prepare the listing held for the open box, in the background. False: it needs nothing.
+    fn prepare_search(&mut self) -> bool {
+        let Some((ticket, scope, kind, held)) = self.viewer.request_search() else {
+            return false;
+        };
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let listed = held.ready_for(kind);
+            let _ = events.send(Event::Files(scope, ticket, Ok(listed)));
+        });
+        true
     }
 
     /// Run a `!` command line on a thread; its end comes back as an event.
