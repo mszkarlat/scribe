@@ -1040,8 +1040,8 @@ impl Viewer {
     }
 
     /// `{` / `}`: go to the previous / next change, wrapping around; in `d`, on to the previous /
-    /// next file instead (`step_past_edge`). `armed`: the step before stopped at the file's edge.
-    fn step_change(&mut self, forward: bool, armed: Option<bool>, now: Instant) -> Outcome {
+    /// next file instead (`step_past_edge`).
+    fn step_change(&mut self, forward: bool, now: Instant) -> Outcome {
         let targets = self
             .marks
             .as_ref()
@@ -1056,7 +1056,7 @@ impl Viewer {
         );
         let at_edge = step.is_none_or(|(_, wrapped)| wrapped);
         if at_edge && self.steps_across_files() {
-            return self.step_past_edge(forward, armed == Some(forward), now);
+            return self.step_past_edge(forward, now);
         }
         let Some((index, wrapped)) = step else {
             return self.say(no_marks_message(self.no_marks), now);
@@ -1183,8 +1183,6 @@ impl Viewer {
     }
 
     fn key(&mut self, name: &str, ctrl: bool, alt: bool, now: Instant) -> Outcome {
-        // `{` / `}` stopped at a file's edge in `d`: only the very next key may step past it.
-        let step_armed = self.git.step_armed.take();
         // While a command runs, Esc and Ctrl-C stop it and nothing else acts.
         if self.command.running.is_some() {
             if name == "escape" || (ctrl && name == "c") {
@@ -1290,8 +1288,8 @@ impl Viewer {
             "F" => self.toggle_follow(now),
             "z" => self.toggle_jump(now),
             // The mouse's back button (mouse4) steps down the file, forward (mouse5) up.
-            "}" | "back" => self.step_change(true, step_armed, now),
-            "{" | "forward" => self.step_change(false, step_armed, now),
+            "}" | "back" => self.step_change(true, now),
+            "{" | "forward" => self.step_change(false, now),
             "r" => Outcome::Reload,
             "e" => {
                 // Shown as HEAD has it: the editor would make a new file, hidden behind HEAD's copy.

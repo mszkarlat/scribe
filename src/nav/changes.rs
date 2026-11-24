@@ -351,15 +351,12 @@ pub fn step_message(index: usize, count: usize, wrapped: bool, forward: bool) ->
     )
 }
 
-/// `d`: `{` / `}` stopped at the file's first / last change, with another file to go on to
-/// (the same step again goes there) or none.
-pub fn edge_message(forward: bool, more_files: bool) -> &'static str {
-    match (forward, more_files) {
-        (true, true) => "last change: press again for the next file",
-        (false, true) => "first change: press again for the previous file",
-        (true, false) => "last change of the last file",
-        (false, false) => "first change of the first file",
+/// `d`: `{` / `}` stopped at the first / last change of the first / last listed file.
+pub fn edge_message(forward: bool) -> &'static str {
+    if forward {
+        return "last change of the last file";
     }
+    "first change of the first file"
 }
 
 /// The glyph for a marker in the first margin cell.

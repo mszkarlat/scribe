@@ -107,9 +107,6 @@ pub(crate) struct GitState {
     pub search_target: SearchTarget,
     /// The content search waiting for typing to pause: when, and the text.
     pub grep_due: Option<(Instant, String)>,
-    /// `{` / `}` stopped at the file's first / last change, going forward (true) or back: the
-    /// same step as the very next key goes on to the next / previous file.
-    pub step_armed: Option<bool>,
     /// The file `{` / `}` went on to, and whether it opens at its first change (true) or its
     /// last, once its diff against the base is in.
     landing: Option<(PathBuf, bool)>,
@@ -517,7 +514,6 @@ impl Viewer {
         }
         self.git.base = None;
         self.git.base_generation += 1;
-        self.git.step_armed = None;
         self.git.landing = None;
         if self.changes.is_some() {
             self.clear_changes();
@@ -711,11 +707,10 @@ impl Viewer {
         self.git.head_marks && self.explorer.as_ref().is_some_and(|e| e.tree().filtered())
     }
 
-    /// `d`: `{` / `}` with no change before / after the one shown. The first press stops and
-    /// says so; the same step again (`armed`) goes to the previous / next listed file, which
-    /// opens at its last / first change. A file with no changes to step through is left at once,
-    /// but not one whose diff is still being read: a quick press must not skip it unseen.
-    pub(super) fn step_past_edge(&mut self, forward: bool, armed: bool, now: Instant) -> Outcome {
+    /// `d`: `{` / `}` with no change before / after the one shown goes straight on to the
+    /// previous / next listed file, which opens at its last / first change. A file whose diff is
+    /// still being read is not left: a quick press must not skip it unseen.
+    pub(super) fn step_past_edge(&mut self, forward: bool, now: Instant) -> Outcome {
         let has_changes = self.marks.as_ref().is_some_and(|m| !m.targets.is_empty());
         let reading = self.git.base.is_none() && !self.git.shown_notice;
         let neighbour = match (&self.path, &self.explorer) {
@@ -726,18 +721,10 @@ impl Viewer {
             if !has_changes {
                 return self.say(no_marks_message(self.no_marks), now);
             }
-            return self.say(edge_message(forward, false), now);
+            return self.say(edge_message(forward), now);
         };
-        if (has_changes || reading) && !armed {
-            self.git.step_armed = Some(forward);
-            let note = if has_changes {
-                edge_message(forward, true)
-            } else if forward {
-                "changes not read yet: press again for the next file"
-            } else {
-                "changes not read yet: press again for the previous file"
-            };
-            return self.say(note, now);
+        if reading && !has_changes {
+            return self.say("changes not read yet", now);
         }
         let height = self.explorer_height();
         if let Some(explorer) = self.explorer.as_mut() {

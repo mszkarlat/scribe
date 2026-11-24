@@ -207,7 +207,6 @@ impl Viewer {
 
     /// What `open` and `open_notice` share: the new text in, everything tied to the old one out.
     fn replace_shown(&mut self, path: Option<PathBuf>, loaded: Loaded) {
-        self.git.step_armed = None;
         // `show_with` read it (a deleted file from the base) against the current `since`.
         self.git.shown_from = self.git.since.clone();
         self.git.drop_landing_unless(path.as_deref());
@@ -331,8 +330,7 @@ impl Viewer {
             self.explorer_focused = false;
         }
         if let Some(dir) = action.step {
-            let armed = self.git.step_armed.take();
-            return self.step_change(dir > 0, armed, now);
+            return self.step_change(dir > 0, now);
         }
         match action.preview {
             Some(path) if Some(&path) != self.path.as_ref() => Outcome::Select(path),

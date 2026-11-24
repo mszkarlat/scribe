@@ -1206,23 +1206,19 @@ if section('git'):
     checks['git: d shows markdown as source (the # stays)'] = row_of('# Doc') >= 0
     key(b'}', 0.3)
     checks['git: } steps to the change'] = 'change 1/1' in screen_rows()[-1]
-    # Past the last change, } stops and says so; another key in between disarms it
-    key(b'}', 0.3)
-    checks['git: } at the last change offers the next file'] = 'press again for the next file' in screen_rows()[-1]
-    key(b'w', 0.2); key(b'w', 0.2); key(b'}', 0.3)
-    checks['git: another key in between, } offers again'] = 'press again for the next file' in screen_rows()[-1] and 'doc.md' in screen_rows()[-1]
+    # Past the last change, } goes straight on to the next file
     key(b'}', 0.6)
-    checks['git: } again goes on to the next file'] = 'gone.md' in screen_rows()[-1] and row_of('GONE-FILE') >= 0
+    checks['git: } at the last change goes on to the next file'] = 'gone.md' in screen_rows()[-1] and row_of('GONE-FILE') >= 0
     # gone.md has no changes to step through: { leaves it at once, for doc.md's last change
     key(b'{', 0.6)
     checks['git: { from a file with no changes lands on the previous file\'s last change'] = 'doc.md' in screen_rows()[-1] and 'change 1/1' in screen_rows()[-1]
-    key(b'{', 0.3); key(b'{', 0.6)
-    checks['git: { { at the first change goes to the previous file'] = 'added.md' in screen_rows()[-1] and 'change 1/1' in screen_rows()[-1]
+    key(b'{', 0.6)
+    checks['git: { at the first change goes to the previous file'] = 'added.md' in screen_rows()[-1] and 'change 1/1' in screen_rows()[-1]
     key(b'{', 0.3)
     checks['git: { at the first file\'s first change stops there'] = 'first change of the first file' in screen_rows()[-1]
-    # The mouse's back button (mouse4) steps forward, as }: past added.md's only change
-    key(b'\x1b[<128;60;5M', 0.3)
-    checks['git: mouse back steps to the next change, as }'] = 'press again for the next file' in screen_rows()[-1]
+    # The mouse's back button (mouse4) steps forward, as }: past added.md's only change, on to doc.md
+    key(b'\x1b[<128;60;5M', 0.6)
+    checks['git: mouse back steps forward, as }'] = 'doc.md' in screen_rows()[-1] and 'change 1/1' in screen_rows()[-1]
     for _ in range(3):
         if 'gone.md' in screen_rows()[-1]: break
         key(b'j', 0.6)
