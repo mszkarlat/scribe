@@ -1,5 +1,5 @@
 // Browse mode's views from git: `d` (only the changed files listed, the file shown marked against
-// the base with its removed lines put back), `D` (only the changed files, each shown whole), `B`
+// the base with its removed lines put back), `c` (only the changed files, each shown whole), `B`
 // (the base: HEAD, or an older commit picked) and the content search (`s`, `/` in the explorer).
 // Listings run on the run loop's threads: the viewer queues a `Job` carrying the explorer's
 // ticket, and takes the result back.
@@ -61,7 +61,7 @@ pub enum Job {
     },
 }
 
-/// A file deleted in the work tree that `d` / `D` lists: the browsed folder, the commit it is read
+/// A file deleted in the work tree that `c` / `d` lists: the browsed folder, the commit it is read
 /// from (None: HEAD) and its path there.
 pub struct DeletedFile {
     pub root: PathBuf,
@@ -83,7 +83,7 @@ pub(crate) enum SearchTarget {
 pub(crate) struct GitState {
     /// `d`: markers measure the file shown against the base rather than against the last render.
     pub head_marks: bool,
-    /// `B`: `d` / `D` compare against this commit rather than HEAD (None).
+    /// `B`: `c` / `d` compare against this commit rather than HEAD (None).
     pub since: Option<Commit>,
     /// What `since` was when the file shown opened: a deleted file is read from it, so it is read
     /// again once `since` is another.
@@ -342,35 +342,29 @@ impl Viewer {
         Some(lines)
     }
 
-    // ---- `d` and `D` ----
+    // ---- `c` and `d` ----
 
-    /// `D`: list only the files that differ from HEAD, or every file again.
-    pub(super) fn toggle_changes(&mut self, now: Instant) -> Outcome {
+    /// `c`: list only the files that differ from HEAD, each shown whole.
+    pub(super) fn show_changes(&mut self, now: Instant) -> Outcome {
         // From `d`: keep the list, drop the markers against HEAD.
         if self.git.head_marks {
             self.stop_head_marks();
             return self.say("changed files, each shown whole: no diff marked", now);
-        }
-        if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
-            return self.show_every_file(now);
         }
         self.show_explorer();
         self.queue_changes();
         Outcome::Paint
     }
 
-    /// `d`: list only the changed files, as `D` does, and mark everything the file shown differs
-    /// from HEAD by; again: every file, markers as usual (the last change only).
-    pub(super) fn toggle_head_marks(&mut self, now: Instant) -> Outcome {
-        if self.git.head_marks {
-            return self.show_every_file(now);
-        }
+    /// `d`: list only the changed files, as `c` does, and mark everything the file shown differs
+    /// from HEAD by.
+    pub(super) fn show_diff(&mut self, now: Instant) -> Outcome {
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
         self.git.head_marks = true;
         explorer.marked = true;
-        // Already listing the changes (`D`): mark the file shown; else listing them marks it.
+        // Already listing the changes (`c`): mark the file shown; else listing them marks it.
         if explorer.showing_changes() {
             return self.show_listed_file(now);
         }
@@ -382,12 +376,13 @@ impl Viewer {
     /// `--diff`: start in `d`, as if it were pressed as soon as the first screen is up.
     pub fn start_in_diff(&mut self, now: Instant) {
         if !self.git.head_marks {
-            self.toggle_head_marks(now);
+            self.show_diff(now);
         }
     }
 
-    /// Leave `d` / `D`: every file listed again, markers as usual, the cursor on the file shown;
-    /// with none shown (`d` had nothing to show), the first file is. The next `d` / `D` compares
+    /// `a`, or Esc in `c` / `d`: every file listed again, markers as usual, the cursor on the file
+    /// shown;
+    /// with none shown (`d` had nothing to show), the first file is. The next `c` / `d` compares
     /// against HEAD again.
     pub(super) fn show_every_file(&mut self, now: Instant) -> Outcome {
         self.stop_head_marks();
@@ -415,7 +410,7 @@ impl Viewer {
         Outcome::Select(first)
     }
 
-    // ---- `B`: what `d` / `D` compare against ----
+    // ---- `B`: what `c` / `d` compare against ----
 
     /// Compare against `since` rather than HEAD (None) from the next listing on; the explorer's
     /// banner names it.
@@ -531,7 +526,7 @@ impl Viewer {
         self.relayout(None);
     }
 
-    /// Files under the browsed folder changed on disk (the folder watcher): in `d` / `D` their
+    /// Files under the browsed folder changed on disk (the folder watcher): in `c` / `d` their
     /// changes are listed again.
     pub fn changes_stale(&mut self, pathspec: Pathspec) {
         if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
@@ -581,7 +576,7 @@ impl Viewer {
     }
 
     /// The changed files are listed: the file shown stays when it is one of them, else the first
-    /// one is shown. With none, `d` shows a notice (it has no file to diff); `D` keeps the file.
+    /// one is shown. With none, `d` shows a notice (it has no file to diff); `c` keeps the file.
     fn show_listed_file(&mut self, now: Instant) -> Outcome {
         let height = self.explorer_height();
         let read_from_another_base = self.git.shown_from != self.git.since;
@@ -771,7 +766,7 @@ impl Viewer {
         self.notify(&step_message(index, count, false, forward), NOTE_MS, now);
     }
 
-    /// Browse mode: the file shown was deleted in the work tree and `d` / `D` lists it: where to
+    /// Browse mode: the file shown was deleted in the work tree and `c` / `d` lists it: where to
     /// read it from, to show it as the base (HEAD or the picked commit) has it.
     pub fn deleted_in_work_tree(&self, path: &Path) -> Option<DeletedFile> {
         let explorer = self.explorer.as_ref()?;

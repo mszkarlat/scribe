@@ -1,4 +1,4 @@
-// The recent commits, for the box that picks what `d` / `D` compare the work tree against (`B`).
+// The recent commits, for the box that picks what `c` / `d` compare the work tree against (`B`).
 // Only hashes listed here ever reach git as a revision: nothing typed does.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;

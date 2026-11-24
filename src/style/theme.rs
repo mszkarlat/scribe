@@ -237,7 +237,7 @@ pub const EXPLORER_ERROR: Style = Style {
     italic: true,
     ..Style::PLAIN
 };
-/// The line under the header ("Changed, whole file (D)", a search's count).
+/// The line under the header ("Changed, whole file (c)", a search's count).
 pub const EXPLORER_NOTE: Style = Style {
     italic: true,
     ..Style::PLAIN
@@ -251,6 +251,8 @@ pub const EXPLORER_CURSOR: Style = Style {
 /// The mode bar under the tree: the views that are off, and the one that is on.
 pub const EXPLORER_MODE: Style = DIM;
 pub const EXPLORER_MODE_ON: Style = fg_bold(BRIGHT_BLUE);
+/// The first letter of a view that is off: its key.
+pub const EXPLORER_MODE_KEY: Style = BOLD;
 pub const EXPLORER_BORDER: Style = fg(BRIGHT_BLACK);
 /// The finder's matches: the folder dim, the file name in the text's own colour.
 pub const FINDER_PATH: Style = fg(BRIGHT_BLACK);

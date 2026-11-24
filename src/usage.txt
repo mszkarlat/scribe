@@ -31,7 +31,7 @@ usage: scribe [options] FILE
 keys: j/k scroll, d/u or J/K half page, space/b page, g/G top/bottom, :N go to line N, L line numbers,
       / search, n/N next/previous match,
       O outline, [/] previous/next heading, f follow a link, w no-wrap, h/l scroll sideways,
-      F follow mode, z jump-to-change mode, c copy the whole file, { / } (or the mouse's forward / back)
+      F follow mode, z jump-to-change mode, C copy the whole file, { / } (or the mouse's forward / back)
       previous/next change, e edit in $VISUAL / $EDITOR (default vi) at the line being read, r reload,
       ? help, q quit; drag with the mouse to select and copy. Lines changed on disk are marked in the
       left margin until Esc
@@ -42,7 +42,7 @@ explorer (browsing a folder): Tab moves the keys between it and the file (← in
       the folders again, / n N search names in open folders; o finds a file anywhere in the folder
       by name, or by path when the query holds a /, closest and shallowest first; p does the same over all files, the skip-folders and git-ignored ones too
       (Tab in either switches between the two);
-      in a git folder D lists the changed files and d also shows each as a diff: a bar under the tree
+      in a git folder c lists the changed files, d also shows each as a diff and a lists every file again: a bar under the tree
       shows which view is on (All, Changed, Diff), and a click switches
 
 config: $XDG_CONFIG_HOME/scribe/config.toml (default ~/.config/scribe/config.toml; scribe --config

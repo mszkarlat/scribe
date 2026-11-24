@@ -81,7 +81,7 @@ impl Viewer {
         self.body_height() - self.bar_rows() - self.strip_rows()
     }
 
-    /// Which of the explorer's views is on, from the state `d` and `D` keep.
+    /// Which of the explorer's views is on, from the state `c` and `d` keep.
     pub(super) fn view(&self) -> View {
         if self.git.head_marks {
             return View::Diff;
@@ -92,25 +92,32 @@ impl Viewer {
         View::All
     }
 
-    /// The bar names `d` and `D` only while they still mean these views.
+    /// The bar marks `a`, `c` and `d` only while they still mean these views.
     fn bar_shows_keys(&self) -> bool {
-        !self.keys.contains_key("d") && !self.keys.contains_key("D")
+        !["a", "c", "d"]
+            .iter()
+            .any(|key| self.keys.contains_key(*key))
     }
 
-    /// A click on the mode bar goes to that view; on the view that is on, it does nothing.
+    /// A click on the mode bar goes to that view.
     fn bar_click(&mut self, col: usize, now: Instant) -> Outcome {
         let view = self.view();
         let width = self.explorer_cols();
-        let Some(wanted) = modes::view_at(col, view, width, self.bar_shows_keys()) else {
+        let Some(wanted) = modes::view_at(col, view, width) else {
             return Outcome::Ignore;
         };
-        if wanted == view {
+        self.set_view(wanted, now)
+    }
+
+    /// Go to `wanted` (`a`, `c`, `d` or a click on the bar); on the view that is on, nothing.
+    fn set_view(&mut self, wanted: View, now: Instant) -> Outcome {
+        if wanted == self.view() {
             return Outcome::Ignore;
         }
         match wanted {
             View::All => self.show_every_file(now),
-            View::Changed => self.toggle_changes(now),
-            View::Diff => self.toggle_head_marks(now),
+            View::Changed => self.show_changes(now),
+            View::Diff => self.show_diff(now),
         }
     }
 
@@ -289,8 +296,9 @@ impl Viewer {
             ">" => self.resize_explorer(true, now),
             "o" => self.open_finder(FinderKind::File, FileScope::Usual),
             "p" => self.open_finder(FinderKind::File, FileScope::All),
-            "D" => self.toggle_changes(now),
-            "d" => self.toggle_head_marks(now),
+            "a" => self.set_view(View::All, now),
+            "c" => self.set_view(View::Changed, now),
+            "d" => self.set_view(View::Diff, now),
             "B" => self.open_commits(),
             "s" => self.open_grep(),
             "/" if focused => self.open_grep(),

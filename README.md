@@ -48,7 +48,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | `f` | number the links on screen; type a number to open one. Web and mail links open in the browser; local files only when they are documents or images (markdown, text, PDF, PNG/JPEG/GIF/WebP, JSON/YAML/TOML), after resolving symlinks. HTML, SVG and CSV are never opened |
 | `w` | no-wrap mode: code blocks and tables keep their width |
 | `h` `l` `←` `→` | in no-wrap mode, scroll the topmost wide block sideways (browsing, `←` moves to the explorer once no block on screen is scrolled right) |
-| `c` | copy the whole file, as on disk |
+| `C` | copy the whole file, as on disk |
 | mouse drag | select; copied on release. Double-click: word, triple-click: line |
 | `F` | follow mode: jump to the end on every change; scrolling up pauses it |
 | `z` | jump-to-change mode (`JUMP`): on every change, scroll to the first changed place unless it is on screen |
@@ -58,7 +58,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 | `m` | browsing: show or hide an info strip with the row's permissions, owner, size, date and symlink target. Without the explorer, the same in one `ls -la` line |
 | `!` | run a shell command (see below) |
 | `?` | help |
-| `Esc` | cancel, in order: a partly typed number, a content search, the selection or search, `d` / `D`, the change markers; also closes boxes and prompts. Never quits |
+| `Esc` | cancel, in order: a partly typed number, a content search, the selection or search, `c` / `d`, the change markers; also closes boxes and prompts. Never quits |
 | `q` `Ctrl-C` | quit |
 
 ### Browsing a folder
@@ -77,14 +77,14 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `l` | `cd` into any folder below, picked from a narrowing list, closest first (`Tab` in it: all folders) |
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
-| `D` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `D` again or `Esc` lists every file |
-| `d` | as `D`, and the file shown reads as a diff against `HEAD`: lines it lost are back above where they were, in their syntax colours on a faint red row with a red `-` edge, new or changed lines on a faint green row with a green `+` edge (on a terminal that does not report its background, removed lines are red and the rows untinted). The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines, or, with the cursor on a folder, that folder's name and the lines across its changed files; `{` `}` or its arrows step through them, and past the first or last change the same step again goes on to the previous or next file, opened at its last or first change. Markdown is shown as source while `d` is on; with nothing changed, no file is shown. The list follows the disk: a file an agent edits, adds or deletes, or a commit, shows without a key. `scribe --diff DIR` starts here |
-| `B` | pick a commit from the last 200 (type to narrow by hash, date or subject); `d` then compares the work tree against it, so everything committed since it is marked too, as one diff: what an agent did over several commits. The banner reads "Since a1b2c3d". The newest commit is `d` against `HEAD` again; leaving `d` / `D` or browsing another folder does too |
-| `/` `s` | content search (`/` in the explorer, `s` anywhere): the explorer lists only files containing the text, with a count; `j` `k` flip through them, each opened at its first match with `n` `N` set. Needs git; in `d` / `D` only changed files are searched. `Esc` ends it |
+| `c` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `a` or `Esc` lists every file again |
+| `d` | as `c`, and the file shown reads as a diff against `HEAD`: lines it lost are back above where they were, in their syntax colours on a faint red row with a red `-` edge, new or changed lines on a faint green row with a green `+` edge (on a terminal that does not report its background, removed lines are red and the rows untinted). The folder name shows the lines added and removed across every changed file (`+12 -3`), the "File Diff" banner the shown file's changes and its lines, or, with the cursor on a folder, that folder's name and the lines across its changed files; `{` `}` or its arrows step through them, and past the first or last change the same step again goes on to the previous or next file, opened at its last or first change. Markdown is shown as source while `d` is on; with nothing changed, no file is shown. The list follows the disk: a file an agent edits, adds or deletes, or a commit, shows without a key. `scribe --diff DIR` starts here |
+| `B` | pick a commit from the last 200 (type to narrow by hash, date or subject); `d` then compares the work tree against it, so everything committed since it is marked too, as one diff: what an agent did over several commits. The banner reads "Since a1b2c3d". The newest commit is `d` against `HEAD` again; leaving `c` / `d` or browsing another folder does too |
+| `/` `s` | content search (`/` in the explorer, `s` anywhere): the explorer lists only files containing the text, with a count; `j` `k` flip through them, each opened at its first match with `n` `N` set. Needs git; in `c` / `d` only changed files are searched. `Esc` ends it |
 
 Every other key acts on the file shown. A search stays when another file is shown.
 
-In a git folder, a bar under the tree shows which view the explorer is in: `All`, `D Changed` or `d Diff`. Click a view to go to it; `D` and `d` still toggle theirs. The view that is on keeps the file's background, like an active tab, and the status bar names it in a blue tag: `CHANGED` or `DIFF`, followed by `since a1b2c3d` when a commit was picked with `B`. In a narrow explorer the bar first drops its key letters (as it does when `d` or `D` is remapped), then below 20 columns shows only the view that is on. In a very short window (8 body rows or fewer) it is hidden.
+In a git folder, a bar under the tree shows which view the explorer is in: `All`, `Changed` or `Diff`. Each view's key is its first letter, shown in bold on the views that are off. Click a view to go to it, or press its key: `a`, `c` or `d`. A key or click on the view that is on changes nothing; `a` or `Esc` goes back to every file. The view that is on keeps the file's background, like an active tab, and the status bar names it in a blue tag: `CHANGED` or `DIFF`, followed by `since a1b2c3d` when a commit was picked with `B`. The bold letters go when `a`, `c` or `d` is remapped. Below 17 columns the bar shows only the view that is on. In a very short window (8 body rows or fewer) it is hidden.
 
 The status bar has its own shade: the terminal's background moved 15% toward white, or toward black on a light theme. A terminal that does not report its background gets an inverted status bar.
 

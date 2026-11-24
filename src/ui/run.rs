@@ -75,7 +75,7 @@ enum Event {
     Files(FileScope, Ticket, Result<Listed, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
-    /// What differs from HEAD, or the commit picked with `B`, in the browsed folder (`d`, `D`).
+    /// What differs from HEAD, or the commit picked with `B`, in the browsed folder (`c`, `d`).
     Changes(Ticket, Result<Option<ChangeList>, String>),
     /// The files containing the content search's text.
     Grep(Ticket, Result<Option<GrepResult>, String>),
@@ -643,7 +643,7 @@ impl Session {
                         Flow::Go { paint: p } => paint |= p,
                     }
                 }
-                // Only file contents (or git's record) changed: `d` / `D` list their changes again.
+                // Only file contents (or git's record) changed: `c` / `d` list their changes again.
                 Ok(Event::Tree(TreeEvent::Stale(Stale {
                     changes: Some(pathspec),
                     ..
@@ -746,7 +746,7 @@ impl Session {
                 highlighted_since_layout = false;
                 paint = true;
             }
-            // Listings the viewer asked for meanwhile (`d`, `D`, a content search, a re-root).
+            // Listings the viewer asked for meanwhile (`c`, `d`, a content search, a re-root).
             paint |= self.start_jobs();
             if paint {
                 self.paint(now)?;
@@ -995,7 +995,7 @@ impl Session {
         self.remember_position();
         let highlighter = self.highlighter.clone();
         let known = |ext: &str| highlighter.knows_extension(ext);
-        // A file deleted in the work tree, listed by `d` / `D`: shown as HEAD (or the picked
+        // A file deleted in the work tree, listed by `c` / `d`: shown as HEAD (or the picked
         // commit) has it, read-only (not watched, no position remembered).
         let deleted = self.viewer.deleted_in_work_tree(&path);
         let loaded = match &deleted {

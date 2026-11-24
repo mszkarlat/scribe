@@ -1,4 +1,4 @@
-// The explorer's mode bar in a git folder: which of its three views is on (every file, `D`'s
+// The explorer's mode bar in a git folder: which of its three views is on (every file, `c`'s
 // changed files, `d`'s diff), drawn on one row that a click can switch, and the status bar's tag.
 use crate::style::text::{Segment, Style, seg, segments_width, text_width};
 use crate::style::theme;
@@ -12,45 +12,46 @@ pub enum View {
 
 type Label = (View, &'static str);
 
-const WITH_KEYS: [Label; 3] = [
-    (View::All, " All "),
-    (View::Changed, " D Changed "),
-    (View::Diff, " d Diff "),
-];
-const PLAIN: [Label; 3] = [
-    (View::All, " All "),
-    (View::Changed, " Changed "),
-    (View::Diff, " Diff "),
+/// Each view's key is its label's first letter (`a`, `c`, `d`).
+const LABELS: [Label; 3] = [
+    (View::All, "All "),
+    (View::Changed, "Changed "),
+    (View::Diff, "Diff "),
 ];
 
 fn cells(labels: &[Label]) -> usize {
     labels.iter().map(|(_, text)| text_width(text)).sum()
 }
 
-/// The labels that fit in `width`: with their keys, else without, else only the view that is on.
-fn labels(view: View, width: usize, keys: bool) -> Vec<Label> {
-    if keys && cells(&WITH_KEYS) <= width {
-        return WITH_KEYS.to_vec();
+/// The labels that fit in `width`: all three, else only the view that is on.
+fn labels(view: View, width: usize) -> Vec<Label> {
+    if cells(&LABELS) <= width {
+        return LABELS.to_vec();
     }
-    if cells(&PLAIN) <= width {
-        return PLAIN.to_vec();
-    }
-    PLAIN.into_iter().filter(|(v, _)| *v == view).collect()
+    LABELS.into_iter().filter(|(v, _)| *v == view).collect()
 }
 
-/// The bar, exactly `width` cells. `keys`: `d` and `D` still mean these views (not remapped).
+/// The bar, exactly `width` cells. `keys`: `a`, `c` and `d` still mean these views (not
+/// remapped), so a view that is off has its first letter, its key, in bold.
 /// `tint`: the sidebar's background; the view that is on keeps the document's, as an active tab.
 pub fn bar(view: View, width: usize, keys: bool, tint: Option<&Style>) -> Vec<Segment> {
     let surface = tint.cloned().unwrap_or(Style::PLAIN);
     let off = theme::EXPLORER_MODE.merge(&surface);
+    let key = theme::EXPLORER_MODE_KEY.merge(&surface);
     let mut row = Vec::new();
-    for (v, text) in labels(view, width, keys) {
-        let style = if v == view {
-            &theme::EXPLORER_MODE_ON
-        } else {
-            &off
-        };
-        row.push(seg(text, style));
+    for (v, text) in labels(view, width) {
+        if v == view {
+            row.push(seg(text, &theme::EXPLORER_MODE_ON));
+            continue;
+        }
+        if !keys {
+            row.push(seg(text, &off));
+            continue;
+        }
+        // The labels are ASCII: the first byte is the first letter.
+        let (initial, rest) = text.split_at(1);
+        row.push(seg(initial, &key));
+        row.push(seg(rest, &off));
     }
     let pad = width.saturating_sub(segments_width(&row));
     row.push(seg(" ".repeat(pad), &surface));
@@ -58,9 +59,9 @@ pub fn bar(view: View, width: usize, keys: bool, tint: Option<&Style>) -> Vec<Se
 }
 
 /// The view whose label is at column `col` of the bar; None past the labels.
-pub fn view_at(col: usize, view: View, width: usize, keys: bool) -> Option<View> {
+pub fn view_at(col: usize, view: View, width: usize) -> Option<View> {
     let mut start = 0;
-    for (v, text) in labels(view, width, keys) {
+    for (v, text) in labels(view, width) {
         let end = start + text_width(text);
         if (start..end).contains(&col) {
             return Some(v);
@@ -95,11 +96,10 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_drops_its_keys_then_the_views_that_are_off_and_fills_the_width() {
-        assert_eq!(text(View::Diff, 26, true), " All  D Changed  d Diff   ");
-        assert_eq!(text(View::Diff, 23, true), " All  Changed  Diff    ");
-        assert_eq!(text(View::Diff, 26, false), " All  Changed  Diff       ");
-        assert_eq!(text(View::Changed, 18, true), " Changed          ");
+    fn the_bar_drops_the_views_that_are_off_and_fills_the_width() {
+        assert_eq!(text(View::Diff, 20, true), "All Changed Diff    ");
+        assert_eq!(text(View::Diff, 17, false), "All Changed Diff ");
+        assert_eq!(text(View::Changed, 16, true), "Changed         ");
     }
 
     #[test]
@@ -108,7 +108,7 @@ mod tests {
             bg_sgr: Some("48;2;1;2;3".into()),
             ..Style::PLAIN
         };
-        let row = bar(View::Changed, 26, true, Some(&tint));
+        let row = bar(View::Changed, 26, false, Some(&tint));
         assert_eq!(row[0].style.bg_sgr, tint.bg_sgr);
         assert_eq!(row[1].style, theme::EXPLORER_MODE_ON);
         assert_eq!(row[2].style.bg_sgr, tint.bg_sgr);
@@ -116,16 +116,33 @@ mod tests {
     }
 
     #[test]
+    fn a_view_that_is_off_has_its_key_in_bold_unless_remapped() {
+        let row = bar(View::Changed, 26, true, None);
+        let drawn: Vec<(&str, bool, bool)> = row
+            .iter()
+            .map(|s| (s.text.as_str(), s.style.bold, s.style.dim))
+            .collect();
+        assert_eq!(drawn[0], ("A", true, false));
+        assert_eq!(drawn[1], ("ll ", false, true));
+        assert_eq!(drawn[2].0, "Changed ");
+        assert_eq!(drawn[3], ("D", true, false));
+        assert_eq!(drawn[4], ("iff ", false, true));
+        let remapped = bar(View::Changed, 26, false, None);
+        assert_eq!(remapped[0].text, "All ");
+        assert!(!remapped[0].style.bold);
+    }
+
+    #[test]
     fn a_column_names_the_label_drawn_there() {
-        assert_eq!(view_at(0, View::All, 24, true), Some(View::All));
-        assert_eq!(view_at(4, View::All, 24, true), Some(View::All));
-        assert_eq!(view_at(5, View::All, 24, true), Some(View::Changed));
-        assert_eq!(view_at(15, View::All, 24, true), Some(View::Changed));
-        assert_eq!(view_at(16, View::All, 24, true), Some(View::Diff));
-        assert_eq!(view_at(24, View::All, 30, true), None);
+        assert_eq!(view_at(0, View::All, 26), Some(View::All));
+        assert_eq!(view_at(3, View::All, 26), Some(View::All));
+        assert_eq!(view_at(4, View::All, 26), Some(View::Changed));
+        assert_eq!(view_at(11, View::All, 26), Some(View::Changed));
+        assert_eq!(view_at(12, View::All, 26), Some(View::Diff));
+        assert_eq!(view_at(17, View::All, 30), None);
         // Only the view that is on is drawn: nothing else can be clicked.
-        assert_eq!(view_at(0, View::Diff, 18, true), Some(View::Diff));
-        assert_eq!(view_at(7, View::Diff, 18, true), None);
+        assert_eq!(view_at(0, View::Diff, 16), Some(View::Diff));
+        assert_eq!(view_at(5, View::Diff, 16), None);
     }
 
     #[test]

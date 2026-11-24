@@ -90,7 +90,7 @@ pub fn health_checks(f: &Facts) -> Vec<Check> {
         None => check(
             "git",
             Status::Warn,
-            "not found: ignored files are not greyed, d / D / s need it, and finding a file walks every folder",
+            "not found: ignored files are not greyed, c / d / s need it, and finding a file walks every folder",
         ),
     });
     checks.push(match &f.editor.found {

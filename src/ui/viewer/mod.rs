@@ -89,7 +89,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Links and copying",
         &[
             ("f", "number the links on screen, type one to open it"),
-            ("c", "copy the whole file (its text as on disk)"),
+            ("C", "copy the whole file (its text as on disk)"),
             (
                 "drag, 2 / 3 clicks",
                 "select text / a word / a line; copied",
@@ -106,6 +106,9 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "previous / next change (the current one on grey)",
             ),
             ("r", "reload the file"),
+            ("a", "folder: list every file (leaves c / d)"),
+            ("c", "folder: list only the files changed in git"),
+            ("d", "folder: as c, each file shown as a diff"),
         ],
     ),
     (
@@ -122,7 +125,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("?", "toggle this help"),
             (
                 "Esc",
-                "clear a number, selection, search, d / D, marks; close",
+                "clear a number, selection, search, c / d, marks; close",
             ),
             ("q Ctrl-C", "quit"),
         ],
@@ -1255,7 +1258,7 @@ impl Viewer {
                     self.clear_search();
                     return Outcome::Paint;
                 }
-                // Leaving `d` / `D` comes before the markers: in `d` they are the mode's own.
+                // Leaving `c` / `d` comes before the markers: in `d` they are the mode's own.
                 if self.explorer.as_ref().is_some_and(|e| e.showing_changes()) {
                     return self.show_every_file(now);
                 }
@@ -1304,7 +1307,7 @@ impl Viewer {
                 }
                 Outcome::Edit
             }
-            "c" => self.copy_all(now),
+            "C" => self.copy_all(now),
             "/" => {
                 self.git.search_target = git::SearchTarget::Document;
                 self.set_mode(Mode::Search);
@@ -1323,8 +1326,12 @@ impl Viewer {
             "l" | "right" => self.hscroll_key(HSTEP as isize, now),
             "m" => self.toggle_meta(now),
             "!" => self.open_command(),
-            "D" => self.say(
-                "D lists changed files when browsing a folder (scribe DIR)",
+            "a" => self.say(
+                "a lists every file when browsing a folder (scribe DIR)",
+                now,
+            ),
+            "c" => self.say(
+                "c lists changed files when browsing a folder (scribe DIR)",
                 now,
             ),
             "d" => self.say(
@@ -1610,7 +1617,7 @@ impl Viewer {
         self.edge = None;
     }
 
-    /// `c`: copy the whole file as it is on disk (the source, not the rendered text).
+    /// `C`: copy the whole file as it is on disk (the source, not the rendered text).
     fn copy_all(&mut self, now: Instant) -> Outcome {
         if self.source.is_empty() {
             return self.say("nothing to copy", now);
@@ -2896,7 +2903,7 @@ mod tests {
         Pathspec::Paths([path.to_string()].into())
     }
 
-    /// A repository with `a.md` and `b.md` committed and `a.md` edited, browsed with `D` on and
+    /// A repository with `a.md` and `b.md` committed and `a.md` edited, browsed with `c` on and
     /// listed.
     fn listing_changes(tag: &str) -> (PathBuf, impl Fn(&[&str]), Viewer) {
         use crate::explorer::pane::Explorer;
@@ -2911,7 +2918,7 @@ mod tests {
         let mut v = viewer(5);
         let explorer = Explorer::new(root.clone(), false);
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
-        v.handle(&Key::named("D"), now);
+        v.handle(&Key::named("c"), now);
         assert_eq!(land_changes(&mut v, now).len(), 1);
         (root, git, v)
     }

@@ -2,7 +2,7 @@
 // Linux, through notify): one stream for the whole folder and its repository's git folder, no
 // descriptor per file, and no work at all while nothing changes. Each event is classified: a name
 // added, removed or renamed makes the tree out of date (the caller reads the folders again), and a
-// file that git does not ignore makes its own changes out of date (`d` and `D` list that file
+// file that git does not ignore makes its own changes out of date (`c` and `d` list that file
 // again; git's index, HEAD or refs moving, every file). Events are gathered for a moment and
 // reported once.
 //

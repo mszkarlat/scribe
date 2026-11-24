@@ -1095,8 +1095,8 @@ if section('browse'):
     checks['browse: space again closes it'] = folder_row('▸', 'sub') >= 0 and folder_row('▾', 'sub') < 0
     key(b'\x1b[C', 0.2); key(b'j', 0.5)
     checks['browse: → opens a folder, j shows its file'] = row_of('BROWSE-INNER') >= 0 and 'sub/inner.md' in screen_rows()[-1]
-    key(b'c', 0.3)
-    checks['browse: c copies the whole file over OSC 52'] = base64.b64encode(b'# BROWSE-INNER\n') in out and 'copied the whole file' in screen_rows()[-1]
+    key(b'C', 0.3)
+    checks['browse: C copies the whole file over OSC 52'] = base64.b64encode(b'# BROWSE-INNER\n') in out and 'copied the whole file' in screen_rows()[-1]
     key(b't', 0.3)
     checks['browse: t hides the explorer'] = folder_row('▸', 'sub') < 0 and folder_row('▾', 'sub') < 0 and row_of('BROWSE-INNER') >= 0
     key(b't', 0.3)  # shows it again, with the keys
@@ -1140,7 +1140,7 @@ if section('browse'):
         stop()
     writing.clear(); writer.join()
 
-# ---- git: d / D list the changed files, d marks against HEAD, s searches contents ----
+# ---- git: c / d list the changed files, d marks against HEAD, s searches contents ----
 if section('git'):
     gdir = os.path.join(tmpdir, 'gitrepo')
     os.makedirs(gdir)
@@ -1154,27 +1154,29 @@ if section('git'):
     os.remove(os.path.join(gdir, 'gone.md'))
 
     nav_run([gdir, '--no-restore'], cols=100)
-    key(b'D', 0.8)
-    checks['git: D lists only the changed files'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
-    key(b'D', 0.5)
-    checks['git: D again lists every file'] = row_of('README.md') >= 0 and 'showing every file' in screen_rows()[-1]
+    key(b'c', 0.8)
+    checks['git: c lists only the changed files'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
+    key(b'c', 0.5)
+    checks['git: c again stays on the changed files'] = row_of('doc.md') >= 0 and row_of('README.md') < 0
+    key(b'a', 0.5)
+    checks['git: a lists every file'] = row_of('README.md') >= 0 and 'showing every file' in screen_rows()[-1]
     key(b'\x1b', 0.2)
     stop()
 
     # The mode bar: the row above the status bar, its labels clickable, the status bar tagged
     nav_run([gdir, '--no-restore'], cols=100)
-    until(lambda: 'All  D Changed  d Diff' in screen_rows()[22])
-    checks['git: the mode bar shows in a git folder, with no tag on All'] = 'All  D Changed  d Diff' in screen_rows()[22] and ' DIFF ' not in screen_rows()[-1] and ' CHANGED ' not in screen_rows()[-1]
+    until(lambda: 'All Changed Diff' in screen_rows()[22])
+    checks['git: the mode bar shows in a git folder, with no tag on All'] = 'All Changed Diff' in screen_rows()[22] and ' DIFF ' not in screen_rows()[-1] and ' CHANGED ' not in screen_rows()[-1]
     def click_bar(x):
         mouse(0, x, 23); mouse(0, x, 23, release=True); drain(0.7)
     click_bar(8)
     checks['git: a click on Changed lists the changed files and tags the status bar'] = row_of('README.md') < 0 and ' CHANGED ' in screen_rows()[-1]
-    click_bar(19)
+    click_bar(14)
     checks['git: a click on Diff goes to the diff and tags the status bar'] = any('File Diff' in r for r in screen_rows()) and ' DIFF ' in screen_rows()[-1]
-    click_bar(19)
+    click_bar(14)
     checks['git: a click on the view that is on leaves it on'] = ' DIFF ' in screen_rows()[-1]
-    key(b'D', 0.6)
-    checks['git: the key D moves the bar and the tag too'] = ' CHANGED ' in screen_rows()[-1]
+    key(b'c', 0.6)
+    checks['git: the key c moves the bar and the tag too'] = ' CHANGED ' in screen_rows()[-1]
     click_bar(2)
     checks['git: a click on All lists every file and clears the tag'] = row_of('README.md') >= 0 and ' CHANGED ' not in screen_rows()[-1]
     stop()
@@ -1183,7 +1185,7 @@ if section('git'):
     with open(os.path.join(plain, 'a.md'), 'w') as f: f.write('# Not in git\n')
     nav_run([plain, '--no-restore'], cols=100)
     drain(0.5)
-    checks['git: no mode bar outside a git folder'] = not any('D Changed' in r for r in screen_rows())
+    checks['git: no mode bar outside a git folder'] = not any('All Changed Diff' in r for r in screen_rows())
     stop()
 
     nav_run([gdir, '--no-restore', '--diff'], cols=100)
@@ -1231,7 +1233,9 @@ if section('git'):
     key(b'\t', 0.2); key(b'e', 0.3)
     checks['git: e refuses a deleted file'] = 'read-only' in screen_rows()[-1]
     key(b'd', 0.5)
-    checks['git: d again lists every file, no banner'] = row_of('README.md') >= 0 and not any('File Diff' in r for r in screen_rows())
+    checks['git: d again stays in the diff'] = any('File Diff' in r for r in screen_rows()) and row_of('README.md') < 0
+    key(b'a', 0.5)
+    checks['git: a from d lists every file, no banner'] = row_of('README.md') >= 0 and not any('File Diff' in r for r in screen_rows())
     stop()
 
     nav_run([gdir, '--no-restore'], cols=100)
@@ -1251,7 +1255,7 @@ if section('git'):
     checks['git: a clean repo shows its README'] = row_of('GIT-README') >= 0
     key(b'd', 0.8)
     checks['git: d with nothing changed clears the file shown'] = row_of('GIT-README') < 0 and row_of('nothing differs from HEAD') >= 0
-    key(b'd', 0.8)
+    key(b'a', 0.8)
     checks['git: leaving d with no file shown shows the first file'] = row_of('nothing differs from HEAD') < 0 and 'showing every file' in screen_rows()[-1]
     key(b'\x1b', 0.2)
     # B: pick the first commit; d then marks everything committed since it
@@ -1266,8 +1270,8 @@ if section('git'):
         key(b'j', 0.6)
     old, new = row_of('OLDLINE'), row_of('NEWLINE')
     checks['git: the file shown is marked against the picked commit'] = old >= 0 and new == old + 1
-    key(b'd', 0.8)
-    checks['git: d again leaves it; the next d is against HEAD'] = row_of('README.md') >= 0 and not any(' Since ' in r for r in screen_rows())
+    key(b'a', 0.8)
+    checks['git: a leaves it; the next d is against HEAD'] = row_of('README.md') >= 0 and not any(' Since ' in r for r in screen_rows())
     key(b'\x1b', 0.2)
     stop()
 

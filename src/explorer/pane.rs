@@ -306,7 +306,7 @@ pub struct Explorer {
     /// Draw a Nerd Font icon before each name (the `icons` setting).
     icons: bool,
     next_ticket: u64,
-    /// The changed-files mode (`D`): on from the request, also while its listing runs.
+    /// The changed-files mode (`c`): on from the request, also while its listing runs.
     changes_wanted: bool,
     /// The changed files; None until listed, and with the mode off.
     changes: Option<Changes>,
@@ -314,9 +314,9 @@ pub struct Explorer {
     /// The listing in flight came from `relist_changes`, covering these files: its result is
     /// merged into the list shown, and the same list again is `Unchanged`.
     changes_merge: Option<Pathspec>,
-    /// The changed-files mode also marks each file against HEAD (`d`, not `D`).
+    /// The changed-files mode also marks each file against HEAD (`d`, not `c`).
     pub marked: bool,
-    /// The short hash of the commit `d` / `D` compare against (`B`); None: HEAD.
+    /// The short hash of the commit `c` / `d` compare against (`B`); None: HEAD.
     pub since: Option<String>,
     /// The content search's text; None with none.
     grep_text: Option<String>,
@@ -476,7 +476,7 @@ impl Explorer {
             .map(|r| r.path.clone())
     }
 
-    // ---- the changed-files mode (`d` / `D`) ----
+    // ---- the changed-files mode (`c` / `d`) ----
 
     pub fn showing_changes(&self) -> bool {
         self.changes_wanted
@@ -1289,7 +1289,7 @@ impl Explorer {
         let Some(changes) = &self.changes else {
             return "Listing changed files…".to_string();
         };
-        let key = if self.marked { "d" } else { "D" };
+        let key = if self.marked { "d" } else { "c" };
         let count = changes.by_path.len();
         if count == 0 {
             return match &self.since {
@@ -1306,8 +1306,8 @@ impl Explorer {
         match (self.marked, &self.since) {
             (true, Some(short)) => format!("Since {short}"),
             (true, None) => DIFF_LABEL.to_string(),
-            (false, Some(short)) => format!("Changed since {short}, whole file (D)"),
-            (false, None) => "Changed, whole file (D)".to_string(),
+            (false, Some(short)) => format!("Changed since {short}, whole file (c)"),
+            (false, None) => "Changed, whole file (c)".to_string(),
         }
     }
 
