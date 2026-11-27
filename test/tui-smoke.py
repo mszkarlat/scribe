@@ -1254,20 +1254,30 @@ if section('git'):
     key(b'a', 0.8)
     checks['git: leaving d with no file shown shows the first file'] = row_of('nothing differs from HEAD') < 0 and 'showing every file' in screen_rows()[-1]
     key(b'\x1b', 0.2)
-    # B: pick the first commit; d then marks everything committed since it
-    key(b'B', 0.8)
-    checks['git: B lists the commits, newest first'] = row_of('diff since:') >= 0 and 0 <= row_of(' all') < row_of(' base')
-    typed('base'); key(b'\r', 1.0)
+    # b: pick one commit; d then shows what it changed, each file as committed
+    with open(os.path.join(gdir, 'doc.md'), 'a') as f: f.write('\nDISK-ONLY\n')
+    picked = lambda: any(re.search(r'Diff [0-9a-f]{7}', r) for r in screen_rows())
+    key(b'b', 0.8)
+    checks['git: b lists the work tree, then the commits newest first'] = row_of(' diff:') >= 0 and 0 <= row_of('uncommitted changes') < row_of(' all') < row_of(' base')
+    typed('all'); key(b'\r', 1.0)
     fr = screen_rows()
-    checks['git: a picked commit lists what changed since it'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
-    checks['git: the banner names the picked commit'] = any(' Since ' in r for r in fr) and not any('File Diff' in r for r in fr)
+    checks['git: one picked commit lists what it changed'] = row_of('doc.md') >= 0 and row_of('added.md') >= 0 and row_of('gone.md') >= 0 and row_of('README.md') < 0
+    checks['git: the banner names the picked commit'] = picked() and not any('File Diff' in r for r in fr)
     for _ in range(3):
         if 'doc.md' in screen_rows()[-1]: break
         key(b'j', 0.6)
     old, new = row_of('OLDLINE'), row_of('NEWLINE')
-    checks['git: the file shown is marked against the picked commit'] = old >= 0 and new == old + 1
+    checks['git: the file shown is the commit\'s copy, marked against its parent'] = old >= 0 and new == old + 1 and row_of('DISK-ONLY') < 0
+    key(b'e', 0.3)
+    checks['git: a picked commit\'s copy is read-only'] = 'read-only' in screen_rows()[-1]
+    # Space marks one end, Enter the other: base (the first commit) to all, everything new
+    key(b'b', 0.8)
+    key(b'\x1b[B', 0.1); key(b'\x1b[B', 0.1); key(b' ', 0.2)
+    checks['git: Space marks one end of a run'] = '●' in screen_rows()[row_of(' base')]
+    key(b'\x1b[A', 0.1); key(b'\r', 1.0)
+    checks['git: a picked run lists what changed across it'] = row_of('README.md') >= 0 and row_of('doc.md') >= 0 and row_of('gone.md') < 0 and any(' to ' in r and picked() for r in screen_rows())
     key(b'a', 0.8)
-    checks['git: a leaves it; the next d is against HEAD'] = row_of('README.md') >= 0 and not any(' Since ' in r for r in screen_rows())
+    checks['git: a leaves it, the file read from disk again'] = row_of('README.md') >= 0 and not picked() and until(lambda: row_of('DISK-ONLY') >= 0)
     key(b'\x1b', 0.2)
     stop()
 

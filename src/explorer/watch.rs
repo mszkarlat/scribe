@@ -557,18 +557,19 @@ mod tests {
 
     #[test]
     fn scribes_own_git_listings_set_off_nothing() {
-        use crate::explorer::commits::recent_commits;
+        use crate::explorer::commits::{Span, recent_commits};
         use crate::explorer::files::ignored_paths;
         use crate::explorer::grep::grep_files;
         use crate::explorer::status::{base_source, changed_files};
         use crate::explorer::tree::{DiskFs, FileTree};
         let (root, _git, watcher, rx) = watched("tree-watch-own", &["a.md"]);
         let cancel = AtomicBool::new(false);
-        changed_files(&root, None, &Pathspec::All, &cancel).unwrap();
+        let head = Span::default();
+        changed_files(&root, &head, &Pathspec::All, &cancel).unwrap();
         let one = Pathspec::Paths(BTreeSet::from(["a.md".to_string()]));
-        changed_files(&root, None, &one, &cancel).unwrap();
+        changed_files(&root, &head, &one, &cancel).unwrap();
         ignored_paths(&root, &cancel).unwrap();
-        base_source(&root, None, "a.md").unwrap();
+        base_source(&root, "HEAD", "a.md").unwrap();
         grep_files(&root, "one", &cancel).unwrap();
         recent_commits(&root, &cancel).unwrap();
         FileTree::new(root.clone(), Box::new(DiskFs)).rows();

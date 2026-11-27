@@ -71,15 +71,16 @@ pub fn view_at(col: usize, view: View, width: usize) -> Option<View> {
     None
 }
 
-/// The status bar's tag: empty with every file listed; `since` is the picked commit's short hash.
-pub fn tag(view: View, since: Option<&str>) -> String {
+/// The status bar's tag: empty with every file listed; `span` names the picked commits
+/// (`commits::Span::label`).
+pub fn tag(view: View, span: Option<&str>) -> String {
     let name = match view {
         View::All => return String::new(),
         View::Changed => "CHANGED",
         View::Diff => "DIFF",
     };
-    match since {
-        Some(short) => format!(" {name} since {short} "),
+    match span {
+        Some(span) => format!(" {name} {span} "),
         None => format!(" {name} "),
     }
 }
@@ -150,6 +151,9 @@ mod tests {
         assert_eq!(tag(View::All, Some("a1b2c3d")), "");
         assert_eq!(tag(View::Changed, None), " CHANGED ");
         assert_eq!(tag(View::Diff, None), " DIFF ");
-        assert_eq!(tag(View::Diff, Some("a1b2c3d")), " DIFF since a1b2c3d ");
+        assert_eq!(
+            tag(View::Diff, Some("a1b2c3d to work tree")),
+            " DIFF a1b2c3d to work tree "
+        );
     }
 }

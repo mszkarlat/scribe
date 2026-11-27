@@ -52,7 +52,7 @@ mod browse;
 mod command;
 mod git;
 
-pub use git::Job;
+pub use git::{CommittedFile, Job};
 
 /// Shown when Esc has nothing to dismiss: Esc never quits, so say which keys do.
 pub const ESC_HINT: &str = "press q to quit";
@@ -69,7 +69,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("j k ↓ ↑", "scroll one line"),
             ("J K", "half page, down / up"),
-            ("space b PgDn PgUp", "page, down / up"),
+            ("space PgDn PgUp", "page, down / up"),
             ("g G Home End", "top / bottom"),
             (": number Enter", "go to a source line, :50 for line 50"),
             ("L", "line numbers on / off"),
@@ -109,6 +109,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("a", "folder: list every file (leaves c / d)"),
             ("c", "folder: list only the files changed in git"),
             ("d", "folder: as c, each file shown as a diff"),
+            ("b", "folder: c / d for one commit or a run of them"),
         ],
     ),
     (
@@ -1272,7 +1273,7 @@ impl Viewer {
             "J" => self.scroll_to(top + h / 2),
             "K" => self.scroll_to(top - h / 2),
             " " | "pgdn" => self.scroll_to(top + h),
-            "b" | "pgup" => self.scroll_to(top - h),
+            "pgup" => self.scroll_to(top - h),
             "g" | "home" => self.scroll_to(0),
             "G" | "end" => self.scroll_to(self.max_top() as isize),
             ":" => {
@@ -1292,16 +1293,15 @@ impl Viewer {
             "{" | "forward" => self.step_change(false, now),
             "r" => Outcome::Reload,
             "e" => {
-                // Shown as HEAD has it: the editor would make a new file, hidden behind HEAD's copy.
-                let deleted = self
-                    .path
-                    .as_ref()
-                    .is_some_and(|p| self.deleted_in_work_tree(p).is_some());
-                if deleted {
-                    return self.say(
-                        "deleted in the work tree: shown as committed, read-only",
-                        now,
-                    );
+                // Shown as git has it: the editor would open the copy on disk (or make a new file)
+                // behind the one shown.
+                let committed = self.path.as_ref().and_then(|p| self.committed_copy(p));
+                match committed {
+                    Some(file) if file.deleted => {
+                        return self.say("deleted: shown as committed, read-only", now);
+                    }
+                    Some(_) => return self.say("shown as committed: read-only", now),
+                    None => {}
                 }
                 Outcome::Edit
             }
@@ -1336,8 +1336,8 @@ impl Viewer {
                 "d marks changes against git when browsing a folder (scribe DIR)",
                 now,
             ),
-            "B" => self.say(
-                "B picks a commit for d to compare against when browsing a folder (scribe DIR)",
+            "b" => self.say(
+                "b picks commits for d to show when browsing a folder (scribe DIR)",
                 now,
             ),
             "s" => self.say(
@@ -2402,7 +2402,7 @@ impl Viewer {
             Follow::Paused => " follow paused ",
             Follow::Off => "",
         };
-        let view = modes::tag(self.view(), self.git.since.as_ref().map(|c| c.short()));
+        let view = modes::tag(self.view(), self.git.span.label.as_deref());
         let jump = if self.jump { " JUMP " } else { "" };
         let nowrap = if self.wrap { "" } else { " NOWRAP " };
         let found = match &self.search {
@@ -2682,7 +2682,7 @@ mod tests {
         assert_eq!(row[3].style, surface);
     }
 
-    /// The commits job `B` queued: its generation.
+    /// The commits job `b` queued: its generation.
     fn commits_generation(v: &mut Viewer) -> u64 {
         v.take_jobs()
             .iter()
@@ -2690,7 +2690,7 @@ mod tests {
                 git::Job::Commits { generation, .. } => Some(*generation),
                 _ => None,
             })
-            .expect("B lists the commits")
+            .expect("b lists the commits")
     }
 
     #[test]
@@ -2842,7 +2842,7 @@ mod tests {
         assert_eq!(v.handle(&Key::named("o"), now), Outcome::ListFiles);
         let (ticket, ..) = v.request_files().expect("a file listing");
         v.handle(&Key::named("escape"), now);
-        v.handle(&Key::named("B"), now);
+        v.handle(&Key::named("b"), now);
         assert!(v.request_files().is_none(), "the commit box lists no files");
         let generation = commits_generation(&mut v);
         let commits = vec![
@@ -2865,7 +2865,7 @@ mod tests {
             v.handle(&Key::named(&c.to_string()), now);
         }
         v.handle(&Key::named("enter"), now);
-        assert_eq!(v.git.since.as_ref().map(|c| c.short()), Some("bbbbbbb"));
+        assert_eq!(v.git.span.label.as_deref(), Some("bbbbbbb"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2878,13 +2878,13 @@ mod tests {
             if let git::Job::Changes {
                 ticket,
                 root,
-                since,
+                span,
                 pathspec,
             } = job
             {
                 let cancel = AtomicBool::new(false);
-                let listed = changed_files(&root, since.as_ref(), &pathspec, &cancel)
-                    .map_err(|e| e.to_string());
+                let listed =
+                    changed_files(&root, &span, &pathspec, &cancel).map_err(|e| e.to_string());
                 outcomes.push(v.take_changes(&ticket, listed, now));
             }
         }
@@ -3011,10 +3011,12 @@ mod tests {
         let explorer = Explorer::new(root.clone(), false);
         // g.md shown from HEAD, as `show_with` shows a deleted file: not as text.
         v.set_source_of(Some(g.clone()), false, Some(explorer), Some(30));
-        v.handle(&Key::named("B"), now);
+        v.handle(&Key::named("b"), now);
         let generation = commits_generation(&mut v);
         let commits = recent_commits(&root, &AtomicBool::new(false)).unwrap();
         v.take_commits(generation, Ok(commits), now);
+        // From the newest commit to the work tree: against the start.
+        v.handle(&Key::named(" "), now);
         v.handle(&Key::named("down"), now);
         v.handle(&Key::named("enter"), now);
         let list_changes = |v: &mut Viewer| {
@@ -3023,13 +3025,13 @@ mod tests {
                 if let git::Job::Changes {
                     ticket,
                     root,
-                    since,
+                    span,
                     pathspec,
                 } = job
                 {
                     let cancel = AtomicBool::new(false);
-                    let listed = changed_files(&root, since.as_ref(), &pathspec, &cancel)
-                        .map_err(|e| e.to_string());
+                    let listed =
+                        changed_files(&root, &span, &pathspec, &cancel).map_err(|e| e.to_string());
                     landed = Some(v.take_changes(&ticket, listed, now));
                 }
             }
@@ -3049,7 +3051,7 @@ mod tests {
         v.refresh_explorer();
         assert_eq!(list_changes(&mut v), Some(Outcome::Ignore));
         // Back to HEAD, and the file opened from it before the listing lands: not read again.
-        v.handle(&Key::named("B"), now);
+        v.handle(&Key::named("b"), now);
         let generation = commits_generation(&mut v);
         let commits = recent_commits(&root, &AtomicBool::new(false)).unwrap();
         v.take_commits(generation, Ok(commits), now);
@@ -3061,6 +3063,68 @@ mod tests {
             now,
         );
         assert_eq!(list_changes(&mut v), Some(Outcome::Paint));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn one_picked_commit_shows_its_files_as_committed_until_every_file_is_listed() {
+        use crate::explorer::commits::recent_commits;
+        use crate::explorer::load::from_source;
+        use crate::explorer::pane::Explorer;
+        use std::sync::atomic::AtomicBool;
+        let (root, git) = temp_repo("pick-one");
+        std::fs::write(root.join("a.md"), "one\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        std::fs::write(root.join("a.md"), "two\n").unwrap();
+        std::fs::write(root.join("x.md"), "new\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "later"]);
+        std::fs::write(root.join("a.md"), "on disk\n").unwrap();
+        // Gone from disk since: still listed, and read as the commit has it.
+        std::fs::remove_file(root.join("x.md")).unwrap();
+        let (a, x) = (root.join("a.md"), root.join("x.md"));
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(a.clone()), false, Some(explorer), Some(30));
+        v.handle(&Key::named("b"), now);
+        let generation = commits_generation(&mut v);
+        let commits = recent_commits(&root, &AtomicBool::new(false)).unwrap();
+        let later = commits.as_ref().unwrap()[0].hash.clone();
+        v.take_commits(generation, Ok(commits), now);
+        v.handle(&Key::named("down"), now);
+        v.handle(&Key::named("enter"), now);
+        assert_eq!(v.git.span.tip.as_deref(), Some(later.as_str()));
+        // Shown again, so the run loop reads it as the commit has it.
+        assert_eq!(land_changes(&mut v, now), [Outcome::Select(a.clone())]);
+        let copy = v.committed_copy(&a).expect("read from git");
+        assert_eq!((copy.rev.as_str(), copy.deleted), (later.as_str(), false));
+        let rows = v.explorer.as_mut().unwrap().rows();
+        assert!(
+            rows.iter().any(|r| r.path == x),
+            "listed though not on disk"
+        );
+        let copy = v.committed_copy(&x).expect("read from git");
+        assert_eq!((copy.repo_path.as_str(), copy.deleted), ("x.md", false));
+        v.open(
+            a.clone(),
+            from_source(&a, "two\n".into(), 4, |_| false),
+            None,
+            now,
+        );
+        assert_eq!(v.git.shown_from.as_deref(), Some(later.as_str()));
+        // Its base is the commit's parent: the start's copy is read for the marks.
+        let base = v.take_jobs().into_iter().find_map(|job| match job {
+            git::Job::Base { rev, .. } => Some(rev),
+            _ => None,
+        });
+        assert_eq!(base.as_deref(), v.git.span.base.as_deref());
+        assert_ne!(v.handle(&Key::named("e"), now), Outcome::Edit, "read-only");
+        // Every file listed: the file is read from disk again.
+        assert_eq!(v.handle(&Key::named("a"), now), Outcome::Select(a.clone()));
+        assert!(v.committed_copy(&a).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

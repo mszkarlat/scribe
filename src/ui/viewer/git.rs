@@ -1,6 +1,7 @@
 // Browse mode's views from git: `d` (only the changed files listed, the file shown marked against
-// the base with its removed lines put back), `c` (only the changed files, each shown whole), `B`
-// (the base: HEAD, or an older commit picked) and the content search (`s`, `/` in the explorer).
+// the base with its removed lines put back), `c` (only the changed files, each shown whole), `b`
+// (what they compare: HEAD against the work tree, one commit's changes, or a run of commits) and
+// the content search (`s`, `/` in the explorer).
 // Listings run on the run loop's threads: the viewer queues a `Job` carrying the explorer's
 // ticket, and takes the result back.
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::document::{Block, Doc, parse_code};
-use crate::explorer::commits::Commit;
+use crate::explorer::commits::{Commit, CommitRow, Span, span_of};
 use crate::explorer::finder::{Finder, FinderKind};
 use crate::explorer::grep::GrepResult;
 use crate::explorer::pane::{ChangeCount, Fetched, Ticket};
@@ -33,11 +34,11 @@ const BINARY_SNIFF_BYTES: usize = 8000;
 pub enum Job {
     /// What git ignores in the browsed folder (greyed in the explorer).
     Ignored { ticket: Ticket, root: PathBuf },
-    /// What differs from HEAD, or from `since`, in the files `pathspec` covers.
+    /// What differs across `span`, in the files `pathspec` covers.
     Changes {
         ticket: Ticket,
         root: PathBuf,
-        since: Option<Commit>,
+        span: Span,
         pathspec: Pathspec,
     },
     Grep {
@@ -45,15 +46,15 @@ pub enum Job {
         root: PathBuf,
         text: String,
     },
-    /// `d`: read `path` as HEAD, or `since`, has it (`base_path` in the repo at `root`).
+    /// `d`: read `path` as `rev` (the span's base) has it (`base_path` in the repo at `root`).
     Base {
         generation: u64,
         path: PathBuf,
         root: PathBuf,
-        since: Option<Commit>,
+        rev: String,
         base_path: String,
     },
-    /// `B`: the recent commits, to pick one from; `cancel` is set when the box closes.
+    /// `b`: the recent commits, to pick from; `cancel` is set when the box closes.
     Commits {
         generation: u64,
         root: PathBuf,
@@ -61,12 +62,17 @@ pub enum Job {
     },
 }
 
-/// A file deleted in the work tree that `c` / `d` lists: the browsed folder, the commit it is read
-/// from (None: HEAD) and its path there.
-pub struct DeletedFile {
+/// A file `c` / `d` lists that is shown as git has it, read-only (not watched, edited or read
+/// from disk): one deleted (as the base has it, nothing to mark), or any other once the span ends
+/// at a commit (as that commit has it).
+pub struct CommittedFile {
+    /// The browsed folder.
     pub root: PathBuf,
-    pub since: Option<Commit>,
-    pub base_path: String,
+    /// The revision it is read from.
+    pub rev: String,
+    /// Its path there, relative to the repo root.
+    pub repo_path: String,
+    pub deleted: bool,
 }
 
 /// What the search prompt searches.
@@ -83,12 +89,12 @@ pub(crate) enum SearchTarget {
 pub(crate) struct GitState {
     /// `d`: markers measure the file shown against the base rather than against the last render.
     pub head_marks: bool,
-    /// `B`: `c` / `d` compare against this commit rather than HEAD (None).
-    pub since: Option<Commit>,
-    /// What `since` was when the file shown opened: a deleted file is read from it, so it is read
-    /// again once `since` is another.
-    pub(super) shown_from: Option<Commit>,
-    /// Bumped by every listing of the commits for `B`, so only the newest lands.
+    /// `b`: what `c` / `d` compare (HEAD against the work tree by default).
+    pub span: Span,
+    /// The revision the file shown was read from (`committed_copy`); None: from disk. Read again
+    /// once the listing says another.
+    pub(super) shown_from: Option<String>,
+    /// Bumped by every listing of the commits for `b`, so only the newest lands.
     commits_generation: u64,
     /// Set to stop the running listing of the commits (its box closed or opened again).
     commits_cancel: Option<Arc<AtomicBool>>,
@@ -170,11 +176,11 @@ impl Viewer {
             return;
         };
         let root = explorer.root().to_path_buf();
-        let since = self.git.since.clone();
+        let span = self.git.span.clone();
         self.git.jobs.push(Job::Changes {
             ticket,
             root,
-            since,
+            span,
             pathspec,
         });
     }
@@ -380,10 +386,10 @@ impl Viewer {
     /// `a`, or Esc in `c` / `d`: every file listed again, markers as usual, the cursor on the file
     /// shown;
     /// with none shown (`d` had nothing to show), the first file is. The next `c` / `d` compares
-    /// against HEAD again.
+    /// HEAD against the work tree again. A file shown as a picked commit has it is read from disk.
     pub(super) fn show_every_file(&mut self, now: Instant) -> Outcome {
         self.stop_head_marks();
-        self.set_since(None);
+        let from_commit = self.reset_span();
         let height = self.explorer_height();
         let path = self.path.clone();
         let Some(explorer) = self.explorer.as_mut() else {
@@ -396,7 +402,11 @@ impl Viewer {
         };
         if let Some(path) = path {
             explorer.select(&path, Some(height));
-            return self.say(&note, now);
+            if !from_commit {
+                return self.say(&note, now);
+            }
+            self.notify_folder(&note, NOTE_MS, now);
+            return Outcome::Select(path);
         }
         let Some(first) = explorer.first_file() else {
             return self.say(&note, now);
@@ -407,18 +417,25 @@ impl Viewer {
         Outcome::Select(first)
     }
 
-    // ---- `B`: what `c` / `d` compare against ----
+    // ---- `b`: what `c` / `d` compare ----
 
-    /// Compare against `since` rather than HEAD (None) from the next listing on; the explorer's
-    /// banner names it.
-    pub(super) fn set_since(&mut self, since: Option<Commit>) {
+    /// Compare across `span` from the next listing on; the explorer's banner names it.
+    pub(super) fn set_span(&mut self, span: Span) {
         if let Some(explorer) = self.explorer.as_mut() {
-            explorer.since = since.as_ref().map(|c| c.short().to_string());
+            explorer.span_label = span.label.clone();
         }
-        self.git.since = since;
+        self.git.span = span;
     }
 
-    /// `B`: the commit box, its commits listed on a thread (`take_commits`).
+    /// Back to HEAD against the work tree. True when the file shown was read from the commit the
+    /// span ended at: the caller has it read from disk again.
+    pub(super) fn reset_span(&mut self) -> bool {
+        let from_commit = self.git.span.tip.is_some() && self.git.shown_from.is_some();
+        self.set_span(Span::default());
+        from_commit
+    }
+
+    /// `b`: the commit box, its commits listed on a thread (`take_commits`).
     pub(super) fn open_commits(&mut self) -> Outcome {
         let Some(explorer) = self.explorer.as_ref() else {
             return Outcome::Ignore;
@@ -477,20 +494,23 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// Enter in the commit box: `d` against the picked commit, everything since it marked; the
-    /// newest (HEAD's) is `d` as usual.
+    /// Enter in the commit box: `d` across the picked rows, from the marked one (or the selected
+    /// one alone) to the selected one; the work tree alone is `d` as usual.
     pub(super) fn pick_commit(&mut self, finder: &Finder, now: Instant) -> Outcome {
-        let Some((index, commit)) = finder.selected_commit() else {
+        let Some((newer, older)) = finder.picked_rows() else {
             return Outcome::Paint;
         };
-        let since = (index > 0).then(|| commit.clone());
-        let note = match &since {
-            Some(c) => format!("d: changes since {} {}", c.short(), one_line(&c.subject)),
-            None => "d: changes against HEAD".to_string(),
+        let span = span_of(newer, older);
+        let note = match (&span.label, newer) {
+            (None, _) => "d: changes against HEAD".to_string(),
+            (Some(label), CommitRow::Commit(c)) if newer == older => {
+                format!("d: changes in {label} {}", one_line(&c.subject))
+            }
+            (Some(label), _) => format!("d: changes in {label}"),
         };
         // The marks against the old base go until the new listing lands.
         self.stop_head_marks();
-        self.set_since(since);
+        self.set_span(span);
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
@@ -555,16 +575,20 @@ impl Viewer {
             Ok(Fetched::Superseded | Fetched::Unchanged) => return Outcome::Ignore,
             Ok(Fetched::NotGit) => {
                 self.stop_head_marks();
-                self.set_since(None);
+                self.reset_span();
                 self.notify("not in a git repository: no changes to show", 3000, now);
                 return Outcome::Paint;
             }
-            // A picked commit gone from the repository lands here too: HEAD next time.
+            // A picked commit gone from the repository lands here too: HEAD next time, and a
+            // file shown as it had it is read from disk.
             Err(e) => {
                 self.stop_head_marks();
-                self.set_since(None);
+                let from_commit = self.reset_span();
                 self.notify(&format!("cannot list the changed files: {e}"), 4000, now);
-                return Outcome::Paint;
+                return match self.path.clone() {
+                    Some(path) if from_commit => Outcome::Select(path),
+                    _ => Outcome::Paint,
+                };
             }
             Ok(Fetched::Shown) => {}
         }
@@ -575,16 +599,21 @@ impl Viewer {
     /// one is shown. With none, `d` shows a notice (it has no file to diff); `c` keeps the file.
     fn show_listed_file(&mut self, now: Instant) -> Outcome {
         let height = self.explorer_height();
-        let read_from_another_base = self.git.shown_from != self.git.since;
+        let read_from = self
+            .path
+            .as_ref()
+            .and_then(|p| self.committed_copy(p))
+            .map(|c| c.rev);
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
         };
         if let Some(path) = self.path.clone()
             && explorer.select(&path, Some(height))
         {
-            // A deleted file is shown from the base: read again once that is another commit,
-            // not on every listing (that would scroll it back to the top).
-            if read_from_another_base && self.deleted_in_work_tree(&path).is_some() {
+            // A deleted file, or any once the span ends at a commit, is shown from git: read again
+            // once the listing says another revision (or the disk), not on every listing (that
+            // would scroll it back to the top).
+            if read_from != self.git.shown_from {
                 return Outcome::Select(path);
             }
             // The file shown stays: what it differs from the base by may have changed.
@@ -596,8 +625,8 @@ impl Viewer {
             return Outcome::Select(first);
         }
         if self.git.head_marks && self.path.is_some() {
-            if self.git.since.is_some() {
-                return Outcome::Notice("nothing differs from the picked commit");
+            if self.git.span.label.is_some() {
+                return Outcome::Notice("nothing changed in the picked commits");
             }
             return Outcome::Notice("nothing differs from HEAD");
         }
@@ -606,7 +635,7 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// `d`: read the file shown as the base (HEAD, or the picked commit) has it (on a thread),
+    /// `d`: read the file shown as the base (HEAD, or the picked revision) has it (on a thread),
     /// then mark everything it differs from it by. A file the base does not have is all new; one
     /// git does not list as changed, a notice, or a deleted one (shown from the base already) has
     /// nothing to mark.
@@ -632,7 +661,7 @@ impl Viewer {
                     generation,
                     path,
                     root,
-                    since: self.git.since.clone(),
+                    rev: self.git.span.base_rev().to_string(),
                     base_path,
                 }),
             },
@@ -753,18 +782,26 @@ impl Viewer {
         self.notify(&step_message(index, count, false, forward), NOTE_MS, now);
     }
 
-    /// Browse mode: the file shown was deleted in the work tree and `c` / `d` lists it: where to
-    /// read it from, to show it as the base (HEAD or the picked commit) has it.
-    pub fn deleted_in_work_tree(&self, path: &Path) -> Option<DeletedFile> {
+    /// Browse mode: where to read `path` from when `c` / `d` lists it and git has the copy to
+    /// show: deleted, as the base has it; else, once the span ends at a commit, as that has it.
+    /// None: read from disk.
+    pub fn committed_copy(&self, path: &Path) -> Option<CommittedFile> {
         let explorer = self.explorer.as_ref()?;
         let change = explorer.change_of(path)?;
-        if change.kind != ChangeKind::D {
-            return None;
+        let root = explorer.root().to_path_buf();
+        if change.kind == ChangeKind::D {
+            return Some(CommittedFile {
+                root,
+                rev: self.git.span.base_rev().to_string(),
+                repo_path: change.base_path.clone()?,
+                deleted: true,
+            });
         }
-        Some(DeletedFile {
-            root: explorer.root().to_path_buf(),
-            since: self.git.since.clone(),
-            base_path: change.base_path.clone()?,
+        Some(CommittedFile {
+            root,
+            rev: self.git.span.tip.clone()?,
+            repo_path: change.repo_path.clone(),
+            deleted: false,
         })
     }
 

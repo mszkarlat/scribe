@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use crate::explorer::commits::Commit;
+use crate::explorer::commits::CommitRow;
 use crate::explorer::files::FileScope;
 use crate::explorer::finder::{Finder, FinderKind, Listed};
 use crate::explorer::icons::{file_icon, folder_icon_for};
@@ -207,8 +207,11 @@ impl Viewer {
 
     /// What `open` and `open_notice` share: the new text in, everything tied to the old one out.
     fn replace_shown(&mut self, path: Option<PathBuf>, loaded: Loaded) {
-        // `show_with` read it (a deleted file from the base) against the current `since`.
-        self.git.shown_from = self.git.since.clone();
+        // Where `show_with` read it from, by the same rule.
+        self.git.shown_from = path
+            .as_deref()
+            .and_then(|p| self.committed_copy(p))
+            .map(|c| c.rev);
         self.git.drop_landing_unless(path.as_deref());
         self.path = path;
         self.doc = loaded.doc;
@@ -298,7 +301,7 @@ impl Viewer {
             "a" => self.set_view(View::All, now),
             "c" => self.set_view(View::Changed, now),
             "d" => self.set_view(View::Diff, now),
-            "B" => self.open_commits(),
+            "b" => self.open_commits(),
             "s" => self.open_grep(),
             "/" if focused => self.open_grep(),
             "l" if focused => self.open_finder(FinderKind::Folder, FileScope::Usual),
@@ -453,8 +456,9 @@ impl Viewer {
 
     /// Browse `root` instead, opened at its README (or first file).
     pub(super) fn reroot(&mut self, root: PathBuf) -> Outcome {
-        // A picked commit may not be in another folder's repository: compare against HEAD there.
-        self.set_since(None);
+        // A picked commit may not be in another folder's repository: compare against HEAD there,
+        // and a file shown as one had it is read from disk.
+        let from_commit = self.reset_span();
         let height = self.explorer_height();
         let Some(explorer) = self.explorer.as_mut() else {
             return Outcome::Ignore;
@@ -471,7 +475,7 @@ impl Viewer {
         self.relist(Some(Pathspec::All));
         match first {
             Some(first) => {
-                if Some(&first) == self.path.as_ref() {
+                if Some(&first) == self.path.as_ref() && !from_commit {
                     Outcome::Paint
                 } else {
                     Outcome::Select(first)
@@ -778,6 +782,8 @@ impl Viewer {
             }
             "enter" => return self.pick_found(),
             "tab" => return self.switch_finder_scope(),
+            // Commit subjects are searched without spaces: Space marks an end of a run.
+            " " if finder.kind == FinderKind::Commit => finder.toggle_mark(),
             "down" => finder.move_by(1),
             "up" => finder.move_by(-1),
             "pgdn" => finder.move_by(page),
@@ -890,19 +896,16 @@ impl Viewer {
                 } else if folders {
                     ", some left out".into()
                 } else {
-                    format!(", stopped at {}", list.paths.len())
+                    format!(", stopped at {}", finder.counts().1)
                 };
-                format!(
-                    "{} of {} {noun}{limit}",
-                    finder.matches.len(),
-                    list.paths.len()
-                )
+                let (found, listed) = finder.counts();
+                format!("{found} of {listed} {noun}{limit}")
             }
             (None, None) => format!("listing {noun}…"),
         };
         let all = finder.scope == Some(FileScope::All);
         let label = match (finder.kind, all) {
-            (FinderKind::Commit, _) => " diff since: ",
+            (FinderKind::Commit, _) => " diff: ",
             (FinderKind::Folder, false) => " cd: ",
             (FinderKind::Folder, true) => " cd (all): ",
             (FinderKind::File, false) => " find: ",
@@ -932,8 +935,8 @@ impl Viewer {
             match (finder.list(), finder.matches.get(scroll + k)) {
                 (Some(list), Some(&m)) => {
                     let selected = scroll + k == sel;
-                    let segs = match finder.commit(m) {
-                        Some(commit) => commit_row(commit, selected),
+                    let segs = match finder.row(m) {
+                        Some(row) => commit_row(row, range_marker(finder, m), selected),
                         None => found_row(&list.paths[m], folders, icons, selected),
                     };
                     rows.push(fit_row(segs, inner));
@@ -942,7 +945,7 @@ impl Viewer {
             }
         }
         let footer = match (finder.kind, all) {
-            (FinderKind::Commit, _) => " ↑/↓ move  Enter mark what changed since it  Esc close",
+            (FinderKind::Commit, _) => " ↑/↓ move  Space mark one end  Enter diff  Esc close",
             (FinderKind::Folder, false) => " ↑/↓ move  Enter browse it  Tab all folders  Esc close",
             (FinderKind::Folder, true) => {
                 " ↑/↓ move  Enter browse it  Tab usual folders  Esc close"
@@ -994,16 +997,36 @@ fn found_row(path: &str, folder: bool, icons: bool, selected: bool) -> Vec<Segme
         .collect()
 }
 
-/// One commit in the commit box: its short hash dim, then when and its subject (sanitised: a
-/// subject may hold anything). The selected row is inverted whole.
-fn commit_row(commit: &Commit, selected: bool) -> Vec<Segment> {
-    let segs = vec![
-        seg(" ", &Style::PLAIN),
-        seg(format!("{} ", commit.short()), &theme::FINDER_PATH),
-        seg(
+/// What the commit box draws before row `i`: `●` on the marked end of a run, `│` on the rows
+/// between it and the selected end, nothing else.
+fn range_marker(finder: &Finder, i: usize) -> &'static str {
+    let Some(mark) = finder.mark() else {
+        return " ";
+    };
+    if i == mark {
+        return "●";
+    }
+    match finder.picked_range() {
+        Some((newer, older)) if (newer..=older).contains(&i) => "│",
+        _ => " ",
+    }
+}
+
+/// One row of the commit box: its marker, then a commit's short hash dim, when and its subject
+/// (sanitised: a subject may hold anything), or the work tree's. The selected row is inverted
+/// whole.
+fn commit_row(row: &CommitRow, marker: &str, selected: bool) -> Vec<Segment> {
+    let (first, rest) = match row {
+        CommitRow::WorkTree => ("work tree".to_string(), "uncommitted changes".to_string()),
+        CommitRow::Commit(commit) => (
+            commit.short().to_string(),
             one_line(&format!("{} {}", commit.when, commit.subject)),
-            &theme::FINDER_NAME,
         ),
+    };
+    let segs = vec![
+        seg(format!(" {marker} "), &Style::PLAIN),
+        seg(format!("{first} "), &theme::FINDER_PATH),
+        seg(rest, &theme::FINDER_NAME),
     ];
     if !selected {
         return segs;

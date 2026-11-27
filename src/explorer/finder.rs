@@ -1,7 +1,8 @@
 // The find-a-file box (`o` / `p` in browse mode), the cd box (`l` in the explorer) and the commit
-// box (`B`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
+// box (`b`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
 // folders) whose name contains the query (whose path does, when the query holds a `/`), closest
-// first, or the commits whose line does, newest first, and the selected one.
+// first, or the commits whose line does, newest first under the work tree, and the selected one
+// (in the commit box, with the other end of a run of commits, once marked).
 // Drawing and keys are the viewer's; this holds only the state.
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::thread;
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::commits::{COMMIT_LIMIT, Commit};
+use super::commits::{COMMIT_LIMIT, Commit, CommitRow};
 use super::files::{FileList, FileScope, ListedFrom};
 
 /// A name as compared: composed (macOS may store `é` as `e` plus an accent, a typed one is one
@@ -74,15 +75,15 @@ impl SearchList {
         }
     }
 
-    /// Commits are matched by their whole line and never ranked: no shapes.
-    fn of_commits(commits: &[Commit]) -> SearchList {
-        let paths: Vec<String> = commits.iter().map(commit_line).collect();
+    /// The commit box's rows are matched by their whole line and never ranked: no shapes.
+    fn of_commits(rows: &[CommitRow], partial: bool) -> SearchList {
+        let paths: Vec<String> = rows.iter().map(row_line).collect();
         let names: Vec<String> = paths.iter().map(|line| fold_name(line)).collect();
         SearchList {
             list: Arc::new(FileList {
                 paths,
                 from: ListedFrom::Git,
-                partial: commits.len() >= COMMIT_LIMIT,
+                partial,
             }),
             paths: names.clone(),
             names,
@@ -185,8 +186,12 @@ pub struct Finder {
     /// Indices into the list's paths whose name (or path, see `filter`) contains the query, closest
     /// first (see `rank`); in list order for an empty query and for commits.
     pub matches: Vec<usize>,
-    /// The commit box's commits, newest first: `search` holds their lines, in the same order.
-    commits: Vec<Commit>,
+    /// The commit box's rows, the work tree then the commits newest first: `search` holds their
+    /// lines, in the same order.
+    rows: Vec<CommitRow>,
+    /// The commit box: the row (an index into `rows`, which typing never changes) marked as one
+    /// end of a run of commits; the selected row is the other.
+    mark: Option<usize>,
 }
 
 impl Finder {
@@ -204,14 +209,20 @@ impl Finder {
             search: None,
             error: None,
             matches: Vec::new(),
-            commits: Vec::new(),
+            rows: Vec::new(),
+            mark: None,
         }
     }
 
-    /// The commit box's list: each commit as one line (short hash, when, subject), matched whole.
+    /// The commit box's list: the work tree on top, then each commit as one line (short hash,
+    /// when, subject), matched whole.
     pub fn set_commits(&mut self, commits: Vec<Commit>) {
-        self.search = Some(Arc::new(SearchList::of_commits(&commits)));
-        self.commits = commits;
+        let partial = commits.len() >= COMMIT_LIMIT;
+        let mut rows = vec![CommitRow::WorkTree];
+        rows.extend(commits.into_iter().map(CommitRow::Commit));
+        self.search = Some(Arc::new(SearchList::of_commits(&rows, partial)));
+        self.rows = rows;
+        self.mark = None;
         self.filter();
     }
 
@@ -220,22 +231,62 @@ impl Finder {
         self.search.as_ref().map(|search| search.list.as_ref())
     }
 
-    /// The selected commit and its place in the listing (0: the newest, HEAD's).
-    pub fn selected_commit(&self) -> Option<(usize, &Commit)> {
-        let i = *self.matches.get(self.sel)?;
-        Some((i, self.commits.get(i)?))
+    /// The matches and the entries listed, for the box's count: the commit box's work tree row is
+    /// not a commit, so it is not counted.
+    pub fn counts(&self) -> (usize, usize) {
+        let listed = self.list().map_or(0, |l| l.paths.len());
+        if self.kind != FinderKind::Commit {
+            return (self.matches.len(), listed);
+        }
+        let commits = |i: &&usize| matches!(self.rows.get(**i), Some(CommitRow::Commit(_)));
+        let found = self.matches.iter().filter(commits).count();
+        (found, listed.saturating_sub(1))
     }
 
-    /// The commit at `i` in the listing (an index `matches` holds).
-    pub fn commit(&self, i: usize) -> Option<&Commit> {
-        self.commits.get(i)
+    /// The commit box's row at `i` (an index `matches` holds).
+    pub fn row(&self, i: usize) -> Option<&CommitRow> {
+        self.rows.get(i)
+    }
+
+    /// The index into `rows` of the selected row.
+    fn selected_row(&self) -> Option<usize> {
+        let i = *self.matches.get(self.sel)?;
+        self.rows.get(i).map(|_| i)
+    }
+
+    /// Space in the commit box: mark the selected row as one end of a run, or unmark it.
+    pub fn toggle_mark(&mut self) {
+        let Some(i) = self.selected_row() else {
+            return;
+        };
+        self.mark = if self.mark == Some(i) { None } else { Some(i) };
+    }
+
+    pub fn mark(&self) -> Option<usize> {
+        self.mark
+    }
+
+    /// The rows between the mark and the selection, both included, by their index in `rows`;
+    /// the selected row alone with none marked.
+    pub fn picked_range(&self) -> Option<(usize, usize)> {
+        let at = self.selected_row()?;
+        let other = self.mark.unwrap_or(at);
+        Some((at.min(other), at.max(other)))
+    }
+
+    /// Enter in the commit box: the newer and the older end of what is picked (the same row for
+    /// one alone).
+    pub fn picked_rows(&self) -> Option<(&CommitRow, &CommitRow)> {
+        let (newer, older) = self.picked_range()?;
+        Some((self.rows.get(newer)?, self.rows.get(older)?))
     }
 
     /// The list to search; a new list for the one shown (the folder changed) keeps the selected
     /// path selected while it is still listed and matches.
     pub fn set_list(&mut self, search: Arc<SearchList>) {
         let kept = self.selected().map(str::to_string);
-        self.commits.clear();
+        self.rows.clear();
+        self.mark = None;
         self.search = Some(search);
         self.filter();
         let Some(kept) = kept else {
@@ -411,10 +462,18 @@ fn sort_key(closeness: Closeness, shape: u64, index: usize) -> u64 {
     ((closeness as u64) << CLOSENESS_SHIFT) | shape | index as u64
 }
 
-/// A commit as the box shows and matches it.
-fn commit_line(commit: &Commit) -> String {
-    format!("{} {} {}", commit.short(), commit.when, commit.subject)
+/// A row of the commit box as it is matched.
+fn row_line(row: &CommitRow) -> String {
+    match row {
+        CommitRow::WorkTree => WORK_TREE_LINE.to_string(),
+        CommitRow::Commit(commit) => {
+            format!("{} {} {}", commit.short(), commit.when, commit.subject)
+        }
+    }
 }
+
+/// The commit box's top row: what is not committed yet.
+const WORK_TREE_LINE: &str = "work tree uncommitted changes";
 
 #[cfg(test)]
 mod tests {
@@ -540,7 +599,37 @@ mod tests {
             test_commit('b', "fix"),
         ]);
         f.set_query("fix");
-        assert_eq!(f.matches, [0, 1]);
+        // Under the work tree's row, which "fix" does not match.
+        assert_eq!(f.matches, [1, 2]);
+    }
+
+    #[test]
+    fn the_commit_box_picks_one_row_or_the_run_between_the_mark_and_the_selection() {
+        let mut f = Finder::new(FinderKind::Commit);
+        let (a, b, c) = (
+            test_commit('a', "alpha"),
+            test_commit('b', "bravo"),
+            test_commit('c', "charlie"),
+        );
+        f.set_commits(vec![a.clone(), b, c.clone()]);
+        assert_eq!(f.counts(), (3, 3), "the work tree's row is not a commit");
+        assert_eq!(
+            f.picked_rows(),
+            Some((&CommitRow::WorkTree, &CommitRow::WorkTree))
+        );
+        f.move_by(3);
+        f.toggle_mark();
+        // Narrowing to another row keeps the mark: the run is between the two, either way up.
+        f.set_query("alpha");
+        assert_eq!(f.counts(), (1, 3));
+        let (alpha, charlie) = (CommitRow::Commit(a), CommitRow::Commit(c));
+        assert_eq!(f.picked_rows(), Some((&alpha, &charlie)));
+        assert_eq!(f.picked_range(), Some((1, 3)));
+        f.set_query("");
+        f.move_by(3);
+        f.toggle_mark();
+        assert_eq!(f.mark(), None, "Space on the marked row unmarks it");
+        assert_eq!(f.picked_rows(), Some((&charlie, &charlie)));
     }
 
     #[test]
@@ -631,13 +720,12 @@ mod tests {
             test_commit('b', "Docs"),
         ]);
         f.set_query("src/main");
-        assert_eq!(
-            f.selected_commit().map(|(i, c)| (i, c.short())),
-            Some((0, "aaaaaaa"))
-        );
+        assert_eq!(f.picked_range(), Some((1, 1)));
         f.set_query("bbbb");
-        assert_eq!(f.selected_commit().map(|(i, _)| i), Some(1));
+        assert_eq!(f.picked_range(), Some((2, 2)));
         f.set_query("/");
+        assert_eq!(f.matches, [1]);
+        f.set_query("uncommitted");
         assert_eq!(f.matches, [0]);
     }
 

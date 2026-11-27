@@ -753,6 +753,7 @@ fn in_d_the_banner_sums_the_lines_under_the_folder_on_the_cursor() {
         path: path.to_string(),
         kind: ChangeKind::M,
         base_path: Some(path.to_string()),
+        repo_path: path.to_string(),
         lines: Some(LineCount { added, removed }),
     };
     let mut e = Explorer::new(f.root.clone(), false);

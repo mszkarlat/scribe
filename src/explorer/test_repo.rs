@@ -29,6 +29,7 @@ pub fn temp_repo(tag: &str) -> (PathBuf, impl Fn(&[&str])) {
 pub fn test_commit(hex: char, subject: &str) -> Commit {
     Commit {
         hash: hex.to_string().repeat(40),
+        parent: None,
         when: "now".into(),
         subject: subject.into(),
     }

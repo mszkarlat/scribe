@@ -1,6 +1,6 @@
-// What differs from HEAD, or from an older commit picked with `B` (`d` / `D`): `git status` (or
-// `git diff <commit>` and the untracked files) read as changes, each with the lines it adds and
-// removes, and a file as that commit has it.
+// What differs in `c` / `d`: from HEAD (`git status`), from an older revision picked with `b`
+// (`git diff <base>` and the untracked files), or between two revisions (`git diff <base> <tip>`),
+// read as changes, each with the lines it adds and removes; and a file as a revision has it.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::document::read::{Regular, read_regular};
 use crate::nav::diff::split_lines;
 
-use super::commits::Commit;
+use super::commits::{Span, is_empty_tree};
 use super::files::{
     FILE_LIMIT, ListError, MAX_GIT_STDERR, is_inside, read_capped_text, reap, run_git,
     run_git_in_repo, safe_git,
@@ -40,9 +40,12 @@ pub struct ChangedFile {
     /// Relative to the browsed folder, `/`-separated.
     pub path: String,
     pub kind: ChangeKind,
-    /// Its path in the base (HEAD or the picked commit), relative to the repo root, for
+    /// Its path in the base (HEAD or the picked revision), relative to the repo root, for
     /// `base_source`; None when the base has none.
     pub base_path: Option<String>,
+    /// Its path relative to the repo root, as the newer side has it (the base's, once deleted):
+    /// where a picked commit's copy is read from.
+    pub repo_path: String,
     /// The lines it adds and removes against the base; None when not counted (a binary file, or a
     /// new one past the reading limits).
     pub lines: Option<LineCount>,
@@ -132,20 +135,12 @@ const NEW_FILES_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// A file with a NUL in its first bytes is binary: it has no lines to count.
 const BINARY_SNIFF_BYTES: usize = 8000;
 
-/// The revision git compares against: the picked commit's hash, else HEAD.
-fn revision(since: Option<&Commit>) -> &str {
-    match since {
-        Some(commit) => &commit.hash,
-        None => "HEAD",
-    }
-}
-
-/// What differs under `root` from HEAD, or from `since` (a commit `recent_commits` listed), in the
-/// files `pathspec` covers; None when `root` is not in a git work tree. Submodules are left out, and git takes no optional lock
-/// and never refreshes the index, so listing never writes `.git/index`.
+/// What differs under `root` across `span` (its revisions from `recent_commits`), in the files
+/// `pathspec` covers; None when `root` is not in a git work tree. Submodules are left out, and git
+/// takes no optional lock and never refreshes the index, so listing never writes `.git/index`.
 pub fn changed_files(
     root: &Path,
-    since: Option<&Commit>,
+    span: &Span,
     pathspec: &Pathspec,
     cancel: &AtomicBool,
 ) -> Result<Option<ChangeList>, ListError> {
@@ -161,20 +156,31 @@ pub fn changed_files(
     // From here on `root` is in a work tree: git failing is an error, not "no repository".
     let blank_filters = blank_filter_args(root, cancel)?;
     let paths = pathspec.args();
-    let (base, tracked) = tracked_line_counts(root, &blank_filters, since, &paths, cancel)?;
-    let (files, partial) = match since {
-        None => changes_against_head(root, &blank_filters, &prefix, &paths, cancel)?,
-        Some(commit) => changes_since(
+    let (base, tracked) = tracked_line_counts(root, &blank_filters, span, &paths, cancel)?;
+    let (files, partial) = match (&span.base, &span.tip) {
+        (None, None) => changes_against_head(root, &blank_filters, &prefix, &paths, cancel)?,
+        (Some(base), None) => changes_since(
             root,
-            &commit.hash,
+            base,
             &blank_filters,
             &prefix,
             &tracked,
             &paths,
             cancel,
         )?,
+        (_, Some(tip)) => changes_between(
+            root,
+            span.base_rev(),
+            tip,
+            &blank_filters,
+            &prefix,
+            &paths,
+            cancel,
+        )?,
     };
-    let files = with_line_counts(files, &tracked, &prefix, root, cancel)?;
+    // Between two revisions every file is git's: none is counted from disk.
+    let from_disk = span.tip.is_none();
+    let files = with_line_counts(files, &tracked, &prefix, root, from_disk, cancel)?;
     Ok(Some(ChangeList {
         base,
         files,
@@ -222,7 +228,7 @@ fn changes_since(
     paths: &[String],
     cancel: &AtomicBool,
 ) -> Result<(Vec<ChangedFile>, bool), ListError> {
-    let args = diff_args(blank_filters, hash, &["--raw", "--no-abbrev"], paths);
+    let args = diff_args(blank_filters, &[hash], &["--raw", "--no-abbrev"], paths);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let diff = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
     let mut untracked_args = vec![
@@ -243,6 +249,29 @@ fn changes_since(
         .collect();
     let files = drop_touched_binaries(root, files, &since.content_only, tracked, prefix, cancel)?;
     Ok((files, diff.partial || untracked.partial))
+}
+
+/// What differs from `base` to `tip` (both revisions git printed): `git diff <base> <tip>`, two
+/// trees compared, so nothing on disk is read; and whether the listing limit cut it short.
+fn changes_between(
+    root: &Path,
+    base: &str,
+    tip: &str,
+    blank_filters: &[String],
+    prefix: &str,
+    paths: &[String],
+    cancel: &AtomicBool,
+) -> Result<(Vec<ChangedFile>, bool), ListError> {
+    let args = diff_args(
+        blank_filters,
+        &[base, tip],
+        &["--raw", "--no-abbrev"],
+        paths,
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let diff = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
+    let between = parse_raw(&diff.entries, &[], prefix);
+    Ok((between.files, diff.partial))
 }
 
 /// Binary files hashed per `git hash-object` run, to stay well under the command-line limit.
@@ -317,18 +346,53 @@ fn blank_filter_args(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, Li
     Ok(args)
 }
 
-/// The commit `since` (None: HEAD) names, as a full hash, and the tracked files under `root` that
-/// differ from it, by repo-relative path, each with the lines it adds and removes (None for a
-/// binary file), from `git diff --numstat`; no commit and no files before the first commit. No diff driver, external diff or textconv the repository
-/// configures is run, and the index is not refreshed (that writes `.git/index`).
+/// The base of `span` as a full hash (None: HEAD), and the tracked files under `root` that differ
+/// across `span`, by repo-relative path, each with the lines it adds and removes (None for a
+/// binary file), from `git diff --numstat`; no base and no files before the first commit. No diff
+/// driver, external diff or textconv the repository configures is run, and the index is not
+/// refreshed (that writes `.git/index`).
 fn tracked_line_counts(
     root: &Path,
     blank_filters: &[String],
-    since: Option<&Commit>,
+    span: &Span,
     paths: &[String],
     cancel: &AtomicBool,
 ) -> Result<(Option<String>, LineCounts), ListError> {
-    let rev = revision(since);
+    let rev = span.base_rev();
+    let Some(hash) = verified_commit(root, rev, cancel)? else {
+        if span.base.is_some() {
+            return Err(ListError::Git(
+                "the picked commit is no longer in the repository".into(),
+            ));
+        }
+        // HEAD is unborn (no commit yet): nothing is tracked against it.
+        return Ok((None, HashMap::new()));
+    };
+    if let Some(tip) = &span.tip
+        && verified_commit(root, tip, cancel)?.is_none()
+    {
+        return Err(ListError::Git(
+            "the picked commit is no longer in the repository".into(),
+        ));
+    }
+    let mut revs = vec![rev];
+    revs.extend(span.tip.as_deref());
+    let args = diff_args(blank_filters, &revs, &["--numstat"], paths);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
+    Ok((Some(hash), parse_numstat(&run.entries)))
+}
+
+/// The commit `rev` names, as a full hash; None when the repository has no such commit. The empty
+/// tree is a tree, which git always has: itself.
+fn verified_commit(
+    root: &Path,
+    rev: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, ListError> {
+    if is_empty_tree(rev) {
+        return Ok(Some(rev.to_string()));
+    }
     // `^{commit}`: a full hash git has no object for passes a plain `--verify`.
     let commit = format!("{rev}^{{commit}}");
     let verified = run_git_in_repo(
@@ -339,31 +403,23 @@ fn tracked_line_counts(
         &[0, 1],
     )?;
     if verified.code != 0 {
-        if since.is_some() {
-            return Err(ListError::Git(
-                "the picked commit is no longer in the repository".into(),
-            ));
-        }
-        // HEAD is unborn (no commit yet): nothing is tracked against it.
-        return Ok((None, HashMap::new()));
+        return Ok(None);
     }
     let hash = verified
         .entries
         .first()
         .map(|h| h.trim_end_matches('\n').to_string());
-    let args = diff_args(blank_filters, rev, &["--numstat"], paths);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0])?;
-    Ok((hash, parse_numstat(&run.entries)))
+    Ok(hash)
 }
 
-/// `git diff <rev>` under `root` in `format` (`--numstat`, `--raw`), the safe way: every filter
-/// driver blanked, no diff driver, external diff or textconv run, and the index not refreshed
-/// (that writes `.git/index`, which runs a hook). Repo-relative paths, renames found, submodules
-/// left out. Limited to `paths` (git pathspecs).
+/// `git diff <revs>` under `root` in `format` (`--numstat`, `--raw`): one revision against the
+/// work tree, two against each other. The safe way: every filter driver blanked, no diff driver,
+/// external diff or textconv run, and the index not refreshed (that writes `.git/index`, which
+/// runs a hook). Repo-relative paths, renames found, submodules left out. Limited to `paths` (git
+/// pathspecs).
 fn diff_args(
     blank_filters: &[String],
-    rev: &str,
+    revs: &[&str],
     format: &[&str],
     paths: &[String],
 ) -> Vec<String> {
@@ -378,11 +434,11 @@ fn diff_args(
             "--no-textconv",
             "--no-relative",
             "--ignore-submodules=all",
-            rev,
-            "--",
         ]
         .map(String::from),
     );
+    args.extend(revs.iter().map(|r| r.to_string()));
+    args.push("--".into());
     args.extend_from_slice(paths);
     args
 }
@@ -422,12 +478,13 @@ fn parse_numstat(entries: &[String]) -> LineCounts {
 }
 
 /// The changes with their line counts: from `tracked` (by repo path), else, for a new file git
-/// does not track yet, its lines read from disk.
+/// does not track yet, its lines read from disk (`from_disk`: the newer side is the work tree).
 fn with_line_counts(
     files: Vec<ChangedFile>,
     tracked: &LineCounts,
     prefix: &str,
     root: &Path,
+    from_disk: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<ChangedFile>, ListError> {
     let mut budget = NEW_FILES_MAX_BYTES;
@@ -438,7 +495,7 @@ fn with_line_counts(
         }
         let lines = match tracked.get(&format!("{prefix}{}", file.path)) {
             Some(count) => *count,
-            None if file.kind == ChangeKind::A => {
+            None if from_disk && file.kind == ChangeKind::A => {
                 new_file_lines(&root.join(&file.path), &mut budget)
             }
             None => None,
@@ -496,13 +553,13 @@ fn parse_filter_names(keys: &[String]) -> Vec<String> {
     names
 }
 
-/// A file as HEAD, or `since` (a commit `recent_commits` listed), has it (`base_path` relative to
+/// A file as `rev` (HEAD, or a revision `recent_commits` listed) has it (`repo_path` relative to
 /// the repo root), read as a raw blob: no textconv or filters run. Err when git fails or the file
 /// is larger than 16 MB.
-pub fn base_source(root: &Path, since: Option<&Commit>, base_path: &str) -> Result<String, String> {
+pub fn base_source(root: &Path, rev: &str, repo_path: &str) -> Result<String, String> {
     let mut child = safe_git(root)
         .args(["cat-file", "blob"])
-        .arg(format!("{}:{base_path}", revision(since)))
+        .arg(format!("{rev}:{repo_path}"))
         .spawn()
         .map_err(|e| format!("cannot run git: {e}"))?;
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
@@ -661,6 +718,7 @@ fn add_change(
         path: path.to_string(),
         kind,
         base_path,
+        repo_path: change_path.to_string(),
         lines: None,
     };
     by_path.insert(path.to_string(), file);
@@ -726,7 +784,81 @@ fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::explorer::commits::{Commit, CommitRow, recent_commits, span_of};
     use crate::explorer::test_repo::{temp_repo, test_commit};
+
+    /// The work tree against `commit`, as before a run of commits could be picked.
+    fn since(commit: &Commit) -> Span {
+        Span {
+            base: Some(commit.hash.clone()),
+            tip: None,
+            label: None,
+        }
+    }
+
+    #[test]
+    fn lists_one_commits_changes_or_a_runs_and_reads_the_newer_side() {
+        let (dir, git) = temp_repo("between");
+        std::fs::write(dir.join("a.md"), "1\n").unwrap();
+        std::fs::write(dir.join("b.md"), "x\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(dir.join("a.md"), "2\n").unwrap();
+        std::fs::write(dir.join("c.md"), "c\nc\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "second"]);
+        git(&["rm", "-q", "b.md"]);
+        git(&["commit", "-qm", "third"]);
+        // Uncommitted: in no commit's changes.
+        std::fs::write(dir.join("a.md"), "on disk\n").unwrap();
+        std::fs::write(dir.join("untracked.md"), "u\n").unwrap();
+        let rows: Vec<CommitRow> = recent_commits(&dir, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(CommitRow::Commit)
+            .collect();
+        let (third, second, first) = (&rows[0], &rows[1], &rows[2]);
+        let listed = |span: &Span| -> Vec<(String, ChangeKind, Option<LineCount>)> {
+            changed_files(&dir, span, &Pathspec::All, &AtomicBool::new(false))
+                .unwrap()
+                .unwrap()
+                .files
+                .into_iter()
+                .map(|f| (f.path, f.kind, f.lines))
+                .collect()
+        };
+        let count = |added, removed| Some(LineCount { added, removed });
+        let one = span_of(second, second);
+        assert_eq!(
+            listed(&one),
+            [
+                ("a.md".into(), ChangeKind::M, count(1, 1)),
+                ("c.md".into(), ChangeKind::A, count(2, 0)),
+            ]
+        );
+        assert_eq!(
+            listed(&span_of(third, second)),
+            [
+                ("a.md".into(), ChangeKind::M, count(1, 1)),
+                ("b.md".into(), ChangeKind::D, count(0, 1)),
+                ("c.md".into(), ChangeKind::A, count(2, 0)),
+            ]
+        );
+        // The first commit's changes are against nothing: every file new.
+        assert_eq!(
+            listed(&span_of(first, first)),
+            [
+                ("a.md".into(), ChangeKind::A, count(1, 0)),
+                ("b.md".into(), ChangeKind::A, count(1, 0)),
+            ]
+        );
+        let tip = one.tip.as_deref().unwrap();
+        assert_eq!(base_source(&dir, tip, "a.md").unwrap(), "2\n");
+        assert_eq!(base_source(&dir, one.base_rev(), "a.md").unwrap(), "1\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn entries(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -819,7 +951,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         std::fs::write(dir.join("f.txt"), "a\n").unwrap();
         std::fs::write(dir.join(".gitattributes"), "* filter=evil diff=evil\n#\n").unwrap();
-        let list = changed_files(&dir, None, &Pathspec::All, &AtomicBool::new(false)).unwrap();
+        let list = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert!(!marker.exists(), "a filter or diff driver ran");
         assert!(list.is_some_and(|l| l.files.iter().any(|f| f.lines.is_some())));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -837,9 +975,14 @@ mod tests {
         std::fs::remove_file(dir.join("gone.md")).unwrap();
         std::fs::write(dir.join("new.md"), "1\n2\n3\n").unwrap();
         std::fs::write(dir.join("blob.bin"), b"\0\x01").unwrap();
-        let list = changed_files(&dir, None, &Pathspec::All, &AtomicBool::new(false))
-            .unwrap()
-            .unwrap();
+        let list = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
         let got: Vec<(&str, Option<LineCount>)> = list
             .files
             .iter()
@@ -939,7 +1082,7 @@ mod tests {
             .unwrap();
         let start = &commits[1];
         assert_eq!(start.subject, "start");
-        let list = changed_files(&dir, Some(start), &Pathspec::All, &AtomicBool::new(false))
+        let list = changed_files(&dir, &since(start), &Pathspec::All, &AtomicBool::new(false))
             .unwrap()
             .unwrap();
         let got: Vec<(&str, ChangeKind, Option<LineCount>)> = list
@@ -958,10 +1101,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            base_source(&dir, Some(start), "edited.md").unwrap(),
+            base_source(&dir, &start.hash, "edited.md").unwrap(),
             "a\nb\n"
         );
-        assert_eq!(base_source(&dir, None, "edited.md").unwrap(), "a\nB\n");
+        assert_eq!(base_source(&dir, "HEAD", "edited.md").unwrap(), "a\nB\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -995,15 +1138,20 @@ mod tests {
             .unwrap();
         let since = changed_files(
             &dir,
-            Some(&commits[1]),
+            &since(&commits[1]),
             &Pathspec::All,
             &AtomicBool::new(false),
         )
         .unwrap()
         .unwrap();
-        let head = changed_files(&dir, None, &Pathspec::All, &AtomicBool::new(false))
-            .unwrap()
-            .unwrap();
+        let head = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
         assert!(!marker.exists(), "a hook ran");
         assert_eq!(index_time(), before, "the index was written");
         let paths: Vec<&str> = since.files.iter().map(|f| f.path.as_str()).collect();
@@ -1045,7 +1193,7 @@ mod tests {
         // Listed from below the top, as a browsed subfolder is.
         let list = changed_files(
             &dir.join("sub"),
-            Some(&commits[1]),
+            &since(&commits[1]),
             &Pathspec::All,
             &AtomicBool::new(false),
         )
@@ -1077,7 +1225,7 @@ mod tests {
         let commits = crate::explorer::commits::recent_commits(&dir, &cancel);
         assert!(matches!(commits, Err(ListError::Git(m)) if m == "no commits yet"));
         let gone = test_commit('1', "gone");
-        let listed = changed_files(&dir, Some(&gone), &Pathspec::All, &cancel);
+        let listed = changed_files(&dir, &since(&gone), &Pathspec::All, &cancel);
         assert!(
             matches!(listed, Err(ListError::Git(m)) if m.contains("no longer in the repository"))
         );
@@ -1097,7 +1245,12 @@ mod tests {
         std::fs::write(&file, "a\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let listed = changed_files(&dir, None, &Pathspec::All, &AtomicBool::new(false));
+        let listed = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         let Err(ListError::Git(message)) = listed else {
             panic!("listed: {listed:?}");
@@ -1112,7 +1265,12 @@ mod tests {
         let (dir, git) = temp_repo("eqfilter");
         git(&["init", "-q"]);
         git(&["config", "filter.a=b.clean", "cat"]);
-        let result = changed_files(&dir, None, &Pathspec::All, &AtomicBool::new(false));
+        let result = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
         assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter driver")));
         std::fs::remove_dir_all(&dir).unwrap();
     }

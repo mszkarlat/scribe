@@ -54,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::highlights::Highlights;
 use super::paint::{Term, draw};
-use super::viewer::{Job, NOTE_MS, Outcome, Viewer, clock};
+use super::viewer::{CommittedFile, Job, NOTE_MS, Outcome, Viewer, clock};
 
 enum Event {
     Input(Vec<u8>),
@@ -332,6 +332,26 @@ fn spawn_signals(suspension: Arc<Suspension>, events: Sender<Event>) -> io::Resu
     Ok(())
 }
 
+/// A file as git has it (`Viewer::committed_copy`). A deleted one is not text to diff: it is shown
+/// as the base has it, with nothing to mark.
+fn committed_loaded(path: &Path, file: &CommittedFile, known: impl Fn(&str) -> bool) -> Loaded {
+    match base_source(&file.root, &file.rev, &file.repo_path) {
+        Ok(source) => {
+            let bytes = source.len() as u64;
+            let loaded = from_source(path, source, bytes, known);
+            if !file.deleted {
+                return loaded;
+            }
+            Loaded {
+                text: false,
+                ..loaded
+            }
+        }
+        Err(e) if file.deleted => notice(&format!("deleted, and cannot be read as committed: {e}")),
+        Err(e) => notice(&format!("cannot read it as committed: {e}")),
+    }
+}
+
 fn screen_size(terminal: &Term) -> io::Result<(usize, usize)> {
     let size = terminal.size()?;
     Ok((usize::from(size.width), usize::from(size.height)))
@@ -379,6 +399,9 @@ struct Session {
     state_dir: PathBuf,
     /// The file shown is text (not a notice): watched, edited, its position remembered.
     shown_text: bool,
+    /// The file shown was read from git (`Viewer::committed_copy`), not from disk: never watched,
+    /// read from disk or remembered.
+    shown_committed: bool,
     /// Where the file shown was opened: browsing past a file writes a position only if it moved.
     opened_at: Option<SavedPosition>,
     warnings: Vec<String>,
@@ -503,6 +526,7 @@ pub fn run_viewer(
         watch: options.watch,
         state_dir: state_dir(),
         shown_text: !browsing,
+        shown_committed: false,
         opened_at: None,
         warnings: Vec::new(),
         marks: Vec::new(),
@@ -764,13 +788,12 @@ impl Session {
                 Job::Changes {
                     ticket,
                     root,
-                    since,
+                    span,
                     pathspec,
                 } => {
                     thread::spawn(move || {
-                        let result =
-                            changed_files(&root, since.as_ref(), &pathspec, &ticket.cancel)
-                                .map_err(|e| e.to_string());
+                        let result = changed_files(&root, &span, &pathspec, &ticket.cancel)
+                            .map_err(|e| e.to_string());
                         // Gone only when the viewer has quit.
                         let _ = events.send(Event::Changes(ticket, result));
                     });
@@ -779,11 +802,11 @@ impl Session {
                     generation,
                     path,
                     root,
-                    since,
+                    rev,
                     base_path,
                 } => {
                     thread::spawn(move || {
-                        let result = base_source(&root, since.as_ref(), &base_path);
+                        let result = base_source(&root, &rev, &base_path);
                         let _ = events.send(Event::Base(generation, path, result));
                     });
                 }
@@ -995,36 +1018,25 @@ impl Session {
         self.remember_position();
         let highlighter = self.highlighter.clone();
         let known = |ext: &str| highlighter.knows_extension(ext);
-        // A file deleted in the work tree, listed by `c` / `d`: shown as HEAD (or the picked
-        // commit) has it, read-only (not watched, no position remembered).
-        let deleted = self.viewer.deleted_in_work_tree(&path);
-        let loaded = match &deleted {
+        // A file `c` / `d` lists as deleted, or from a span that ends at a commit: shown as git
+        // has it, read-only (not watched, no position remembered).
+        let committed = self.viewer.committed_copy(&path);
+        let loaded = match &committed {
             None => self.load(&path, max_bytes),
-            Some(file) => match base_source(&file.root, file.since.as_ref(), &file.base_path) {
-                Ok(source) => {
-                    let bytes = source.len() as u64;
-                    Loaded {
-                        text: false,
-                        ..from_source(&path, source, bytes, known)
-                    }
-                }
-                Err(e) => notice(&format!("deleted, and cannot be read as committed: {e}")),
-            },
+            Some(file) => committed_loaded(&path, file, known),
         };
         self.shown_text = loaded.text;
-        let initial = if self.restore && loaded.text {
+        self.shown_committed = committed.is_some();
+        let initial = if self.restore && loaded.text && !self.shown_committed {
             self.saved_position(&path, Instant::now())
         } else {
             None
         };
         self.opened_at = initial;
         self.viewer.open(path, loaded, initial, Instant::now());
-        if deleted.is_some() {
-            self.viewer.notify(
-                "deleted in the work tree: shown as committed",
-                4000,
-                Instant::now(),
-            );
+        if committed.is_some_and(|file| file.deleted) {
+            self.viewer
+                .notify("deleted: shown as committed", 4000, Instant::now());
         }
         self.watch_shown();
         Ok(())
@@ -1035,6 +1047,7 @@ impl Session {
     fn show_notice(&mut self, message: &str) {
         self.remember_position();
         self.shown_text = false;
+        self.shown_committed = false;
         self.opened_at = None;
         self.viewer.open_notice(notice(message));
         self.watch_shown();
@@ -1069,7 +1082,7 @@ impl Session {
 
     /// Remember where the reader is in the file shown. Browsing past a file writes nothing.
     fn remember_position(&mut self) {
-        if !self.restore || !self.shown_text {
+        if !self.restore || !self.shown_text || self.shown_committed {
             return;
         }
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
@@ -1093,7 +1106,7 @@ impl Session {
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             return;
         };
-        if !self.watch || !self.shown_text {
+        if !self.watch || !self.shown_text || self.shown_committed {
             return;
         }
         let events = self.events.clone();
@@ -1207,7 +1220,7 @@ impl Session {
         let Some(path) = self.viewer.path().map(Path::to_path_buf) else {
             return Ok(());
         };
-        if !self.shown_text {
+        if !self.shown_text || self.shown_committed {
             return Ok(());
         }
         // While browsing the path may have become anything (a FIFO, a folder): shown afresh.
@@ -1323,7 +1336,7 @@ impl Session {
     /// afresh, without the size limit; a path that is no longer a readable regular text file is
     /// shown afresh as a notice (never read blindly: it may be a FIFO now).
     fn reload_browsed(&mut self, path: PathBuf) -> io::Result<()> {
-        if !self.shown_text {
+        if !self.shown_text || self.shown_committed {
             return self.show_with(path, u64::MAX);
         }
         let loaded = self.load(&path, u64::MAX);

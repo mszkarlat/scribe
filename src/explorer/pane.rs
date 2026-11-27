@@ -124,10 +124,10 @@ fn marked_line(segs: Vec<Segment>, style: &Style, width: usize) -> Vec<Segment> 
 }
 
 /// The banner in `d`: " File Diff (5)" for five changes, " File Diff (2/5)" once `{` / `}` went
-/// to the second; against a picked commit, " Since a1b2c3d (5)".
-fn diff_banner(since: Option<&str>, count: Option<ChangeCount>) -> String {
-    let label = match since {
-        Some(short) => format!("Since {short}"),
+/// to the second; for picked commits, " Diff a1b2c3d (5)" or " Diff a1b2c3d to e4f5a6b (5)".
+fn diff_banner(span: Option<&str>, count: Option<ChangeCount>) -> String {
+    let label = match span {
+        Some(span) => format!("Diff {span}"),
         None => DIFF_LABEL.to_string(),
     };
     match count {
@@ -316,8 +316,9 @@ pub struct Explorer {
     changes_merge: Option<Pathspec>,
     /// The changed-files mode also marks each file against HEAD (`d`, not `c`).
     pub marked: bool,
-    /// The short hash of the commit `c` / `d` compare against (`B`); None: HEAD.
-    pub since: Option<String>,
+    /// What `c` / `d` compare, as `commits::Span::label` names it (`b`); None: HEAD against the
+    /// work tree.
+    pub span_label: Option<String>,
     /// The content search's text; None with none.
     grep_text: Option<String>,
     /// The last search's matching files, kept while the next search runs.
@@ -372,7 +373,7 @@ impl Explorer {
             changes_ticket: None,
             changes_merge: None,
             marked: false,
-            since: None,
+            span_label: None,
             grep_text: None,
             grep_hits: None,
             grep_ticket: None,
@@ -973,7 +974,7 @@ impl Explorer {
             "J" => self.move_to(at + page / 2, height),
             "K" => self.move_to(at - page / 2, height),
             "pgdn" => self.move_to(at + page, height),
-            "b" | "pgup" => self.move_to(at - page, height),
+            "pgup" => self.move_to(at - page, height),
             "g" | "home" => self.move_to(0, height),
             "G" | "end" => {
                 let last = self.tree.rows().len() as isize - 1;
@@ -1149,7 +1150,7 @@ impl Explorer {
                         self.lines_under(&r.path, shown, count),
                     ),
                     None => (
-                        diff_banner(self.since.as_deref(), count),
+                        diff_banner(self.span_label.as_deref(), count),
                         self.shown_lines(shown, count),
                     ),
                 };
@@ -1292,8 +1293,8 @@ impl Explorer {
         let key = if self.marked { "d" } else { "c" };
         let count = changes.by_path.len();
         if count == 0 {
-            return match &self.since {
-                Some(short) => format!("No changes since {short} ({key})"),
+            return match &self.span_label {
+                Some(span) => format!("No changes in {span} ({key})"),
                 None => format!("No changes against HEAD ({key})"),
             };
         }
@@ -1303,10 +1304,10 @@ impl Explorer {
                 group_thousands(count)
             );
         }
-        match (self.marked, &self.since) {
-            (true, Some(short)) => format!("Since {short}"),
+        match (self.marked, &self.span_label) {
+            (true, Some(span)) => format!("Diff {span}"),
             (true, None) => DIFF_LABEL.to_string(),
-            (false, Some(short)) => format!("Changed since {short}, whole file (c)"),
+            (false, Some(span)) => format!("Changed in {span}, whole file (c)"),
             (false, None) => "Changed, whole file (c)".to_string(),
         }
     }
