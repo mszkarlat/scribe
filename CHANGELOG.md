@@ -4,7 +4,7 @@
 
 First release: a terminal markdown reader, one Rust binary with nothing to install.
 
-- **Reading:** framed code blocks; mermaid diagrams as Kitty images, text listings elsewhere; search with numbered results, outline, link hints, no-wrap mode, mouse selection and copy, `C` to copy the whole file; remembered positions; `e` hands off to `$EDITOR`.
+- **Reading:** `space` / `PgDn` / `Ctrl-F` and `PgUp` / `Ctrl-B` page; framed code blocks; mermaid diagrams as Kitty images, text listings elsewhere; search with numbered results, outline, link hints, no-wrap mode, mouse selection and copy, `C` to copy the whole file; remembered positions; `e` hands off to `$EDITOR`.
 - **Any file:** non-markdown files are shown whole as code, highlighted in some 200 languages, however large, on a thread of their own.
 - **Line numbers:** `L` shows or hides source line numbers (on for code files, off for markdown at the start), and `:50` goes to line 50.
 - **Live reload:** changes flash green and leave margin markers; follow (`F`) and jump-to-change (`z`) modes; `{` `}` (or the mouse's forward / back buttons) step through changes.

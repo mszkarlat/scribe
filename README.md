@@ -37,7 +37,7 @@ curl -s https://example.com/README.md | scribe    # markdown from stdin
 |---|---|
 | `j` `k` `↓` `↑` | line |
 | `J` `K` | half page |
-| `space` `PgDn` `PgUp` | page |
+| `space` `PgDn` `PgUp` `Ctrl-F` `Ctrl-B` | page |
 | `g` `G` `Home` `End` | top, bottom |
 | `:` number `Enter` | go to a source line: `:50` puts line 50 at the top. Past the end goes to the last line and says so |
 | `L` | line numbers on or off for this run. They start on for code files and off for markdown, show source lines, and are never piped or copied |

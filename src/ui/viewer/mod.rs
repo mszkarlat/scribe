@@ -69,7 +69,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("j k ↓ ↑", "scroll one line"),
             ("J K", "half page, down / up"),
-            ("space PgDn PgUp", "page, down / up"),
+            ("space PgDn PgUp", "page, down / up (also Ctrl-F / Ctrl-B)"),
             ("g G Home End", "top / bottom"),
             (": number Enter", "go to a source line, :50 for line 50"),
             ("L", "line numbers on / off"),
@@ -1211,6 +1211,14 @@ impl Viewer {
             Mode::Outline => return self.outline_key(name),
             Mode::Hints => return self.hint_key(name, ctrl, alt, now),
             Mode::Normal => {}
+        }
+        // Ctrl-F and Ctrl-B page as in Vim: they act as PgDn and PgUp.
+        if ctrl && !alt {
+            match name {
+                "f" => return self.key("pgdn", false, false, now),
+                "b" => return self.key("pgup", false, false, now),
+                _ => {}
+            }
         }
         // A remapped key acts as the key it stands for, but not with Ctrl or Alt.
         let remapped = if alt || ctrl {
@@ -3214,6 +3222,19 @@ mod tests {
         let now = Instant::now();
         assert_eq!(v.handle(&key("x", true), now), Outcome::Ignore);
         assert_eq!(v.handle(&key("x", false), now), Outcome::Quit);
+    }
+
+    #[test]
+    fn ctrl_f_and_ctrl_b_page_like_pgdn_and_pgup() {
+        let now = Instant::now();
+        let mut v = viewer(200);
+        v.handle(&key("f", true), now);
+        let paged = v.top;
+        assert!(paged > 0);
+        v.handle(&key("b", true), now);
+        assert_eq!(v.top, 0);
+        v.handle(&Key::named("pgdn"), now);
+        assert_eq!(v.top, paged);
     }
 
     #[test]
