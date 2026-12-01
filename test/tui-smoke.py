@@ -627,6 +627,15 @@ if section('line-numbers'):
     x = cells(row[:row.index('item 07')]) + 1
     mouse(0, x, y + 1); mouse(32, x + 6, y + 1); mouse(0, x + 6, y + 1, True); drain(0.3)
     checks['line numbers: a drag beside the explorer copies the exact text'] = copies()[-1:] == ['item 07']
+    # the border is dragged both ways; the release leaves it there
+    def border(): return screen_rows()[1].index('│')
+    was = border()
+    mouse(0, was + 1, 2); mouse(32, was + 5, 2); mouse(32, was + 9, 2); drain(0.3)
+    wide = border()
+    mouse(32, was - 1, 2); mouse(0, was - 1, 2, True); drain(0.3)
+    checks['explorer: dragging its border widens and narrows it'] = (wide, border()) == (was + 8, was - 2)
+    checks['explorer: the status bar says the dragged width'] = f'explorer {was - 2} columns' in screen_rows()[-1]
+    mouse(0, was - 1, 2); mouse(32, was + 1, 2); mouse(0, was + 1, 2, True); drain(0.3)
     y = row_of('b.txt')
     mouse(0, 3, y + 1); mouse(0, 3, y + 1, True); drain(0.6)
     checks['line numbers: a click still selects an explorer row'] = 'b.txt' in screen_rows()[-1] and row_of('other file') >= 0

@@ -318,6 +318,8 @@ pub struct Viewer {
     explorer_shown: bool,
     explorer_focused: bool,
     explorer_width: Option<usize>,
+    /// The explorer's border is being dragged.
+    resizing: bool,
     /// The info strip under the tree (`m`), and what it has looked up.
     meta_shown: bool,
     meta_cache: HashMap<PathBuf, Result<Meta, String>>,
@@ -423,6 +425,7 @@ impl Viewer {
             explorer_shown: true,
             explorer_focused: false,
             explorer_width: None,
+            resizing: false,
             meta_shown: false,
             meta_cache: HashMap::new(),
             finder: None,
@@ -940,9 +943,10 @@ impl Viewer {
         self.notify_change(lead, short, &hunks, 3000, now);
     }
 
-    /// A prompt, an overlay, link hints, a partly typed number or a drag is in progress.
+    /// A prompt, an overlay, link hints, a partly typed number or a drag (of a selection or the
+    /// explorer's border) is in progress.
     fn interacting(&self) -> bool {
-        self.mode != Mode::Normal || !self.number_typed.is_empty() || self.dragging
+        self.mode != Mode::Normal || !self.number_typed.is_empty() || self.dragging || self.resizing
     }
 
     /// Show new content: diff it against what is on screen, lay out with the reading anchor
@@ -1120,6 +1124,9 @@ impl Viewer {
     fn set_mode(&mut self, mode: Mode) {
         if mode != Mode::Normal && self.dragging {
             self.clear_selection();
+        }
+        if mode != Mode::Normal {
+            self.resizing = false;
         }
         self.mode = mode;
     }
@@ -1468,10 +1475,21 @@ impl Viewer {
         let (row, screen_col) = (y.saturating_sub(1), x.saturating_sub(1));
         // A release always ends a drag, in any mode.
         if action == MouseAction::Release {
+            self.resizing = false;
             return self.release(now);
         }
         if self.mode != Mode::Normal {
             return Outcome::Ignore;
+        }
+        // The explorer's border. A press starts over: the last release may have been lost.
+        if action == MouseAction::Press {
+            self.resizing = self.on_explorer_border(row, screen_col);
+        }
+        if self.resizing {
+            return match action {
+                MouseAction::Drag => self.drag_border(screen_col, now),
+                _ => Outcome::Ignore,
+            };
         }
         // Columns of the document's pane: the explorer (browse mode) is to its left.
         if screen_col < self.explorer_edge() {
@@ -2688,6 +2706,73 @@ mod tests {
         assert_eq!(row[1].style, theme::STATUS_TAG);
         assert!(row[2].style.inverse);
         assert_eq!(row[3].style, surface);
+    }
+
+    fn mouse_at(v: &mut Viewer, action: MouseAction, x: u16, now: Instant) -> Outcome {
+        let key = Key::Mouse {
+            action,
+            button: 0,
+            x,
+            y: 3,
+            mods: Default::default(),
+        };
+        v.handle(&key, now)
+    }
+
+    /// 80 columns, the explorer 30 of them: its border is at x = 31.
+    fn browsing_viewer(name: &str) -> Viewer {
+        let (root, _git) = temp_repo(name);
+        let mut v = viewer(40);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        v
+    }
+
+    #[test]
+    fn dragging_the_explorer_border_sets_its_width_within_the_limits() {
+        use MouseAction::{Drag, Press, Release};
+        let now = Instant::now();
+        let mut v = browsing_viewer("border-drag");
+        assert_eq!(mouse_at(&mut v, Press, 31, now), Outcome::Ignore);
+        assert_eq!(mouse_at(&mut v, Drag, 41, now), Outcome::Paint);
+        assert_eq!(v.explorer_cols(), 40);
+        assert_eq!(mouse_at(&mut v, Drag, 41, now), Outcome::Ignore, "no move");
+        mouse_at(&mut v, Drag, 80, now);
+        assert_eq!(v.explorer_cols(), 49, "the document keeps 30 columns");
+        mouse_at(&mut v, Drag, 1, now);
+        assert_eq!(v.explorer_cols(), 12);
+        mouse_at(&mut v, Release, 1, now);
+        mouse_at(&mut v, Drag, 41, now);
+        assert_eq!(v.explorer_cols(), 12, "the release ended it");
+        assert!(v.selection.is_none());
+    }
+
+    #[test]
+    fn only_a_press_on_the_border_resizes_and_a_prompt_or_hiding_ends_it() {
+        use MouseAction::{Drag, Press, Release};
+        let now = Instant::now();
+        let mut v = browsing_viewer("border-other");
+        for x in [30, 32, 40] {
+            mouse_at(&mut v, Press, x, now);
+            mouse_at(&mut v, Drag, 20, now);
+            mouse_at(&mut v, Drag, 45, now);
+            mouse_at(&mut v, Release, 45, now);
+            assert_eq!(v.explorer_cols(), 30, "pressed at {x}");
+        }
+        // Help opened and closed with the button still down.
+        mouse_at(&mut v, Press, 31, now);
+        v.handle(&Key::named("?"), now);
+        v.handle(&Key::named("escape"), now);
+        mouse_at(&mut v, Drag, 41, now);
+        assert_eq!(v.explorer_cols(), 30);
+        mouse_at(&mut v, Release, 41, now);
+        // The explorer hidden and shown again under the drag.
+        mouse_at(&mut v, Press, 31, now);
+        v.handle(&Key::named("t"), now);
+        mouse_at(&mut v, Drag, 41, now);
+        v.handle(&Key::named("t"), now);
+        mouse_at(&mut v, Drag, 41, now);
+        assert_eq!(v.explorer_cols(), 30);
     }
 
     /// The commits job `b` queued: its generation.

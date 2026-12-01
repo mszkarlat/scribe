@@ -36,7 +36,7 @@ keys: j/k scroll, d/u or J/K half page, space or Ctrl-F/Ctrl-B page, g/G top/bot
       ? help, q quit; drag with the mouse to select and copy. Lines changed on disk are marked in the
       left margin until Esc
 explorer (browsing a folder): Tab moves the keys between it and the file (← in the file to it, → on a file back),
-      t hides or shows it;
+      t hides or shows it; < / > or dragging its border narrow or widen it;
       in it j/k move (showing each file), →/Enter/space open a folder (Enter or space again closes it), ← closes it or goes up,
       l picks a folder to browse (cd), h browses the folder above (cd ..), r reads
       the folders again, / n N search names in open folders; o finds a file anywhere in the folder

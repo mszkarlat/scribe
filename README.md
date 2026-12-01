@@ -69,7 +69,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 |---|---|
 | `Tab` | move the keys between the explorer and the file (a click does the same); `←` in the file moves them to the explorer, `→` on a file moves them back |
 | `t` | hide or show the explorer (hidden under 50 columns) |
-| `<` `>` | narrow or widen the explorer |
+| `<` `>`, drag the border | narrow or widen the explorer |
 | `o` `p` | find a file by name, or by path when the query holds a `/` (`docs/guide` finds `docs/guide.md`, `guide` alone does not list every file under `guide/`). The closest match comes first: exact, then start of the name, then shallowest path, so `src` lists `src` before `functions/src`. `o` searches git's files in a git repo, elsewhere every file outside the `skip-folders` (see Config file); `p` searches all files, ignored and skipped ones too. `Tab` in the box switches between the two. At most 200,000 |
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |

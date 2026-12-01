@@ -24,9 +24,9 @@ use crate::style::theme;
 
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
 
-/// The explorer takes a quarter of the window within these widths until `<` / `>` (or the config)
-/// set its width, within `MIN_WIDTH` and what leaves the document `DOCUMENT_MIN_COLS`. It hides
-/// below `EXPLORER_MIN_COLS`.
+/// The explorer takes a quarter of the window within these widths until `<` / `>`, a drag of its
+/// border (or the config) set its width, within `MIN_WIDTH` and what leaves the document
+/// `DOCUMENT_MIN_COLS`. It hides below `EXPLORER_MIN_COLS`.
 const AUTO_MIN: usize = 18;
 const AUTO_MAX: usize = 36;
 const MIN_WIDTH: usize = 12;
@@ -412,10 +412,35 @@ impl Viewer {
             };
             return self.say(&format!("explorer {current} columns, {edge}"), now);
         }
-        self.explorer_width = Some(next);
+        self.set_explorer_width(next, now)
+    }
+
+    fn set_explorer_width(&mut self, width: usize, now: Instant) -> Outcome {
+        self.explorer_width = Some(width);
         self.clear_selection();
         self.relayout(None);
-        self.say(&format!("explorer {next} columns"), now)
+        self.say(&format!("explorer {width} columns"), now)
+    }
+
+    /// Whether a screen cell is on the explorer's border.
+    pub(super) fn on_explorer_border(&self, row: usize, col: usize) -> bool {
+        let border = self.explorer_cols();
+        border > 0 && col == border && row < self.body_height()
+    }
+
+    /// The border is dragged to screen column `col`: it follows, as far as it goes.
+    pub(super) fn drag_border(&mut self, col: usize, now: Instant) -> Outcome {
+        let current = self.explorer_cols();
+        // Hidden, or the window got too narrow, under the drag.
+        if current == 0 {
+            self.resizing = false;
+            return Outcome::Ignore;
+        }
+        let next = self.clamp_explorer(col);
+        if next == current {
+            return Outcome::Ignore;
+        }
+        self.set_explorer_width(next, now)
     }
 
     /// Read the explorer's folders again (new and deleted files) and list every change again:
