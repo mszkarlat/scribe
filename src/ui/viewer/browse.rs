@@ -1022,16 +1022,14 @@ fn found_row(path: &str, folder: bool, icons: bool, selected: bool) -> Vec<Segme
         .collect()
 }
 
-/// What the commit box draws before row `i`: `●` on the marked end of a run, `│` on the rows
-/// between it and the selected end, nothing else.
+/// What the commit box draws before row `i`: with one end of a run marked, `●` on both ends (the
+/// marked row and the selected one, each included in the run) and `│` on the rows between them.
 fn range_marker(finder: &Finder, i: usize) -> &'static str {
-    let Some(mark) = finder.mark() else {
+    if finder.mark().is_none() {
         return " ";
-    };
-    if i == mark {
-        return "●";
     }
     match finder.picked_range() {
+        Some((newer, older)) if i == newer || i == older => "●",
         Some((newer, older)) if (newer..=older).contains(&i) => "│",
         _ => " ",
     }
@@ -1076,6 +1074,7 @@ fn fit_row(segs: Vec<Segment>, width: usize) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::explorer::test_repo::test_commit;
 
     fn text(segs: &[Segment]) -> String {
         segs.iter().map(|s| s.text.as_str()).collect()
@@ -1093,5 +1092,23 @@ mod tests {
             text(&found_row("src/main.rs", false, false, false)),
             " src/main.rs"
         );
+    }
+
+    #[test]
+    fn a_run_of_commits_has_a_dot_at_both_ends() {
+        let mut finder = Finder::new(FinderKind::Commit);
+        finder.set_commits(vec![
+            test_commit('a', "alpha"),
+            test_commit('b', "bravo"),
+            test_commit('c', "charlie"),
+        ]);
+        let markers =
+            |finder: &Finder| -> Vec<&str> { (0..4).map(|i| range_marker(finder, i)).collect() };
+        assert_eq!(markers(&finder), [" ", " ", " ", " "]);
+        finder.move_by(3);
+        finder.toggle_mark();
+        assert_eq!(markers(&finder), [" ", " ", " ", "●"]);
+        finder.move_by(-2);
+        assert_eq!(markers(&finder), [" ", "●", "│", "●"]);
     }
 }

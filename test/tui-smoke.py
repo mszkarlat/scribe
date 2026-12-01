@@ -1283,7 +1283,9 @@ if section('git'):
     key(b'b', 0.8)
     key(b'\x1b[B', 0.1); key(b'\x1b[B', 0.1); key(b' ', 0.2)
     checks['git: Space marks one end of a run'] = '●' in screen_rows()[row_of(' base')]
-    key(b'\x1b[A', 0.1); key(b'\r', 1.0)
+    key(b'\x1b[A', 0.2)
+    checks['git: both ends of a run show a dot'] = all('●' in screen_rows()[row_of(end)] for end in (' all', ' base')) and '●' not in screen_rows()[row_of('uncommitted changes')]
+    key(b'\r', 1.0)
     checks['git: a picked run lists what changed across it'] = row_of('README.md') >= 0 and row_of('doc.md') >= 0 and row_of('gone.md') < 0 and any(' to ' in r and picked() for r in screen_rows())
     key(b'a', 0.8)
     checks['git: a leaves it, the file read from disk again'] = row_of('README.md') >= 0 and not picked() and until(lambda: row_of('DISK-ONLY') >= 0)
