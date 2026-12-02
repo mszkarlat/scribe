@@ -975,7 +975,7 @@ impl Viewer {
             (FinderKind::Folder, true) => {
                 " ↑/↓ move  Enter browse it  Tab usual folders  Esc close"
             }
-            (FinderKind::File, false) => " ↑/↓ move  Enter open  Tab all files  Esc close",
+            (FinderKind::File, false) => " ↑/↓ move  Enter open  Tab also ignored  Esc close",
             (FinderKind::File, true) => " ↑/↓ move  Enter open  Tab usual files  Esc close",
         };
         rows.push(line(footer, &theme::HELP_BOX));

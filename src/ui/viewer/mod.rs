@@ -118,7 +118,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Tab", "move the keys between the explorer and the file"),
             ("t", "hide / show the explorer"),
             ("< >, drag border", "narrow / widen the explorer"),
-            ("o p", "find a file by name or path (p: all files)"),
+            ("o p", "find a file by name or path (p: also find ignored)"),
             ("s /", "search file contents (/ in the explorer)"),
             (
                 "→ Enter space",
