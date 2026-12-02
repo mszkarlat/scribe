@@ -61,8 +61,8 @@ const MARGIN: usize = 2;
 /// How long a status note shows by default.
 pub const NOTE_MS: u64 = 2000;
 
-/// One heading of the help and its keys, as (keys, what they do). A description is at most 49
-/// characters, so the box fits 80 columns.
+/// One heading of the help and its keys, as (keys, what they do). The widest key plus the longest
+/// description must keep the box within 80 columns (a test checks it).
 const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Move",
@@ -105,11 +105,27 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "{ }, mouse fwd/back",
                 "previous / next change (the current one on grey)",
             ),
-            ("r", "reload the file"),
+            ("r", "reload the file (explorer: the folders too)"),
             ("a", "folder: list every file (leaves c / d)"),
             ("c", "folder: list only the files changed in git"),
             ("d", "folder: as c, each file shown as a diff"),
             ("b", "folder: c / d for one commit or a run of them"),
+        ],
+    ),
+    (
+        "Folder",
+        &[
+            ("Tab", "move the keys between the explorer and the file"),
+            ("t", "hide / show the explorer"),
+            ("< >, drag border", "narrow / widen the explorer"),
+            ("o p", "find a file by name or path (p: all files)"),
+            ("s /", "search file contents (/ in the explorer)"),
+            (
+                "→ Enter space",
+                "explorer: open / close a folder, or enter a file",
+            ),
+            ("←", "explorer: close a folder, or go to its parent"),
+            ("l h", "explorer: cd into a folder below / cd .."),
         ],
     ),
     (
@@ -126,7 +142,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("?", "toggle this help"),
             (
                 "Esc",
-                "clear a number, selection, search, c / d, marks; close",
+                "clear a number, selection, search, c / d, marks, box",
             ),
             ("q Ctrl-C", "quit"),
         ],
@@ -3263,6 +3279,23 @@ mod tests {
                 .any(|r| row_text(r).contains("scroll one line"))
         );
         assert_eq!(v.handle(&Key::named("q"), now), Outcome::Quit);
+    }
+
+    #[test]
+    fn help_lists_the_folder_keys_and_fits_80_columns() {
+        let keys: Vec<&str> = HELP
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().map(|(k, _)| *k))
+            .collect();
+        for k in ["Tab", "t", "o p", "s /", "l h"] {
+            assert!(keys.contains(&k), "help lacks {k}");
+        }
+        let widest = help_rows()
+            .iter()
+            .map(|r| segments_width(r))
+            .max()
+            .unwrap_or(0);
+        assert!(widest + 2 <= 80, "help box is {} columns", widest + 2);
     }
 
     #[test]
