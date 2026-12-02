@@ -934,7 +934,7 @@ impl Viewer {
             (FinderKind::Folder, false) => " cd: ",
             (FinderKind::Folder, true) => " cd (all): ",
             (FinderKind::File, false) => " find: ",
-            (FinderKind::File, true) => " find (all): ",
+            (FinderKind::File, true) => " find (+ignored): ",
         };
         let room = inner
             .saturating_sub(text_width(label) + 1 + 1 + text_width(&count) + 2)

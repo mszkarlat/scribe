@@ -1399,12 +1399,12 @@ if section('command'):
     time.sleep(0.5)
     checks['o: outside git, a skipped folder is not searched'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\t', 1.0)
-    checks['o: Tab searches all files, the query kept'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
+    checks['o: Tab searches all files, the query kept'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\x1b', 0.3)
     key(b'p', 0.5)
     for c in b'SKIPPED': key(bytes([c]), 0.01)
     time.sleep(0.5)
-    checks['p: searches all files at once'] = row_of('find (all): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
+    checks['p: searches all files at once'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\t', 1.0)
     checks['p: Tab goes back to the usual files'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\x1b', 0.3)
