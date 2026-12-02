@@ -932,7 +932,7 @@ impl Viewer {
         let label = match (finder.kind, all) {
             (FinderKind::Commit, _) => " diff: ",
             (FinderKind::Folder, false) => " cd: ",
-            (FinderKind::Folder, true) => " cd (all): ",
+            (FinderKind::Folder, true) => " cd (+ignored): ",
             (FinderKind::File, false) => " find: ",
             (FinderKind::File, true) => " find (+ignored): ",
         };
@@ -971,7 +971,9 @@ impl Viewer {
         }
         let footer = match (finder.kind, all) {
             (FinderKind::Commit, _) => " ↑/↓ move  Space mark one end  Enter diff  Esc close",
-            (FinderKind::Folder, false) => " ↑/↓ move  Enter browse it  Tab all folders  Esc close",
+            (FinderKind::Folder, false) => {
+                " ↑/↓ move  Enter browse it  Tab also ignored  Esc close"
+            }
             (FinderKind::Folder, true) => {
                 " ↑/↓ move  Enter browse it  Tab usual folders  Esc close"
             }
