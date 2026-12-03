@@ -2745,6 +2745,17 @@ mod tests {
     }
 
     #[test]
+    fn the_explorer_is_40_columns_by_default_as_in_neovim() {
+        let (root, _git) = temp_repo("default-width");
+        let mut v = viewer(40);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), None);
+        assert_eq!(v.explorer_cols(), 40);
+        v.resize(60, 24);
+        assert_eq!(v.explorer_cols(), 29, "the document keeps 30 columns");
+    }
+
+    #[test]
     fn dragging_the_explorer_border_sets_its_width_within_the_limits() {
         use MouseAction::{Drag, Press, Release};
         let now = Instant::now();

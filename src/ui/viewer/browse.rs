@@ -24,11 +24,10 @@ use crate::style::theme;
 
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
 
-/// The explorer takes a quarter of the window within these widths until `<` / `>`, a drag of its
-/// border (or the config) set its width, within `MIN_WIDTH` and what leaves the document
-/// `DOCUMENT_MIN_COLS`. It hides below `EXPLORER_MIN_COLS`.
-const AUTO_MIN: usize = 18;
-const AUTO_MAX: usize = 36;
+/// The explorer is `DEFAULT_WIDTH` wide, as Neovim's snacks explorer is, until `<` / `>`, a drag
+/// of its border (or the config) set its width; always within `MIN_WIDTH` and what leaves the
+/// document `DOCUMENT_MIN_COLS`. It hides below `EXPLORER_MIN_COLS`.
+const DEFAULT_WIDTH: usize = 40;
 const MIN_WIDTH: usize = 12;
 const WIDTH_STEP: usize = 4;
 const EXPLORER_MIN_COLS: usize = 50;
@@ -42,10 +41,8 @@ impl Viewer {
         if self.explorer.is_none() || !self.explorer_shown || self.cols < EXPLORER_MIN_COLS {
             return 0;
         }
-        match self.explorer_width {
-            None => (self.cols / 4).clamp(AUTO_MIN, AUTO_MAX),
-            Some(w) => self.clamp_explorer(w),
-        }
+        let width = self.explorer_width.unwrap_or(DEFAULT_WIDTH);
+        self.clamp_explorer(width)
     }
 
     fn clamp_explorer(&self, width: usize) -> usize {

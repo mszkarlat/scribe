@@ -205,13 +205,25 @@ fn arrow_at(col: usize, width: usize) -> ExplorerAction {
     ExplorerAction::default()
 }
 
-/// Cells a row is indented by: 2 a level near the root, 1 a level deeper, so deep names keep room.
-pub fn indent_of(depth: usize) -> usize {
-    if depth <= 2 {
-        2 * depth
-    } else {
-        4 + (depth - 2)
+/// Each row's tree lines from its depth, as Neovim's snacks explorer draws them: per folder above
+/// it, `│ ` while that folder has entries further down, else blanks; then `├╴`, or `└╴` on the
+/// last entry of its folder. Two cells per level. One backward pass over all the rows, since a
+/// row's next sibling may be scrolled out of view.
+pub fn guides(depths: &[usize]) -> Vec<String> {
+    // `later[d]`: a row at depth d comes further down, before any row shallower than d.
+    let mut later: Vec<bool> = Vec::new();
+    let mut out: Vec<String> = vec![String::new(); depths.len()];
+    for (i, &depth) in depths.iter().enumerate().rev() {
+        later.resize(depth + 1, false);
+        let mut text = String::new();
+        for &more in &later[..depth] {
+            text.push_str(if more { "│ " } else { "  " });
+        }
+        text.push_str(if later[depth] { "├╴" } else { "└╴" });
+        out[i] = text;
+        later[depth] = true;
     }
+    out
 }
 
 /// The last `cells` cells of `segs`, never splitting a character.
@@ -1164,6 +1176,8 @@ impl Explorer {
         if self.shows_arrows() && height >= 3 {
             out.push(line(&arrows_row(width), &theme::EXPLORER_NOTE));
         }
+        let depths: Vec<usize> = self.tree.rows().iter().map(|r| r.depth).collect();
+        let lines = guides(&depths);
         let rows: Vec<TreeRow> = self
             .tree
             .rows()
@@ -1173,8 +1187,9 @@ impl Explorer {
             .cloned()
             .collect();
         for (k, r) in rows.iter().enumerate() {
-            let on_cursor = focused && self.scroll + k == self.cursor;
-            out.push(self.tree_row(r, width, on_cursor, shown));
+            let i = self.scroll + k;
+            let on_cursor = focused && i == self.cursor;
+            out.push(self.tree_row(r, &lines[i], width, on_cursor, shown));
         }
         while out.len() < height {
             out.push(vec![seg(" ".repeat(width), &Style::PLAIN)]);
@@ -1187,6 +1202,7 @@ impl Explorer {
     fn tree_row(
         &self,
         r: &TreeRow,
+        guide: &str,
         width: usize,
         on_cursor: bool,
         shown: Option<&Path>,
@@ -1196,7 +1212,6 @@ impl Explorer {
             (RowKind::Dir, false) => "▸ ",
             _ => "  ",
         };
-        let prefix = format!(" {}{arrow}", " ".repeat(indent_of(r.depth)));
         let shown_name = one_line(&r.name);
         let mut style = match r.kind {
             RowKind::Dir => theme::EXPLORER_DIR,
@@ -1242,7 +1257,16 @@ impl Explorer {
             tail.push(seg(format!(" {}", c.kind.letter()), &letter_style));
         }
         let cells = width.saturating_sub(segments_width(&tail));
-        let mut head = vec![seg(prefix, &style)];
+        let guide_style = if on_cursor {
+            &style
+        } else {
+            &theme::EXPLORER_GUIDE
+        };
+        let mut head = vec![
+            seg(" ", &style),
+            seg(guide, guide_style),
+            seg(arrow, &style),
+        ];
         if self.icons {
             head.push(self.icon_segment(r, &style, on_cursor));
         }

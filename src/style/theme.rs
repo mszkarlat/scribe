@@ -254,6 +254,8 @@ pub const EXPLORER_MODE_ON: Style = fg_bold(BRIGHT_BLUE);
 /// The first letter of a view that is off: its key.
 pub const EXPLORER_MODE_KEY: Style = BOLD;
 pub const EXPLORER_BORDER: Style = fg(BRIGHT_BLACK);
+/// The tree lines before each row (`│ ├╴ └╴`), grey like Neovim's.
+pub const EXPLORER_GUIDE: Style = fg(BRIGHT_BLACK);
 /// The finder's matches: the folder dim, the file name in the text's own colour.
 pub const FINDER_PATH: Style = fg(BRIGHT_BLACK);
 pub const FINDER_NAME: Style = Style::PLAIN;

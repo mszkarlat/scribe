@@ -104,7 +104,7 @@ const HIGHLIGHT_LAYOUT_EVERY: Duration = Duration::from_millis(100);
 
 pub struct ViewerOptions {
     pub mouse: bool,
-    /// Browse mode: Nerd Font icons in the explorer, and its width at start (None: a quarter).
+    /// Browse mode: Nerd Font icons in the explorer, and its width at start (None: 40).
     pub icons: bool,
     pub explorer_width: Option<usize>,
     /// Diagrams as images when the terminal shows them; text listings otherwise.

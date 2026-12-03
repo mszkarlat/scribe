@@ -9,7 +9,7 @@ use scribe::explorer::files::{
     FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, list_files, walk_files,
 };
 use scribe::explorer::finder::{FinderKind, Listed};
-use scribe::explorer::pane::{Explorer, ExplorerAction, Fetched, fit_name, indent_of};
+use scribe::explorer::pane::{Explorer, ExplorerAction, Fetched, fit_name, guides};
 use scribe::explorer::tree::{DirEntryInfo, DiskFs, FileTree, RowKind, TreeFs};
 use scribe::style::text::{Segment, Style, seg, text_width};
 
@@ -285,9 +285,17 @@ fn cuts_a_long_name_in_the_middle_keeping_its_extension() {
 }
 
 #[test]
-fn indents_two_cells_a_level_near_the_root_one_deeper() {
-    let indents: Vec<usize> = [0, 1, 2, 3, 5].into_iter().map(indent_of).collect();
-    assert_eq!(indents, [0, 2, 4, 5, 7]);
+fn draws_tree_lines_like_neovim() {
+    // docs/            ├╴
+    //   deep/          │ ├╴
+    //     x.sh         │ │ └╴   the last in deep/, under a folder with more after it
+    //   guide.md       │ └╴
+    // file.md          └╴
+    let lines = guides(&[0, 1, 2, 1, 0]);
+    assert_eq!(lines, ["├╴", "│ ├╴", "│ │ └╴", "│ └╴", "└╴"]);
+    // The next sibling counts when it is out of view: the rows are passed whole.
+    let lines = guides(&[0, 1, 1, 1, 1, 0]);
+    assert_eq!(lines[1], "│ ├╴");
 }
 
 #[test]

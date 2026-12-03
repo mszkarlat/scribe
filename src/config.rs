@@ -21,7 +21,7 @@ pub struct Config {
     pub icons: bool,
     /// The widest the document is laid out, in columns; None fills the pane.
     pub max_width: Option<usize>,
-    /// The explorer's width in columns at start; None: a quarter of the window.
+    /// The explorer's width in columns at start; None: 40, as Neovim's explorer.
     pub explorer_width: Option<usize>,
     /// Folder names the finder does not walk into outside a git repo (Tab in the finder lists them
     /// too).
@@ -106,7 +106,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# scribe's config. Every setting is optiona
 # wrap = true       # false: start in no-wrap mode (w still toggles it)
 # icons = true      # false: no file-type icons in the explorer (they need a Nerd Font; scribe --health shows one)
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
-# explorer-width = 30  # the explorer's width in columns at start (default: a quarter of the window); < and > change it
+# explorer-width = 30  # the explorer's width in columns at start (default: 40, as Neovim's explorer); < and > change it
 # skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
 #                   # folder names the finder (p, o, l) does not search outside a git repo; Tab in the finder searches all
 

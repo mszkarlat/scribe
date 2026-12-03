@@ -124,7 +124,7 @@ restore = true       # false: as --no-restore
 wrap = true          # false: start in no-wrap mode
 max-width = 100      # lay the document out at most this wide (piped too, unless --width)
 icons = true         # false: no file icons in the explorer (they need a Nerd Font)
-explorer-width = 30  # the explorer's width at start (default: a quarter of the window)
+explorer-width = 30  # the explorer's width at start (default: 40, as Neovim's explorer)
 skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
                      # folder names the finder (o, p, l) skips outside a git repo; Tab in it searches all
 
