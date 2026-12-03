@@ -1,6 +1,7 @@
 // Nerd Font icons for the explorer's rows (the `icons` setting): a glyph and its colour, picked
 // by exact name, then by extension. The glyphs need a Nerd Font in the terminal; without one they
-// are boxes.
+// are boxes. Colours are the terminal's bright palette (9-15), vivid like Neovim's devicons;
+// the grey ones (config, locks) are light grey (7).
 use super::tree::{RowKind, TreeRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,11 +13,11 @@ pub struct Icon {
 
 const FOLDER: Icon = Icon {
     glyph: "\u{e5ff}",
-    color: Some(4),
+    color: Some(12),
 };
 const FOLDER_OPEN: Icon = Icon {
     glyph: "\u{e5fe}",
-    color: Some(4),
+    color: Some(12),
 };
 const FILE: Icon = Icon {
     glyph: "\u{f0214}",
@@ -24,23 +25,23 @@ const FILE: Icon = Icon {
 };
 const ERROR: Icon = Icon {
     glyph: "\u{f071}",
-    color: Some(3),
+    color: Some(11),
 };
 const TS: Icon = Icon {
     glyph: "\u{e628}",
-    color: Some(4),
+    color: Some(12),
 };
 const JS: Icon = Icon {
     glyph: "\u{e60c}",
-    color: Some(3),
+    color: Some(11),
 };
 const REACT: Icon = Icon {
     glyph: "\u{e7ba}",
-    color: Some(6),
+    color: Some(14),
 };
 const JSON_ICON: Icon = Icon {
     glyph: "\u{e60b}",
-    color: Some(3),
+    color: Some(11),
 };
 const MARKDOWN: Icon = Icon {
     glyph: "\u{e609}",
@@ -48,51 +49,51 @@ const MARKDOWN: Icon = Icon {
 };
 const TEXT: Icon = Icon {
     glyph: "\u{f0219}",
-    color: Some(7),
+    color: Some(15),
 };
 const CONFIG: Icon = Icon {
     glyph: "\u{e615}",
-    color: Some(8),
+    color: Some(7),
 };
 const SHELL: Icon = Icon {
     glyph: "\u{e795}",
-    color: Some(2),
+    color: Some(10),
 };
 const IMAGE: Icon = Icon {
     glyph: "\u{e60d}",
-    color: Some(5),
+    color: Some(13),
 };
 const ARCHIVE: Icon = Icon {
     glyph: "\u{f410}",
-    color: Some(3),
+    color: Some(11),
 };
 const LOCK: Icon = Icon {
     glyph: "\u{f023}",
-    color: Some(8),
+    color: Some(7),
 };
 const GIT: Icon = Icon {
     glyph: "\u{e702}",
-    color: Some(1),
+    color: Some(9),
 };
 const DOCKER: Icon = Icon {
     glyph: "\u{e7b0}",
-    color: Some(4),
+    color: Some(12),
 };
 const NPM: Icon = Icon {
     glyph: "\u{e71e}",
-    color: Some(1),
+    color: Some(9),
 };
 const LICENSE: Icon = Icon {
     glyph: "\u{e60a}",
-    color: Some(3),
+    color: Some(11),
 };
 const MAKE: Icon = Icon {
     glyph: "\u{e779}",
-    color: Some(1),
+    color: Some(9),
 };
 const KEY: Icon = Icon {
     glyph: "\u{f084}",
-    color: Some(3),
+    color: Some(11),
 };
 
 /// Folders with their own glyph, as LazyVim's tree draws them.
@@ -100,7 +101,7 @@ fn folder_icon(name: &str) -> Option<Icon> {
     let icon = match name {
         ".git" => Icon {
             glyph: "\u{e5fb}",
-            color: Some(1),
+            color: Some(9),
         },
         ".github" => Icon {
             glyph: "\u{e5fd}",
@@ -108,11 +109,11 @@ fn folder_icon(name: &str) -> Option<Icon> {
         },
         "node_modules" => Icon {
             glyph: "\u{e5fa}",
-            color: Some(2),
+            color: Some(10),
         },
         ".config" => Icon {
             glyph: "\u{e5fc}",
-            color: Some(4),
+            color: Some(12),
         },
         _ => return None,
     };
@@ -171,11 +172,11 @@ fn extension_icon(name: &str) -> Option<Icon> {
         "cfg" => CONFIG,
         "yml" => Icon {
             glyph: "\u{e615}",
-            color: Some(5),
+            color: Some(13),
         },
         "yaml" => Icon {
             glyph: "\u{e615}",
-            color: Some(5),
+            color: Some(13),
         },
         "sh" => SHELL,
         "bash" => SHELL,
@@ -183,71 +184,71 @@ fn extension_icon(name: &str) -> Option<Icon> {
         "fish" => SHELL,
         "py" => Icon {
             glyph: "\u{e606}",
-            color: Some(3),
+            color: Some(11),
         },
         "rs" => Icon {
             glyph: "\u{e7a8}",
-            color: Some(1),
+            color: Some(9),
         },
         "go" => Icon {
             glyph: "\u{e627}",
-            color: Some(6),
+            color: Some(14),
         },
         "c" => Icon {
             glyph: "\u{e61e}",
-            color: Some(4),
+            color: Some(12),
         },
         "h" => Icon {
             glyph: "\u{e61e}",
-            color: Some(5),
+            color: Some(13),
         },
         "cpp" => Icon {
             glyph: "\u{e61d}",
-            color: Some(4),
+            color: Some(12),
         },
         "hpp" => Icon {
             glyph: "\u{e61d}",
-            color: Some(5),
+            color: Some(13),
         },
         "java" => Icon {
             glyph: "\u{e738}",
-            color: Some(1),
+            color: Some(9),
         },
         "rb" => Icon {
             glyph: "\u{e791}",
-            color: Some(1),
+            color: Some(9),
         },
         "php" => Icon {
             glyph: "\u{e608}",
-            color: Some(5),
+            color: Some(13),
         },
         "lua" => Icon {
             glyph: "\u{e620}",
-            color: Some(4),
+            color: Some(12),
         },
         "swift" => Icon {
             glyph: "\u{e755}",
-            color: Some(1),
+            color: Some(9),
         },
         "vim" => Icon {
             glyph: "\u{e62b}",
-            color: Some(2),
+            color: Some(10),
         },
         "sql" => Icon {
             glyph: "\u{e706}",
-            color: Some(7),
+            color: Some(15),
         },
         "html" => Icon {
             glyph: "\u{e60e}",
-            color: Some(1),
+            color: Some(9),
         },
         "css" => Icon {
             glyph: "\u{e749}",
-            color: Some(4),
+            color: Some(12),
         },
         "scss" => Icon {
             glyph: "\u{e603}",
-            color: Some(5),
+            color: Some(13),
         },
         "png" => IMAGE,
         "jpg" => IMAGE,
@@ -258,7 +259,7 @@ fn extension_icon(name: &str) -> Option<Icon> {
         "ico" => IMAGE,
         "pdf" => Icon {
             glyph: "\u{f1c1}",
-            color: Some(1),
+            color: Some(9),
         },
         "zip" => ARCHIVE,
         "tar" => ARCHIVE,
@@ -296,5 +297,21 @@ pub fn icon_for(row: &TreeRow) -> Icon {
         RowKind::Error => ERROR,
         RowKind::Dir => folder_icon_for(&row.name, row.open),
         RowKind::File => file_icon(&row.name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icons_use_the_bright_palette() {
+        let names = ["main.rs", "app.ts", "x.js", "a.tsx", "README.md", "x.py"];
+        for name in names {
+            let color = file_icon(name).color.expect("a coloured icon");
+            assert!(color >= 9, "{name} is drawn in {color}");
+        }
+        assert_eq!(folder_icon_for("src", false).color, Some(12));
+        assert_eq!(file_icon("Cargo.lock").color, Some(7));
     }
 }
