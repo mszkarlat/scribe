@@ -6,7 +6,7 @@
 // ends).
 use std::collections::HashSet;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -180,6 +180,48 @@ pub fn git_files(
         from: ListedFrom::Git,
         partial,
     }))
+}
+
+/// The largest git index (`.git/index`) whose files are listed before the find box asks: about
+/// 50,000 tracked files at the 94 to 139 bytes an entry takes in real repos. Past it a launch
+/// would scan the whole work tree and hold every path for a box perhaps never opened.
+pub const PREFETCH_INDEX_LIMIT: u64 = 6 * 1024 * 1024;
+
+/// The size of the git index of the work tree holding `root`, found from `root` upward without
+/// running git: `.git` is a folder, or in a linked worktree or submodule a file naming one
+/// (`gitdir: <path>`). A repo with nothing staged yet has no index: size 0.
+pub fn index_size(root: &Path) -> io::Result<u64> {
+    let dot_git = root
+        .ancestors()
+        .map(|folder| folder.join(GIT_STORE))
+        .find(|candidate| candidate.exists())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no .git above the folder"))?;
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git)?;
+        let named = gitdir_of(&text).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "a .git file without gitdir")
+        })?;
+        // A relative gitdir is relative to the folder holding the `.git` file.
+        match dot_git.parent() {
+            Some(folder) => folder.join(named),
+            None => PathBuf::from(named),
+        }
+    };
+    match std::fs::metadata(git_dir.join("index")) {
+        Ok(meta) => Ok(meta.len()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// The folder a `.git` file names: its `gitdir: <path>` line.
+fn gitdir_of(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
 }
 
 /// The three runs' outcome: stopped when the listing was; else, in order, the first run that

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use scribe::explorer::files::{
-    FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, list_files, walk_files,
+    FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, index_size, list_files, walk_files,
 };
 use scribe::explorer::finder::{FinderKind, Listed};
 use scribe::explorer::pane::{Explorer, ExplorerAction, Fetched, fit_name, guides};
@@ -583,6 +583,32 @@ fn greys_what_git_ignores_and_everything_under_an_ignored_folder() {
     assert!(
         row.iter()
             .any(|s| s.text.contains("node_modules") && s.style.dim && s.style.fg == Some(12))
+    );
+}
+
+#[test]
+fn the_git_index_is_found_from_any_folder_of_the_work_tree_without_git() {
+    let f = Fixture::new("index-size");
+    f.git_init();
+    assert_eq!(
+        index_size(&f.root).unwrap(),
+        0,
+        "nothing staged yet: no index"
+    );
+    git(&f.root, &["add", "."]);
+    let size = std::fs::metadata(f.path(".git/index")).unwrap().len();
+    assert!(size > 0);
+    assert_eq!(index_size(&f.root).unwrap(), size);
+    assert_eq!(index_size(&f.path("docs/deep")).unwrap(), size);
+    // A linked worktree or submodule: `.git` is a file naming the real folder, here relative.
+    let linked = f.path("docs/linked");
+    std::fs::create_dir(&linked).unwrap();
+    std::fs::write(linked.join(".git"), "gitdir: ../../.git\n").unwrap();
+    assert_eq!(index_size(&linked).unwrap(), size);
+    std::fs::write(linked.join(".git"), "not a pointer\n").unwrap();
+    assert!(
+        index_size(&linked).is_err(),
+        "a .git file naming nothing is an error"
     );
 }
 

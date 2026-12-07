@@ -25,7 +25,9 @@ use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
-use crate::explorer::files::{FILE_LIMIT, FileScope, git_files, ignored_paths, list_files};
+use crate::explorer::files::{
+    FILE_LIMIT, FileScope, PREFETCH_INDEX_LIMIT, git_files, ignored_paths, index_size, list_files,
+};
 use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
@@ -1173,6 +1175,13 @@ impl Session {
         };
         let events = self.events.clone();
         thread::spawn(move || {
+            // A repo past the limit, or one whose index cannot be found, is not prefetched: its
+            // box lists when opened, and shows git's error there if there is one.
+            let small = matches!(index_size(&root), Ok(size) if size <= PREFETCH_INDEX_LIMIT);
+            if !small {
+                let _ = events.send(Event::Prefetched(ticket, Ok(None)));
+                return;
+            }
             let result = match git_files(&root, FILE_LIMIT, &ticket.cancel) {
                 Ok(Some(list)) if !list.paths.is_empty() => {
                     Ok(Some(Listed::new(list, FinderKind::File)))
