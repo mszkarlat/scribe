@@ -125,22 +125,25 @@ pub fn git_files(
     limit: usize,
     cancel: &AtomicBool,
 ) -> Result<Option<FileList>, ListError> {
-    // `--stage` gives each entry's mode: "100644 <hash> 0\tpath".
-    let Some(staged) = run_git(root, &["ls-files", "-z", "--stage"], limit, cancel, &[0])? else {
+    // The three run side by side: the listing takes as long as the slowest (`--others`, which
+    // reads every folder), not all three one after another.
+    let (staged, deleted, others) = std::thread::scope(|scope| {
+        let ls = |args: &'static [&'static str]| {
+            scope.spawn(move || run_git(root, args, limit, cancel, &[0]))
+        };
+        // `--stage` gives each entry's mode: "100644 <hash> 0\tpath".
+        let staged = ls(&["ls-files", "-z", "--stage"]);
+        let deleted = ls(&["ls-files", "-z", "--deleted"]);
+        let others = ls(&["ls-files", "-z", "--others", "--exclude-standard"]);
+        (joined(staged), joined(deleted), joined(others))
+    });
+    let Some(staged) = staged? else {
         return Ok(None);
     };
-    let Some(deleted) = run_git(root, &["ls-files", "-z", "--deleted"], limit, cancel, &[0])?
-    else {
+    let Some(deleted) = deleted? else {
         return Ok(None);
     };
-    let Some(others) = run_git(
-        root,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-        limit,
-        cancel,
-        &[0],
-    )?
-    else {
+    let Some(others) = others? else {
         return Ok(None);
     };
     let gone: HashSet<&String> = deleted.entries.iter().collect();
@@ -174,6 +177,16 @@ pub fn git_files(
         from: ListedFrom::Git,
         partial,
     }))
+}
+
+/// A git run's result from its thread; a thread that panicked is a failed listing.
+fn joined(
+    handle: std::thread::ScopedJoinHandle<'_, Result<Option<GitRun>, ListError>>,
+) -> Result<Option<GitRun>, ListError> {
+    match handle.join() {
+        Ok(result) => result,
+        Err(_) => Err(ListError::Git("git ls-files: its thread panicked".into())),
+    }
 }
 
 /// What git ignores under `root`: paths relative to it, `/`-separated, a wholly ignored folder as
