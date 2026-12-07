@@ -28,7 +28,7 @@ use crate::term::input::WheelDir;
 use crate::ui::highlights::Asker;
 
 use super::finder_box::{Geometry, Split, draw_panes, finder_geometry};
-use super::{Mode, NOTE_MS, Outcome, Viewer, WHEEL_ROWS, one_line, place_box};
+use super::{MULTI_CLICK, Mode, NOTE_MS, Outcome, Viewer, WHEEL_ROWS, one_line, place_box};
 
 /// How long a background listing's failure stays on screen, as the run loop's git errors do.
 const ERROR_NOTE_MS: u64 = 4000;
@@ -940,6 +940,40 @@ impl Viewer {
             WheelDir::Up => self.scroll_preview(-WHEEL_ROWS),
             WheelDir::Left | WheelDir::Right => Outcome::Ignore,
         }
+    }
+
+    /// A click in the find box (0-based `col`, `row`): on a match, select it; on the selected
+    /// match again within `MULTI_CLICK`, open it as Enter does. Anywhere else, nothing.
+    pub(super) fn finder_click(&mut self, col: usize, row: usize, now: Instant) -> Outcome {
+        let visible = self.finder_visible();
+        let Some(pane_row) = self.finder_box().and_then(|g| g.list_row(col, row)) else {
+            return Outcome::Ignore;
+        };
+        // The prompt row is the pane's first, the footer its last after the matches.
+        if pane_row == 0 || pane_row > visible {
+            return Outcome::Ignore;
+        }
+        let Some(finder) = self.finder.as_mut() else {
+            return Outcome::Ignore;
+        };
+        // An error takes the first match's row, and there is no list to pick from.
+        if finder.error.is_some() {
+            return Outcome::Ignore;
+        }
+        let at = finder.scroll + pane_row - 1;
+        if at >= finder.matches.len() {
+            return Outcome::Ignore;
+        }
+        let again = self
+            .finder_click
+            .is_some_and(|(when, was)| was == at && now.duration_since(when) < MULTI_CLICK);
+        if again && finder.sel == at {
+            self.finder_click = None;
+            return self.pick_found();
+        }
+        finder.sel = at;
+        self.finder_click = Some((now, at));
+        Outcome::Paint
     }
 
     /// The matches shown at once: the list's pane less its prompt and footer rows.

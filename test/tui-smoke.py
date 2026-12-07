@@ -1150,7 +1150,12 @@ if section('browse'):
     resize(24, 80)
     drain(0.5)
     checks['find box: 80 x 24 lists without a preview'] = not any('┬' in r for r in screen_rows()) and row_of('long.md') >= 0 and row_of('SCROLL-') < 0
-    key(b'\x1b', 0.2)
+    # A double click on a match picks it: the box closes and the file opens. Sent in one write,
+    # so a slow runner still reads the two clicks as one double click.
+    r = row_of('long.md') + 1
+    click = b'\x1b[<0;10;%dM\x1b[<0;10;%dm' % (r, r)
+    os.write(fd, click + click); drain(0.5)
+    checks['find box: a double click opens the match'] = row_of('find:') < 0 and row_of('SCROLL-00') >= 0 and 'long.md' in screen_rows()[-1]
     checks['find box run: exit status 0'] = nav_quit()
 
     # The finder while files are written steadily, as by an agent at work: each change reads the

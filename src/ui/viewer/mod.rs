@@ -122,6 +122,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("< >, drag border", "narrow / widen the explorer"),
             ("o p", "find a file by name or path (p: also find ignored)"),
             ("Shift-↑ ↓, wheel", "find box: scroll the preview"),
+            (
+                "click, 2 clicks",
+                "find boxes (o p l b): select / pick a match",
+            ),
             ("s /", "search file contents (/ in the explorer)"),
             (
                 "→ Enter space",
@@ -322,6 +326,9 @@ pub struct Viewer {
     /// The pointer moved during the press: a release copies.
     dragged: bool,
     last_click: Option<Click>,
+    /// The find box's last click: when, and the match it selected (its place in the matches). A
+    /// second click on it within `MULTI_CLICK` opens it.
+    finder_click: Option<(Instant, usize)>,
     /// The source line of the last click: `e` opens there while it is on screen.
     click_source: Option<usize>,
     last_pointer: (usize, usize),
@@ -437,6 +444,7 @@ impl Viewer {
             dragging: false,
             dragged: false,
             last_click: None,
+            finder_click: None,
             click_source: None,
             last_pointer: (0, 0),
             edge: None,
@@ -1522,6 +1530,9 @@ impl Viewer {
         if action == MouseAction::Release {
             self.resizing = false;
             return self.release(now);
+        }
+        if self.mode == Mode::Finder && action == MouseAction::Press {
+            return self.finder_click(screen_col, row, now);
         }
         if self.mode != Mode::Normal {
             return Outcome::Ignore;
@@ -3150,6 +3161,61 @@ mod tests {
         assert!(shown("Para 59"), "the end is shown");
         assert!(!shown("Para 36"), "and not scrolled past");
         assert_eq!(v.mode, Mode::Finder, "the box stays open");
+    }
+
+    #[test]
+    fn a_click_selects_a_match_and_a_second_click_opens_it() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        let now = Instant::now();
+        let (root, _git) = temp_repo("finder-click");
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("o"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: vec!["a.md".into(), "b.md".into(), "c.md".into()],
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::File)),
+        );
+        v.frame(now);
+        // 80 × 24: the box from cell 2 and row 1, its list from cell 3 and row 2 (1-based x 4,
+        // y 3): the prompt, then the matches.
+        let press = |x: u16, y: u16| Key::Mouse {
+            action: MouseAction::Press,
+            button: 0,
+            x,
+            y,
+            mods: Default::default(),
+        };
+        let sel = |v: &Viewer| v.finder.as_ref().map(|f| f.sel);
+        assert_eq!(v.handle(&press(10, 3), now), Outcome::Ignore, "the prompt");
+        assert_eq!(v.handle(&press(3, 5), now), Outcome::Ignore, "the frame");
+        assert_eq!(
+            v.handle(&press(10, 9), now),
+            Outcome::Ignore,
+            "past the matches"
+        );
+        assert_eq!(v.handle(&press(10, 6), now), Outcome::Paint);
+        assert_eq!(sel(&v), Some(2), "c.md");
+        // A click on another match is a first click on it, even if quick.
+        v.handle(&press(10, 5), now);
+        assert_eq!(sel(&v), Some(1), "b.md");
+        // Too slow for a double click: selected again, not opened.
+        let later = now + MULTI_CLICK;
+        assert_eq!(v.handle(&press(10, 5), later), Outcome::Paint);
+        assert_eq!(v.mode, Mode::Finder);
+        let quick = later + Duration::from_millis(100);
+        assert_eq!(
+            v.handle(&press(10, 5), quick),
+            Outcome::Select(root.join("b.md"))
+        );
+        assert_eq!(v.mode, Mode::Normal, "the box closed");
+        assert!(v.finder.is_none());
     }
 
     #[test]

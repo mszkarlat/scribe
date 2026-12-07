@@ -60,6 +60,19 @@ impl Geometry {
         }
     }
 
+    /// The row of the list's pane (0-based, its prompt row first) under the body cell at `col`,
+    /// `row` (0-based); None outside the pane. Every split puts the list just inside the frame's
+    /// top-left corner.
+    pub fn list_row(&self, col: usize, row: usize) -> Option<usize> {
+        let (width, height) = self.list_size();
+        let (left, top) = (self.left + 1, self.top + 1);
+        let inside = (left..left + width).contains(&col) && (top..top + height).contains(&row);
+        if !inside {
+            return None;
+        }
+        Some(row - top)
+    }
+
     /// Whether the body cell at `col`, `row` (0-based) lies in the preview's pane.
     pub fn in_preview(&self, col: usize, row: usize) -> bool {
         let Some((width, height)) = self.preview_size() else {
@@ -330,6 +343,39 @@ mod tests {
         assert!(!stacked.in_preview(1, 4), "the divider");
         assert!(!stacked.in_preview(1, 3), "the list");
         assert!(!boxed(Split::ListOnly, 10, 9).in_preview(1, 5));
+    }
+
+    #[test]
+    fn the_list_pane_is_found_inside_the_frame_before_the_divider() {
+        // 12 × 6 at (2, 1): frame, 4 list cells, divider, 5 preview cells, frame.
+        let mut side = boxed(
+            Split::Side {
+                list: 4,
+                preview: 5,
+            },
+            12,
+            6,
+        );
+        side.left = 2;
+        side.top = 1;
+        assert_eq!(side.list_row(3, 2), Some(0), "the prompt row");
+        assert_eq!(side.list_row(6, 5), Some(3));
+        assert_eq!(side.list_row(7, 2), None, "the divider");
+        assert_eq!(side.list_row(2, 2), None, "the left edge");
+        assert_eq!(side.list_row(3, 1), None, "the top edge");
+        assert_eq!(side.list_row(3, 6), None, "the bottom edge");
+        // 10 × 9: frame, 3 list rows, divider, 3 preview rows, frame.
+        let stacked = boxed(
+            Split::Stacked {
+                list: 3,
+                preview: 3,
+            },
+            10,
+            9,
+        );
+        assert_eq!(stacked.list_row(8, 3), Some(2));
+        assert_eq!(stacked.list_row(1, 4), None, "the divider");
+        assert_eq!(boxed(Split::ListOnly, 10, 9).list_row(1, 7), Some(6));
     }
 
     #[test]
