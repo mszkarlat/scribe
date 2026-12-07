@@ -754,6 +754,46 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
 }
 
 #[test]
+fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
+    // Thirty folders at one depth: read on several threads, taken in name order.
+    let f = Fixture::new("wide-walk");
+    let root = f.path("wide");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("top.md"), "").unwrap();
+    let mut expected = vec!["top.md".to_string()];
+    let mut deep = Vec::new();
+    for i in 0..30 {
+        let folder = format!("d{i:02}");
+        std::fs::create_dir_all(root.join(format!("{folder}/sub"))).unwrap();
+        for name in ["a.md", "b.md", "sub/c.md"] {
+            std::fs::write(root.join(format!("{folder}/{name}")), "").unwrap();
+        }
+        expected.push(format!("{folder}/a.md"));
+        expected.push(format!("{folder}/b.md"));
+        deep.push(format!("{folder}/sub/c.md"));
+    }
+    expected.extend(deep);
+    let total = expected.len();
+    // Cut nowhere, in a depth's middle, at its end, and just past it.
+    for limit in [
+        0,
+        1,
+        2,
+        31,
+        total - 30,
+        total - 29,
+        total - 1,
+        total,
+        total + 1,
+    ] {
+        let list = walk_files(&root, limit, &[], &no_cancel()).unwrap();
+        let kept = limit.min(total);
+        assert_eq!(list.paths, expected[..kept], "limit {limit}");
+        assert_eq!(list.partial, limit < total, "limit {limit}");
+    }
+}
+
+#[test]
 fn in_d_the_banner_sums_the_lines_under_the_folder_on_the_cursor() {
     use scribe::explorer::status::{ChangeKind, ChangeList, ChangedFile, LineCount};
     let f = Fixture::new("folder-lines");

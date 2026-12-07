@@ -4,11 +4,11 @@
 // All files (Tab in the box): the folders walked, skipping only `.git`. Either way at most `limit`
 // files. The listings run on a thread; setting the `cancel` flag stops one (git is killed, a walk
 // ends).
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,7 +524,9 @@ fn run(
 }
 
 /// Breadth first, so a limit reached leaves out the deepest files rather than whole top folders.
-/// Folders named `.git` or in `skip` are not entered, at any depth.
+/// Folders named `.git` or in `skip` are not entered, at any depth. One depth at a time, its
+/// folders read on several threads (reading a folder is mostly waiting on the disk) and their
+/// files taken in folder order: the same list, in the same order, as reading them one by one.
 pub fn walk_files(
     root: &Path,
     limit: usize,
@@ -532,64 +534,163 @@ pub fn walk_files(
     cancel: &AtomicBool,
 ) -> Result<FileList, ListError> {
     let mut paths: Vec<String> = Vec::new();
-    let mut queue: VecDeque<String> = VecDeque::from([String::new()]);
-    while let Some(rel) = queue.pop_front() {
+    let mut level: Vec<String> = vec![String::new()];
+    while !level.is_empty() {
         check(cancel)?;
-        let entries = match std::fs::read_dir(root.join(&rel)) {
-            Ok(read) => read.collect::<io::Result<Vec<_>>>(),
-            Err(e) => Err(e),
-        };
-        let mut entries = match entries {
-            Ok(entries) => entries,
-            // The browsed folder itself unreadable or gone is a fault, reported in the box.
-            Err(e) if rel.is_empty() => return Err(ListError::Io(e)),
-            // A folder below it unreadable, or gone since its parent was read, has no files to
-            // find (the explorer shows why when it is opened).
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied
-                        | io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(ListError::Io(e)),
-        };
-        entries.sort_by_key(|e| e.file_name());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let path = if rel.is_empty() {
-                name.clone()
-            } else {
-                format!("{rel}/{name}")
-            };
-            let kind = e.file_type()?;
-            if kind.is_dir() {
-                if name != GIT_STORE && !skip.contains(&name) {
-                    queue.push_back(path);
+        let room = limit - paths.len();
+        let folders = read_level(root, &level, skip, room, cancel)?;
+        let mut next: Vec<String> = Vec::new();
+        // Folders past the last one read hold no file the limit leaves room for.
+        for folder in folders.into_iter().flatten() {
+            for file in folder.files {
+                if paths.len() >= limit {
+                    return Ok(FileList {
+                        paths,
+                        from: ListedFrom::Walk,
+                        partial: true,
+                    });
                 }
-                continue;
+                paths.push(file);
             }
-            // Regular files only: a symlink may point at a folder (and is not followed: it could
-            // loop), and a pipe or socket has nothing to read.
-            if !kind.is_file() {
-                continue;
-            }
-            if paths.len() >= limit {
-                return Ok(FileList {
-                    paths,
-                    from: ListedFrom::Walk,
-                    partial: true,
-                });
-            }
-            paths.push(path);
+            next.extend(folder.dirs);
         }
+        level = next;
     }
     Ok(FileList {
         paths,
         from: ListedFrom::Walk,
         partial: false,
     })
+}
+
+/// Most threads reading one depth's folders: past this many the disk, not the threads, sets
+/// the pace.
+const WALK_THREADS: usize = 8;
+
+/// One folder's entries, as relative paths in name order.
+struct Folder {
+    files: Vec<String>,
+    /// The folders below it to walk next.
+    dirs: Vec<String>,
+}
+
+/// The folders of one depth, each read once, in `level`'s order; None for one with nothing to
+/// list (unreadable, gone) or left unread. Reading stops past the folder whose files outnumber
+/// `room` (counting those before it): no file after it is listed, and one more marks the list
+/// partial.
+fn read_level(
+    root: &Path,
+    level: &[String],
+    skip: &[String],
+    room: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<Option<Folder>>, ListError> {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(WALK_THREADS)
+        .min(level.len());
+    if threads <= 1 {
+        let mut folders = Vec::new();
+        let mut found = 0;
+        for rel in level {
+            check(cancel)?;
+            let folder = read_folder(root, rel, skip)?;
+            found += folder.as_ref().map_or(0, |f| f.files.len());
+            folders.push(folder);
+            if found > room {
+                break;
+            }
+        }
+        return Ok(folders);
+    }
+    // Each thread takes the next folder in order, so those read are always the first ones.
+    let taken = AtomicUsize::new(0);
+    let found = AtomicUsize::new(0);
+    let read_some = || -> Result<Vec<(usize, Option<Folder>)>, ListError> {
+        let mut read = Vec::new();
+        loop {
+            check(cancel)?;
+            if found.load(Ordering::SeqCst) > room {
+                return Ok(read);
+            }
+            let i = taken.fetch_add(1, Ordering::SeqCst);
+            let Some(rel) = level.get(i) else {
+                return Ok(read);
+            };
+            let folder = read_folder(root, rel, skip)?;
+            let files = folder.as_ref().map_or(0, |f| f.files.len());
+            found.fetch_add(files, Ordering::SeqCst);
+            read.push((i, folder));
+        }
+    };
+    let results = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(read_some)).collect();
+        workers
+            .into_iter()
+            .map(|worker| match worker.join() {
+                Ok(result) => result,
+                Err(_) => Err(ListError::Io(io::Error::other("a walking thread panicked"))),
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut folders: Vec<Option<Folder>> = (0..level.len()).map(|_| None).collect();
+    for result in results {
+        for (i, folder) in result? {
+            folders[i] = folder;
+        }
+    }
+    Ok(folders)
+}
+
+/// The files and folders to walk in `rel`; None when it cannot be listed but its parent could
+/// (the explorer shows why when it is opened).
+fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>, ListError> {
+    let entries = match std::fs::read_dir(root.join(rel)) {
+        Ok(read) => read.collect::<io::Result<Vec<_>>>(),
+        Err(e) => Err(e),
+    };
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        // The browsed folder itself unreadable or gone is a fault, reported in the box.
+        Err(e) if rel.is_empty() => return Err(ListError::Io(e)),
+        // A folder below it unreadable, or gone since its parent was read, has no files to find.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::NotFound
+                    | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(ListError::Io(e)),
+    };
+    entries.sort_by_key(|e| e.file_name());
+    let mut folder = Folder {
+        files: Vec::new(),
+        dirs: Vec::new(),
+    };
+    for e in entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = if rel.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel}/{name}")
+        };
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            if name != GIT_STORE && !skip.contains(&name) {
+                folder.dirs.push(path);
+            }
+            continue;
+        }
+        // Regular files only: a symlink may point at a folder (and is not followed: it could
+        // loop), and a pipe or socket has nothing to read.
+        if kind.is_file() {
+            folder.files.push(path);
+        }
+    }
+    Ok(Some(folder))
 }
