@@ -10,6 +10,8 @@ use crate::document::{Block, Doc, Inline, Lines, parse_file};
 /// Files larger than this are not previewed until asked for (`r`): every preview lays the whole
 /// file out.
 pub const PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// The find box's preview reads files up to this size; past it, a notice with the size.
+pub const PREVIEW_BOX_MAX: u64 = 256 * 1024;
 /// A NUL in the first this-many characters marks a binary file, as git and grep decide.
 const SNIFF: usize = 8000;
 
@@ -79,6 +81,29 @@ pub fn from_source(
 /// Load `path` for the viewer; never fails. Only a regular file is opened and read (a device or
 /// FIFO is never opened); past `max_bytes` the file is not read at all.
 pub fn load_file(path: &Path, max_bytes: u64, known_extension: impl Fn(&str) -> bool) -> Loaded {
+    let large = |size| {
+        format!(
+            "large file ({}), not shown: press r to show it",
+            format_size(size)
+        )
+    };
+    load(path, max_bytes, large, known_extension)
+}
+
+/// Load `path` for the find box's preview, as `load_file` does, up to `PREVIEW_BOX_MAX`.
+pub fn preview_file(path: &Path, known_extension: impl Fn(&str) -> bool) -> Loaded {
+    let large = |size| format!("large file ({}), not previewed", format_size(size));
+    load(path, PREVIEW_BOX_MAX, large, known_extension)
+}
+
+/// A file read up to `max_bytes`, or the notice saying why not; `large` words the notice for a
+/// file past the limit.
+fn load(
+    path: &Path,
+    max_bytes: u64,
+    large: impl Fn(u64) -> String,
+    known_extension: impl Fn(&str) -> bool,
+) -> Loaded {
     let read = match read_regular(path, max_bytes) {
         Ok(read) => read,
         Err(e) => return read_failure(path, &e),
@@ -88,10 +113,7 @@ pub fn load_file(path: &Path, max_bytes: u64, known_extension: impl Fn(&str) -> 
         Regular::Special { .. } => {
             notice("not a regular file (a device, socket or pipe), not shown")
         }
-        Regular::Large { size } => notice(&format!(
-            "large file ({}), not shown: press r to show it",
-            format_size(size)
-        )),
+        Regular::Large { size } => notice(&large(size)),
         Regular::Text { source, size } => from_source(path, source, size, known_extension),
     }
 }
@@ -142,6 +164,12 @@ mod tests {
                 .contains("binary file (3 bytes)")
         );
         assert!(note_text(&load_file(&dir.join("README.md"), 4, none)).contains("large file"));
+        let big = dir.join("big.md");
+        std::fs::write(&big, "x".repeat(PREVIEW_BOX_MAX as usize + 1)).unwrap();
+        assert!(
+            note_text(&preview_file(&big, none)).contains("large file (256 KB), not previewed")
+        );
+        assert!(preview_file(&dir.join("README.md"), none).text);
         assert!(note_text(&load_file(&dir, PREVIEW_MAX_BYTES, none)).contains("a folder"));
         assert!(
             note_text(&load_file(&dir.join("gone.md"), PREVIEW_MAX_BYTES, none))

@@ -1,0 +1,99 @@
+// The preview thread: loads the file selected in the find box off the main thread, so moving
+// through the list never waits on a read or a parse. Requests queued while one loads are
+// skipped but for the newest: holding a key down loads the file it stops on, not each it passes.
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread;
+
+use crate::highlight::Highlighter;
+
+use super::load::{Loaded, preview_file};
+
+/// A file to load, numbered: the viewer keeps only the result of its newest request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub generation: u64,
+    pub path: PathBuf,
+}
+
+/// Start the thread; send it requests. `deliver` receives each load and returns false once
+/// nobody listens, which ends the thread, as does dropping the sender.
+pub fn spawn(
+    highlighter: Arc<Highlighter>,
+    deliver: impl Fn(Request, Loaded) -> bool + Send + 'static,
+) -> Sender<Request> {
+    let (tx, rx) = mpsc::channel::<Request>();
+    thread::spawn(move || {
+        while let Some(request) = next(&rx) {
+            let loaded = preview_file(&request.path, |ext| highlighter.knows_extension(ext));
+            if !deliver(request, loaded) {
+                return;
+            }
+        }
+    });
+    tx
+}
+
+/// The newest request, waiting for one when none is queued; None once the sender is gone and
+/// every request is taken.
+fn next(rx: &Receiver<Request>) -> Option<Request> {
+    let mut latest = rx.recv().ok()?;
+    loop {
+        match rx.try_recv() {
+            Ok(request) => latest = request,
+            Err(TryRecvError::Empty | TryRecvError::Disconnected) => return Some(latest),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(generation: u64) -> Request {
+        Request {
+            generation,
+            path: PathBuf::from(format!("{generation}.md")),
+        }
+    }
+
+    #[test]
+    fn requests_queued_meanwhile_are_skipped_but_for_the_newest() {
+        let (tx, rx) = mpsc::channel();
+        for generation in 1..=3 {
+            tx.send(request(generation)).unwrap();
+        }
+        assert_eq!(next(&rx), Some(request(3)));
+        tx.send(request(4)).unwrap();
+        drop(tx);
+        assert_eq!(
+            next(&rx),
+            Some(request(4)),
+            "the last one sent is still loaded"
+        );
+        assert_eq!(next(&rx), None);
+    }
+
+    #[test]
+    fn the_thread_loads_the_file_and_sends_it_back() {
+        let dir = std::env::temp_dir().join(format!("scribe-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+        let (back, got) = mpsc::channel();
+        let requests = spawn(Arc::new(Highlighter::new()), move |request, loaded| {
+            back.send((request, loaded)).is_ok()
+        });
+        let sent = Request {
+            generation: 7,
+            path: path.clone(),
+        };
+        requests.send(sent.clone()).unwrap();
+        let (request, loaded) = got.recv().unwrap();
+        assert_eq!(request, sent);
+        assert!(loaded.text);
+        assert_eq!(loaded.source, "fn main() {}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

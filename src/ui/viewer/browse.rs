@@ -13,7 +13,9 @@ use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::modes::{self, View};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
+use crate::explorer::preview::Request;
 use crate::explorer::status::Pathspec;
+use crate::explorer::watch::Stale;
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
 use crate::style::text::{
@@ -22,7 +24,7 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use super::finder_box::{Geometry, draw_panes, finder_geometry};
+use super::finder_box::{Geometry, Split, draw_panes, finder_geometry};
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line, place_box};
 
 /// How long a background listing's failure stays on screen, as the run loop's git errors do.
@@ -845,6 +847,48 @@ impl Viewer {
                 finder.growing = false;
             }
         }
+    }
+
+    /// For the run loop: the file to load for the preview, when the file box shows one and its
+    /// selection is not the file asked for last. With no preview pane, nothing is kept.
+    pub fn request_preview(&mut self) -> Option<Request> {
+        let shown = self
+            .finder_box()
+            .is_some_and(|g| !matches!(g.split, Split::ListOnly));
+        let selected = self
+            .finder
+            .as_ref()
+            .and_then(|f| f.selected())
+            .zip(self.explorer_root())
+            .map(|(rel, root)| root.join(rel));
+        let Some(path) = selected.filter(|_| shown) else {
+            self.finder_preview.clear();
+            return None;
+        };
+        self.finder_preview.want(&path)
+    }
+
+    /// The preview thread loaded a file: kept if it answers the newest request.
+    pub fn take_preview(&mut self, request: Request, loaded: Loaded) -> bool {
+        self.finder_preview.take(request, loaded)
+    }
+
+    /// The browsed folder changed on disk: the preview's file is loaded again when the folders
+    /// were read again (it may be gone) or its contents changed.
+    pub fn preview_stale(&mut self, stale: &Stale) {
+        let Some(root) = self.explorer_root() else {
+            return;
+        };
+        let changed = |path: &Path| {
+            let rel = path.strip_prefix(&root).ok().and_then(Path::to_str);
+            let covered = stale
+                .changes
+                .as_ref()
+                .zip(rel)
+                .is_some_and(|(changes, rel)| changes.covers(rel));
+            stale.tree || covered
+        };
+        self.finder_preview.forget(changed);
     }
 
     /// The open box over the body: the file box with room for a preview, the others list only.

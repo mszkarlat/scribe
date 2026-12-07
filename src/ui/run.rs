@@ -33,6 +33,7 @@ use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
+use crate::explorer::preview::{self, Request};
 use crate::explorer::status::{ChangeList, base_source, changed_files};
 use crate::explorer::watch::{Stale, TreeEvent, TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
@@ -97,6 +98,8 @@ enum Event {
     Tree(TreeEvent),
     /// A diagram render finished in the worker.
     Diagram(Finished),
+    /// The preview thread loaded the file selected in the find box.
+    Preview(Request, Loaded),
     /// The browsed folder's files in a scope, listed for the finder.
     Files(FileScope, Ticket, Result<Listed, String>),
     /// The files a walk for a scope has listed so far, while it goes on.
@@ -421,6 +424,8 @@ struct Session {
     skip_folders: Vec<String>,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
+    /// Browse mode: the preview thread, loading the find box's selected file.
+    previews: Option<Sender<Request>>,
     probe: Probe,
     probe_state: ProbeState,
     images: bool,
@@ -535,6 +540,12 @@ pub fn run_viewer(
         let events = tx.clone();
         watch_tree(move |event| events.send(Event::Tree(event)).is_ok())
     });
+    let previews = browsing.then(|| {
+        let events = tx.clone();
+        preview::spawn(highlighter.clone(), move |request, loaded| {
+            events.send(Event::Preview(request, loaded)).is_ok()
+        })
+    });
     let mut session = Session {
         terminal,
         screen,
@@ -549,6 +560,7 @@ pub fn run_viewer(
         tree_seen: 0,
         skip_folders: options.skip_folders.clone(),
         events: tx,
+        previews,
         probe: Probe::default(),
         probe_state: ProbeState::Done { late: None },
         images: options.images,
@@ -682,28 +694,14 @@ impl Session {
                     paint |= self.file_changed(event)
                 }
                 Ok(Event::Watch(..)) => {}
-                Ok(Event::Tree(TreeEvent::Stale(Stale {
-                    tree: true,
-                    changes,
-                }))) => {
-                    // As after a `!` command: the folders read again (and the changes in what
-                    // changed listed again), and the cursor's file shown if the one shown is gone.
-                    // An open finder's files are listed again, unless a listing is running: it
-                    // keeps running, and lists again once it lands.
-                    self.viewer.refresh_tree(changes);
-                    self.list_files();
-                    let outcome = self.viewer.sync_explorer();
-                    match self.act(outcome)? {
+                Ok(Event::Tree(TreeEvent::Stale(stale))) => {
+                    // The find box's preview is loaded again if its file may have changed.
+                    self.viewer.preview_stale(&stale);
+                    match self.tree_stale(stale)? {
                         Flow::Quit => return Ok(()),
                         Flow::Go { paint: p } => paint |= p,
                     }
                 }
-                // Only file contents (or git's record) changed: `c` / `d` list their changes again.
-                Ok(Event::Tree(TreeEvent::Stale(Stale {
-                    changes: Some(pathspec),
-                    ..
-                }))) => self.viewer.changes_stale(pathspec),
-                Ok(Event::Tree(TreeEvent::Stale(_))) => {}
                 Ok(Event::Tree(TreeEvent::Problem(message))) => {
                     self.viewer.notify(&message, 4000, Instant::now());
                     paint = true;
@@ -713,6 +711,9 @@ impl Session {
                         self.viewer.refresh();
                         paint = true;
                     }
+                }
+                Ok(Event::Preview(request, loaded)) => {
+                    paint |= self.viewer.take_preview(request, loaded);
                 }
                 Ok(Event::FilesSoFar(scope, ticket, listed)) => {
                     self.viewer.take_files_so_far(scope, &ticket, listed);
@@ -815,9 +816,42 @@ impl Session {
             }
             // Listings the viewer asked for meanwhile (`c`, `d`, a content search, a re-root).
             paint |= self.start_jobs();
+            self.request_preview();
             if paint {
                 self.paint(now)?;
             }
+        }
+    }
+
+    /// The browsed folder changed on disk. Names: as after a `!` command, the folders read again
+    /// (and the changes in what changed listed again), the cursor's file shown if the one shown
+    /// is gone, and an open finder's files listed again, unless a listing is running: it keeps
+    /// running, and lists again once it lands. Only contents (or git's record): `c` / `d` list
+    /// their changes again.
+    fn tree_stale(&mut self, stale: Stale) -> io::Result<Flow> {
+        if stale.tree {
+            self.viewer.refresh_tree(stale.changes);
+            self.list_files();
+            let outcome = self.viewer.sync_explorer();
+            return self.act(outcome);
+        }
+        if let Some(pathspec) = stale.changes {
+            self.viewer.changes_stale(pathspec);
+        }
+        Ok(Flow::Go { paint: false })
+    }
+
+    /// Hand the preview thread the find box's selected file, when it shows one not asked for yet.
+    fn request_preview(&mut self) {
+        let Some(previews) = self.previews.as_ref() else {
+            return;
+        };
+        let Some(request) = self.viewer.request_preview() else {
+            return;
+        };
+        if previews.send(request).is_err() {
+            // The thread is gone only after a panic, which ends the process.
+            self.previews = None;
         }
     }
 

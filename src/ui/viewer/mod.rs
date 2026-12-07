@@ -51,6 +51,7 @@ use crate::nav::command::{output_rows, prompt_status};
 mod browse;
 mod command;
 mod finder_box;
+mod finder_preview;
 mod git;
 
 pub use git::{CommittedFile, Job};
@@ -341,6 +342,8 @@ pub struct Viewer {
     meta_shown: bool,
     meta_cache: HashMap<PathBuf, Result<Meta, String>>,
     finder: Option<Finder>,
+    /// The file box's preview: the file asked for and the newest load kept.
+    finder_preview: finder_preview::FinderPreview,
     /// The terminal's background, for the explorer's darker tint.
     background: Option<String>,
     /// `d`'s row tints, from the terminal's background; None when it did not say.
@@ -446,6 +449,7 @@ impl Viewer {
             meta_shown: false,
             meta_cache: HashMap::new(),
             finder: None,
+            finder_preview: finder_preview::FinderPreview::default(),
             background: None,
             diff_tints: None,
             status_surface: None,
@@ -2952,6 +2956,55 @@ mod tests {
         let (again, ..) = v.request_files().expect("listed again");
         v.take_files_so_far(FileScope::Usual, &again, listed(&["a.md"]));
         assert_eq!(shown(&v), (Some(3), false));
+    }
+
+    #[test]
+    fn the_file_box_asks_for_its_selection_only_with_a_preview_pane() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::explorer::load::notice;
+        use crate::explorer::status::Pathspec;
+        use crate::explorer::watch::Stale;
+        use std::collections::BTreeSet;
+        let (root, _git) = temp_repo("preview-ask");
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("o"), Instant::now());
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: vec!["a.md".to_string(), "b.md".to_string()],
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::File)),
+        );
+        // 80 × 24: the list alone, so nothing is loaded.
+        assert!(v.request_preview().is_none());
+        v.resize(200, 50);
+        let first = v.request_preview().expect("the top match");
+        assert_eq!(first.path, root.join("a.md"));
+        assert!(v.request_preview().is_none(), "asked already");
+        v.handle(&Key::named("down"), Instant::now());
+        let second = v.request_preview().expect("the selection moved");
+        assert_eq!(second.path, root.join("b.md"));
+        assert!(!v.take_preview(first, notice("a")), "stale");
+        assert!(v.take_preview(second, notice("b")));
+        // Another file changed on disk: not asked again; this one: asked again.
+        let changed = |rel: &str| Stale {
+            tree: false,
+            changes: Some(Pathspec::Paths(BTreeSet::from([rel.to_string()]))),
+        };
+        v.preview_stale(&changed("a.md"));
+        assert!(v.request_preview().is_none());
+        v.preview_stale(&changed("b.md"));
+        assert_eq!(v.request_preview().map(|r| r.path), Some(root.join("b.md")));
+        // Closed: nothing asked for; reopened, the top match is asked for again.
+        v.handle(&Key::named("escape"), Instant::now());
+        assert!(v.request_preview().is_none());
+        v.handle(&Key::named("o"), Instant::now());
+        assert_eq!(v.request_preview().map(|r| r.path), Some(root.join("a.md")));
     }
 
     #[test]
