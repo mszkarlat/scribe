@@ -50,6 +50,8 @@ use crate::nav::command::{output_rows, prompt_status};
 
 mod browse;
 mod command;
+#[expect(dead_code, reason = "drawn from in the finder modal's next step")]
+mod finder_box;
 mod git;
 
 pub use git::{CommittedFile, Job};
