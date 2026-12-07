@@ -3,21 +3,13 @@
 // meanwhile, so a project cloned since turns up without a restart. Closing the box does not stop
 // a walk: on a home folder it can take seconds, and reopening would start it over. The walk itself is
 // `files::walk_repos`, run by the run loop; this holds only which walk is current and its result.
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 
-use crate::document::{Block, Doc, Lines};
-
-use super::files::git_files;
 use super::finder::Listed;
-use super::load::{Loaded, notice};
+use super::load::notice;
 use super::pane::{Ticket, is_current};
-
-/// Most files the preview asks git for: a bound on its time in a huge monorepo.
-const PREVIEW_FILES: usize = 20_000;
-/// Most rows the preview's tree shows; the rest are counted on its last row.
-const PREVIEW_ROWS: usize = 500;
+use super::preview::Content;
+use super::tree::{DiskFs, FileTree};
 
 #[derive(Debug, Default)]
 pub struct Projects {
@@ -78,90 +70,17 @@ impl Projects {
     }
 }
 
-/// The project box's preview of the project at `root`: its files as git lists them (tracked, and
-/// untracked ones it does not ignore) as an indented tree, folders first. Never fails: what goes
-/// wrong is a notice. Runs on the preview thread.
-pub fn preview_project(root: &Path) -> Loaded {
-    let listed = git_files(root, PREVIEW_FILES, &AtomicBool::new(false));
-    let list = match listed {
-        Ok(Some(list)) => list,
-        Ok(None) => return notice("not a git work tree"),
-        Err(e) => return notice(&format!("cannot list the files: {e}")),
-    };
-    if list.paths.is_empty() {
-        return notice("no files");
+/// The project box's preview of the project at `root`: its root folder as the explorer lists it
+/// (folders first, a chain of single folders one row), nothing opened and no git run, so it costs
+/// one folder read and a peek into each folder. An empty folder is a notice. Runs on the preview
+/// thread.
+pub fn preview_project(root: &Path) -> Content {
+    let mut tree = FileTree::new(root.to_path_buf(), Box::new(DiskFs));
+    let rows = tree.rows().to_vec();
+    if rows.is_empty() {
+        return Content::Doc(notice("empty folder"));
     }
-    let mut tree = project_tree(&list.paths, PREVIEW_ROWS);
-    if list.partial {
-        tree.push_str(&format!("… more than {PREVIEW_FILES} files\n"));
-    }
-    let rows = tree.lines().count();
-    let code = Block::Code {
-        lang: None,
-        value: tree.clone(),
-        bare: true,
-        lines: Lines {
-            start: 1,
-            end: rows,
-        },
-    };
-    Loaded {
-        doc: Doc { blocks: vec![code] },
-        source: tree,
-        text: false,
-    }
-}
-
-/// A folder of the preview's tree.
-#[derive(Debug, Default)]
-struct Node {
-    folders: BTreeMap<String, Node>,
-    files: Vec<String>,
-}
-
-/// `paths` (relative, `/`-separated) as an indented tree, two spaces a level, a folder's name
-/// ending in `/`; in each folder its folders first, then its files, each by name, case ignored. At
-/// most `max_rows` rows, the last of them counting those left out.
-fn project_tree(paths: &[String], max_rows: usize) -> String {
-    let mut root = Node::default();
-    for path in paths {
-        let mut node = &mut root;
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
-                node.files.push(part.to_string());
-                break;
-            }
-            node = node.folders.entry(part.to_string()).or_default();
-        }
-    }
-    let mut rows = Vec::new();
-    tree_rows(&root, 0, &mut rows);
-    if rows.len() > max_rows {
-        let kept = max_rows.saturating_sub(1);
-        let more = rows.len() - kept;
-        rows.truncate(kept);
-        rows.push(format!("… {more} more"));
-    }
-    let mut text = rows.join("\n");
-    text.push('\n');
-    text
-}
-
-/// The rows of `node`'s folders (each followed by its own) and files, at `depth`.
-fn tree_rows(node: &Node, depth: usize, rows: &mut Vec<String>) {
-    let indent = "  ".repeat(depth);
-    let mut folders: Vec<(&String, &Node)> = node.folders.iter().collect();
-    folders.sort_by_key(|(name, _)| name.to_lowercase());
-    for (name, folder) in folders {
-        rows.push(format!("{indent}{name}/"));
-        tree_rows(folder, depth + 1, rows);
-    }
-    let mut files: Vec<&String> = node.files.iter().collect();
-    files.sort_by_key(|name| name.to_lowercase());
-    for name in files {
-        rows.push(format!("{indent}{name}"));
-    }
+    Content::Tree(rows)
 }
 
 #[cfg(test)]
@@ -169,6 +88,7 @@ mod tests {
     use super::*;
     use crate::explorer::files::{FileList, ListedFrom};
     use crate::explorer::finder::FinderKind;
+    use crate::explorer::tree::RowKind;
 
     fn listed(paths: &[&str]) -> Listed {
         let list = FileList {
@@ -203,47 +123,32 @@ mod tests {
         );
     }
 
-    fn paths(list: &[&str]) -> Vec<String> {
-        list.iter().map(|p| p.to_string()).collect()
-    }
-
     #[test]
-    fn the_tree_puts_folders_first_and_ignores_case() {
-        let files = paths(&[
-            "README.md",
-            "src/main.rs",
-            "src/ui/run.rs",
-            "build.rs",
-            "Docs/a.md",
-        ]);
-        assert_eq!(
-            project_tree(&files, 100),
-            "Docs/\n  a.md\nsrc/\n  ui/\n    run.rs\n  main.rs\nbuild.rs\nREADME.md\n"
-        );
-    }
-
-    #[test]
-    fn the_tree_counts_the_rows_left_out_on_its_last_row() {
-        let files = paths(&["a", "b", "c", "d"]);
-        assert_eq!(project_tree(&files, 3), "a\nb\n… 2 more\n");
-        assert_eq!(project_tree(&files, 4), "a\nb\nc\nd\n");
-    }
-
-    #[test]
-    fn the_preview_lists_a_projects_files_and_says_when_it_is_not_one() {
-        let (root, git) = crate::explorer::test_repo::temp_repo("project-preview");
-        assert_eq!(preview_project(&root), notice("not a git work tree"));
-        git(&["init", "-q"]);
-        assert_eq!(preview_project(&root), notice("no files"));
+    fn the_preview_lists_the_root_as_the_explorer_does() {
+        let (root, _) = crate::explorer::test_repo::temp_repo("project-preview");
+        assert_eq!(preview_project(&root), Content::Doc(notice("empty folder")));
+        std::fs::create_dir_all(root.join("docs/guide")).unwrap();
+        std::fs::write(root.join("docs/guide/a.md"), "").unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src/lib.rs"), "").unwrap();
         std::fs::write(root.join("README.md"), "").unwrap();
-        std::fs::write(root.join(".gitignore"), "out/\n").unwrap();
-        std::fs::create_dir_all(root.join("out")).unwrap();
-        std::fs::write(root.join("out/x"), "").unwrap();
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        let Content::Tree(rows) = preview_project(&root) else {
+            panic!("a folder's rows");
+        };
+        let shown: Vec<(&str, RowKind, bool)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.kind, r.open))
+            .collect();
         assert_eq!(
-            preview_project(&root).source,
-            "src/\n  lib.rs\n.gitignore\nREADME.md\n"
+            shown,
+            vec![
+                ("docs/guide", RowKind::Dir, false),
+                ("src", RowKind::Dir, false),
+                (".gitignore", RowKind::File, false),
+                ("README.md", RowKind::File, false),
+            ],
+            "folders first, a chain joined, nothing opened"
         );
         std::fs::remove_dir_all(&root).unwrap();
     }

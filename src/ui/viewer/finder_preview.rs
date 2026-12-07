@@ -1,12 +1,13 @@
 // The find box's preview, as the viewer keeps it: which file was last asked for, the newest load
-// that answered, and its rows at the pane's width. Loading is the run loop's (on the preview
+// that answered, and its rows at the pane's width (a project's folder rows are drawn as they are,
+// with nothing to lay out). Loading is the run loop's (on the preview
 // thread); a load that lands after a newer request was made is dropped, so a slow file never
 // replaces the one selected since. Laying out is the viewer's, done once per file and width.
 use std::path::{Path, PathBuf};
 
 use crate::document::Doc;
-use crate::explorer::load::Loaded;
-use crate::explorer::preview::{Request, Shows};
+use crate::explorer::preview::{Content, Request, Shows};
+use crate::explorer::tree::TreeRow;
 use crate::layout::Line;
 
 #[derive(Debug, Default)]
@@ -16,8 +17,8 @@ pub struct FinderPreview {
     /// The file the latest request is for; None once forgotten, so it is asked for again.
     asked: Option<PathBuf>,
     /// The newest load kept, shown until the next one lands.
-    shown: Option<(PathBuf, Loaded)>,
-    /// The shown file laid out, and the width it was laid out at; None until (laid out again).
+    shown: Option<(PathBuf, Content)>,
+    /// The shown document laid out, and the width it was laid out at; None until (laid out again).
     rows: Option<(usize, Vec<Line>)>,
     /// The first of the rows shown: 0 for a file newly shown, kept when the same file is loaded
     /// again after a change.
@@ -57,14 +58,14 @@ impl FinderPreview {
     }
 
     /// A load landed: kept when it answers the latest request (true), else dropped.
-    pub fn take(&mut self, request: Request, loaded: Loaded) -> bool {
+    pub fn take(&mut self, request: Request, content: Content) -> bool {
         if request.generation != self.generation || self.asked.is_none() {
             return false;
         }
         if self.shown() != Some(request.path.as_path()) {
             self.top = 0;
         }
-        self.shown = Some((request.path, loaded));
+        self.shown = Some((request.path, content));
         self.rows = None;
         true
     }
@@ -74,11 +75,26 @@ impl FinderPreview {
         self.shown.as_ref().map(|(path, _)| path.as_path())
     }
 
-    /// The shown file's document, when it has no rows at `width` yet: it is to be laid out.
+    /// The shown document, when it has no rows at `width` yet: it is to be laid out.
     pub fn to_lay_out(&self, width: usize) -> Option<&Doc> {
-        let (_, loaded) = self.shown.as_ref()?;
+        let Some((_, Content::Doc(loaded))) = &self.shown else {
+            return None;
+        };
         let current = self.rows.as_ref().is_some_and(|(w, _)| *w == width);
         (!current).then_some(&loaded.doc)
+    }
+
+    /// The shown folder's rows, when a project's folder is shown.
+    pub fn tree(&self) -> Option<&[TreeRow]> {
+        match &self.shown {
+            Some((_, Content::Tree(rows))) => Some(rows),
+            _ => None,
+        }
+    }
+
+    /// How many rows the shown preview has: the folder's, else the document's as laid out.
+    pub fn len(&self) -> usize {
+        self.tree().map_or(self.rows().len(), <[TreeRow]>::len)
     }
 
     /// The shown file's rows, laid out at `width`.
@@ -113,7 +129,11 @@ impl FinderPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::explorer::load::notice;
+    use crate::explorer::load;
+
+    fn notice(message: &str) -> Content {
+        Content::Doc(load::notice(message))
+    }
 
     #[test]
     fn a_file_is_asked_for_once_and_a_stale_load_is_dropped() {

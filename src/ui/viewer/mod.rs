@@ -3103,6 +3103,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::notice;
+        use crate::explorer::preview::Content;
         use crate::explorer::status::Pathspec;
         use crate::explorer::watch::Stale;
         use std::collections::BTreeSet;
@@ -3129,8 +3130,8 @@ mod tests {
         v.handle(&Key::named("down"), Instant::now());
         let second = v.request_preview().expect("the selection moved");
         assert_eq!(second.path, root.join("b.md"));
-        assert!(!v.take_preview(first, notice("a")), "stale");
-        assert!(v.take_preview(second, notice("b")));
+        assert!(!v.take_preview(first, Content::Doc(notice("a"))), "stale");
+        assert!(v.take_preview(second, Content::Doc(notice("b"))));
         // Another file changed on disk: not asked again; this one: asked again.
         let changed = |rel: &str| Stale {
             tree: false,
@@ -3152,6 +3153,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::from_source;
+        use crate::explorer::preview::Content;
         let (root, _git) = temp_repo("preview-drawn");
         let mut v = browsed_with_ignored(&root, None);
         v.resize(200, 50);
@@ -3171,7 +3173,8 @@ mod tests {
         let path = request.path.clone();
         let source = format!("A paragraph long enough to wrap: {}\n", "word ".repeat(40));
         let bytes = source.len() as u64;
-        assert!(v.take_preview(request, from_source(&path, source, bytes, |_| false)));
+        let loaded = from_source(&path, source, bytes, |_| false);
+        assert!(v.take_preview(request, Content::Doc(loaded)));
         // Highlighting progressed: the refresh lays the preview out, not the next draw.
         v.refresh();
         assert!(
@@ -3207,6 +3210,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::from_source;
+        use crate::explorer::preview::Content;
         use crate::term::input::Mods;
         let now = Instant::now();
         let (root, _git) = temp_repo("preview-scroll");
@@ -3229,7 +3233,8 @@ mod tests {
         // Paragraphs a blank row apart, under the layout's own blank first row.
         let source: String = (0..60).map(|i| format!("Para {i:02}\n\n")).collect();
         let bytes = source.len() as u64;
-        assert!(v.take_preview(request, from_source(&path, source, bytes, |_| false)));
+        let loaded = from_source(&path, source, bytes, |_| false);
+        assert!(v.take_preview(request, Content::Doc(loaded)));
         // 200 × 50: the preview pane from cell 81, its heading on row 2, the file from row 3.
         let first_para = |v: &mut Viewer| -> String {
             let body = v.frame(now).body;
@@ -3491,9 +3496,10 @@ mod tests {
         use crate::explorer::files::{FileList, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::preview::Shows;
+        use crate::explorer::projects::preview_project;
         let (root, _git) = temp_repo("project-box");
         let project = root.join("code/app");
-        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(project.join("src")).unwrap();
         std::fs::write(project.join("README.md"), "# App\n").unwrap();
         let now = Instant::now();
         let mut v = browsed_with_ignored(&root, None);
@@ -3532,6 +3538,12 @@ mod tests {
             (request.path.clone(), request.shows),
             (project.clone(), Shows::Project)
         );
+        assert!(v.take_preview(request, preview_project(&project)));
+        assert!(
+            shown(&mut v, "▸ src"),
+            "the root drawn as the explorer draws it"
+        );
+        assert!(shown(&mut v, "  README.md"));
         v.handle(&Key::named("enter"), now);
         assert_eq!(v.explorer_root(), Some(project.clone()));
         assert_eq!(v.mode, Mode::Normal);

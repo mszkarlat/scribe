@@ -1,4 +1,4 @@
-// The preview thread: loads the file (or, in the project box, the project's file tree) selected
+// The preview thread: loads the file (or, in the project box, the project's root folder) selected
 // in the find box off the main thread, so moving through the list never waits on a read, a parse
 // or git. Requests queued while one loads are skipped but for the newest: holding a key down
 // loads the file it stops on, not each it passes.
@@ -11,14 +11,23 @@ use crate::highlight::Highlighter;
 
 use super::load::{Loaded, preview_file};
 use super::projects::preview_project;
+use super::tree::TreeRow;
 
 /// What a preview shows of its path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shows {
     /// The file, laid out as it would open.
     File,
-    /// The project's files, as a tree.
+    /// The project's root folder, as the explorer lists it.
     Project,
+}
+
+/// What the thread sends back: a document to lay out, or a folder's rows to draw as the explorer
+/// does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Doc(Loaded),
+    Tree(Vec<TreeRow>),
 }
 
 /// A path to load, numbered: the viewer keeps only the result of its newest request.
@@ -33,16 +42,18 @@ pub struct Request {
 /// nobody listens, which ends the thread, as does dropping the sender.
 pub fn spawn(
     highlighter: Arc<Highlighter>,
-    deliver: impl Fn(Request, Loaded) -> bool + Send + 'static,
+    deliver: impl Fn(Request, Content) -> bool + Send + 'static,
 ) -> Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
         while let Some(request) = next(&rx) {
-            let loaded = match request.shows {
-                Shows::File => preview_file(&request.path, |ext| highlighter.knows_extension(ext)),
+            let content = match request.shows {
+                Shows::File => Content::Doc(preview_file(&request.path, |ext| {
+                    highlighter.knows_extension(ext)
+                })),
                 Shows::Project => preview_project(&request.path),
             };
-            if !deliver(request, loaded) {
+            if !deliver(request, content) {
                 return;
             }
         }
@@ -107,8 +118,11 @@ mod tests {
             shows: Shows::File,
         };
         requests.send(sent.clone()).unwrap();
-        let (request, loaded) = got.recv().unwrap();
+        let (request, content) = got.recv().unwrap();
         assert_eq!(request, sent);
+        let Content::Doc(loaded) = content else {
+            panic!("a file is a document");
+        };
         assert!(loaded.text);
         assert_eq!(loaded.source, "fn main() {}\n");
         std::fs::remove_dir_all(&dir).unwrap();

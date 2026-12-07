@@ -33,7 +33,7 @@ use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
-use crate::explorer::preview::{self, Request};
+use crate::explorer::preview::{self, Content, Request};
 use crate::explorer::status::{ChangeList, base_source, changed_files};
 use crate::explorer::watch::{Stale, TreeEvent, TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
@@ -99,7 +99,7 @@ enum Event {
     /// A diagram render finished in the worker.
     Diagram(Finished),
     /// The preview thread loaded the file selected in the find box.
-    Preview(Request, Loaded),
+    Preview(Request, Content),
     /// The browsed folder's files in a scope, listed for the finder.
     Files(FileScope, Ticket, Result<Listed, String>),
     /// The files a walk for a scope has listed so far, while it goes on.
@@ -552,8 +552,8 @@ pub fn run_viewer(
     });
     let previews = browsing.then(|| {
         let events = tx.clone();
-        preview::spawn(highlighter.clone(), move |request, loaded| {
-            events.send(Event::Preview(request, loaded)).is_ok()
+        preview::spawn(highlighter.clone(), move |request, content| {
+            events.send(Event::Preview(request, content)).is_ok()
         })
     });
     let mut session = Session {
@@ -724,8 +724,8 @@ impl Session {
                         paint = true;
                     }
                 }
-                Ok(Event::Preview(request, loaded)) => {
-                    paint |= self.viewer.take_preview(request, loaded);
+                Ok(Event::Preview(request, content)) => {
+                    paint |= self.viewer.take_preview(request, content);
                 }
                 Ok(Event::FilesSoFar(scope, ticket, listed)) => {
                     self.viewer.take_files_so_far(scope, &ticket, listed);

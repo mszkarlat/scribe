@@ -1166,7 +1166,7 @@ if section('browse'):
     checks['find box run: exit status 0'] = nav_quit()
 
     # The project box: the git projects under project-roots, deep ones too, the selected one's
-    # files previewed as a tree; Enter browses it, its README shown.
+    # root previewed as the explorer draws it; Enter browses it, its README shown.
     proots = os.path.join(tmpdir, 'proots')
     papp = os.path.join(proots, 'a', 'b', 'c', 'd', 'e', 'f', 'deep-app')
     os.makedirs(os.path.join(papp, 'src'))
@@ -1181,7 +1181,7 @@ if section('browse'):
     key(b'p', 0.3)
     listed = until(lambda: row_of('1/1 projects') >= 0)
     checks['project box: p lists a deep git project'] = listed and row_of('deep-app') >= 0 and row_of('project:') >= 0
-    checks['project box: the preview shows its files as a tree'] = until(lambda: previewed('src/')) and previewed('  main.rs') and previewed('README.md')
+    checks['project box: the preview shows its root as the explorer does'] = until(lambda: any('▸' in p and p.rstrip().endswith('src') for p in preview_pane())) and previewed('README.md') and not previewed('main.rs')
     key(b'\r', 0.5)
     checks['project box: Enter browses the project at its README'] = 'browsing deep-app/' in screen_rows()[-1] and row_of('DEEP-APP-README') >= 0
     checks['project box run: exit status 0'] = nav_quit()

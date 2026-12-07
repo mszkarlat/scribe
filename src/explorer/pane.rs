@@ -261,6 +261,69 @@ fn last_cells(segs: &[Segment], cells: usize) -> Vec<Segment> {
     out
 }
 
+/// A tree row's own look, before any mark of the explorer's (ignored, changed, shown, cursor):
+/// folders blue, dotfiles dim, error rows red.
+pub fn row_style(r: &TreeRow) -> Style {
+    match r.kind {
+        RowKind::Dir => theme::EXPLORER_DIR,
+        RowKind::Error => theme::EXPLORER_ERROR,
+        RowKind::File if r.name.starts_with('.') => theme::EXPLORER_HIDDEN,
+        RowKind::File => Style::PLAIN,
+    }
+}
+
+/// A tree row exactly `cells` wide, in `style`: a space, the `guide`, a folder's `▸` / `▾`, the
+/// icon (with `icons`), and the name, cut in the middle when too wide (a file's extension kept).
+/// Drawn by the explorer and by the project box's preview.
+pub fn row_cells(
+    r: &TreeRow,
+    guide: &str,
+    style: &Style,
+    icons: bool,
+    on_cursor: bool,
+    cells: usize,
+) -> Vec<Segment> {
+    let arrow = match (r.kind, r.open) {
+        (RowKind::Dir, true) => "▾ ",
+        (RowKind::Dir, false) => "▸ ",
+        _ => "  ",
+    };
+    let guide_style = if on_cursor {
+        style
+    } else {
+        &theme::EXPLORER_GUIDE
+    };
+    let mut head = vec![seg(" ", style), seg(guide, guide_style), seg(arrow, style)];
+    if icons {
+        head.push(icon_segment(r, style, on_cursor));
+    }
+    let room = cells.saturating_sub(segments_width(&head));
+    let name = one_line(&r.name);
+    let keep_end = if r.kind == RowKind::File {
+        extension_cells(&name)
+    } else {
+        0
+    };
+    head.extend(fit_name(&[seg(name, style)], room, keep_end, style));
+    marked_line(head, style, cells)
+}
+
+/// A row's icon and the space after it, in the icon's colour unless under the cursor.
+fn icon_segment(row: &TreeRow, style: &Style, on_cursor: bool) -> Segment {
+    let icon = icon_for(row);
+    let text = format!("{} ", icon.glyph);
+    match icon.color {
+        Some(color) if !on_cursor => seg(
+            text,
+            &Style {
+                fg: Some(color),
+                ..style.clone()
+            },
+        ),
+        _ => seg(text, style),
+    }
+}
+
 /// A name's segments in at most `width` cells. Too wide, it is cut in the middle with '…', so its
 /// end stays: at least `keep_end` cells (a file's extension) and two fifths of the room, the start
 /// taking the rest. Too narrow for that, it is cut at the end.
@@ -1246,18 +1309,7 @@ impl Explorer {
         on_cursor: bool,
         shown: Option<&Path>,
     ) -> Vec<Segment> {
-        let arrow = match (r.kind, r.open) {
-            (RowKind::Dir, true) => "▾ ",
-            (RowKind::Dir, false) => "▸ ",
-            _ => "  ",
-        };
-        let shown_name = one_line(&r.name);
-        let mut style = match r.kind {
-            RowKind::Dir => theme::EXPLORER_DIR,
-            RowKind::Error => theme::EXPLORER_ERROR,
-            RowKind::File if r.name.starts_with('.') => theme::EXPLORER_HIDDEN,
-            RowKind::File => Style::PLAIN,
-        };
+        let mut style = row_style(r);
         if r.kind != RowKind::Error && self.is_ignored(&r.path) {
             style = style.merge(&theme::EXPLORER_IGNORED);
         }
@@ -1296,27 +1348,7 @@ impl Explorer {
             tail.push(seg(format!(" {}", c.kind.letter()), &letter_style));
         }
         let cells = width.saturating_sub(segments_width(&tail));
-        let guide_style = if on_cursor {
-            &style
-        } else {
-            &theme::EXPLORER_GUIDE
-        };
-        let mut head = vec![
-            seg(" ", &style),
-            seg(guide, guide_style),
-            seg(arrow, &style),
-        ];
-        if self.icons {
-            head.push(self.icon_segment(r, &style, on_cursor));
-        }
-        let room = cells.saturating_sub(segments_width(&head));
-        let keep_end = if r.kind == RowKind::File {
-            extension_cells(&shown_name)
-        } else {
-            0
-        };
-        head.extend(fit_name(&[seg(shown_name, &style)], room, keep_end, &style));
-        let mut row = marked_line(head, &style, cells);
+        let mut row = row_cells(r, guide, &style, self.icons, on_cursor, cells);
         row.extend(tail);
         row
     }
@@ -1372,24 +1404,6 @@ impl Explorer {
             (true, None) => DIFF_LABEL.to_string(),
             (false, Some(span)) => format!("Changed in {span}, whole file (c)"),
             (false, None) => "Changed, whole file (c)".to_string(),
-        }
-    }
-
-    /// A row's icon and the space after it, in the icon's colour (dim with a dim row), the name
-    /// staying in the row's style. On the cursor it takes the cursor's style: a colour inverted
-    /// would paint the cell, not the glyph.
-    fn icon_segment(&self, row: &TreeRow, style: &Style, on_cursor: bool) -> Segment {
-        let icon = icon_for(row);
-        let text = format!("{} ", icon.glyph);
-        match icon.color {
-            Some(color) if !on_cursor => seg(
-                text,
-                &Style {
-                    fg: Some(color),
-                    ..style.clone()
-                },
-            ),
-            _ => seg(text, style),
         }
     }
 }

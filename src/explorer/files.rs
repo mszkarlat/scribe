@@ -152,22 +152,7 @@ pub fn git_files(
         return Ok(None);
     };
     let gone: HashSet<&String> = deleted.entries.iter().collect();
-    let mut paths: Vec<String> = Vec::new();
-    for entry in &staged.entries {
-        let path = entry
-            .split_once('\t')
-            .map(|(_, p)| p)
-            .unwrap_or(entry)
-            .to_string();
-        if entry.starts_with(GITLINK_MODE) || gone.contains(&path) || !is_inside(&path) {
-            continue;
-        }
-        // A file in a merge conflict is listed once per stage, one after another.
-        if paths.last() == Some(&path) {
-            continue;
-        }
-        paths.push(path);
-    }
+    let mut paths = staged_paths(&staged.entries, &gone);
     // A nested repo is listed as its folder, with a trailing slash.
     paths.extend(
         others
@@ -182,6 +167,28 @@ pub fn git_files(
         from: ListedFrom::Git,
         partial,
     }))
+}
+
+/// The files of `ls-files --stage` lines ("100644 <hash> 0\tpath"), each once, in git's order:
+/// submodules, the paths in `gone` and any not inside the work tree left out.
+fn staged_paths(entries: &[String], gone: &HashSet<&String>) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for entry in entries {
+        let path = entry
+            .split_once('\t')
+            .map(|(_, p)| p)
+            .unwrap_or(entry)
+            .to_string();
+        if entry.starts_with(GITLINK_MODE) || gone.contains(&path) || !is_inside(&path) {
+            continue;
+        }
+        // A file in a merge conflict is listed once per stage, one after another.
+        if paths.last() == Some(&path) {
+            continue;
+        }
+        paths.push(path);
+    }
+    paths
 }
 
 /// The largest git index (`.git/index`) whose files are listed before the find box asks: about

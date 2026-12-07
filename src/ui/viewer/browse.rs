@@ -12,8 +12,8 @@ use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::modes::{self, View};
-use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
-use crate::explorer::preview::{Request, Shows};
+use crate::explorer::pane::{Explorer, ExplorerAction, Fetched, Ticket, row_cells, row_style};
+use crate::explorer::preview::{Content, Request, Shows};
 use crate::explorer::status::Pathspec;
 use crate::explorer::watch::Stale;
 use crate::highlight::worker::BlockKey;
@@ -1033,9 +1033,10 @@ impl Viewer {
         Some((self.explorer_root()?.join(rel), Shows::File))
     }
 
-    /// The preview thread loaded a file: kept if it answers the newest request.
-    pub fn take_preview(&mut self, request: Request, loaded: Loaded) -> bool {
-        self.finder_preview.take(request, loaded)
+    /// The preview thread loaded a file or a project's folder: kept if it answers the newest
+    /// request.
+    pub fn take_preview(&mut self, request: Request, content: Content) -> bool {
+        self.finder_preview.take(request, content)
     }
 
     /// The browsed folder changed on disk: the preview's file is loaded again when the folders
@@ -1080,7 +1081,7 @@ impl Viewer {
             return Outcome::Ignore;
         };
         let room = height.saturating_sub(1);
-        let max = self.finder_preview.rows().len().saturating_sub(room);
+        let max = self.finder_preview.len().saturating_sub(room);
         self.finder_preview.scroll(delta, max);
         Outcome::Paint
     }
@@ -1172,7 +1173,8 @@ impl Viewer {
     }
 
     /// The preview pane's rows: the file's path (dim), then the file's top, laid out at the
-    /// pane's width. Empty until the first load lands.
+    /// pane's width, or a project's folder drawn as the explorer draws it. Empty until the first
+    /// load lands.
     fn preview_rows(&mut self, width: usize, height: usize) -> Vec<Vec<Segment>> {
         self.lay_out_preview(width);
         let Some(path) = self.finder_preview.shown() else {
@@ -1195,14 +1197,21 @@ impl Viewer {
         let room = width.saturating_sub(2 * PREVIEW_MARGIN).max(1);
         let heading = format!("{}{}", " ".repeat(PREVIEW_MARGIN), fit_tail(&name, room));
         let mut rows = vec![vec![seg(heading, &theme::FINDER_PATH)]];
-        let lines = self.finder_preview.rows();
         let room = height.saturating_sub(1);
+        let len = self.finder_preview.len();
         // A narrower pane has fewer rows than were scrolled through: the last ones shown.
-        let top = self
-            .finder_preview
-            .top()
-            .min(lines.len().saturating_sub(room));
-        let end = (top + room).min(lines.len());
+        let top = self.finder_preview.top().min(len.saturating_sub(room));
+        let end = (top + room).min(len);
+        if let Some(tree) = self.finder_preview.tree() {
+            let icons = self.explorer.as_ref().is_some_and(Explorer::icons);
+            rows.extend(
+                tree[top..end]
+                    .iter()
+                    .map(|r| row_cells(r, "", &row_style(r), icons, false, width)),
+            );
+            return rows;
+        }
+        let lines = self.finder_preview.rows();
         rows.extend(lines[top..end].iter().map(|line| line.segs.clone()));
         rows
     }
