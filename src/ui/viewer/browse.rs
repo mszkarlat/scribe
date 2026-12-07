@@ -740,6 +740,19 @@ impl Viewer {
         Some((explorer.request_files(scope)?, root, scope, kind))
     }
 
+    /// For the run loop: a ticket for listing a git work tree's usual files before the find box
+    /// asks, so it opens filled. Only the first list for the folder: a stale one is listed again
+    /// when the box opens (shown meanwhile), so files written steadily do not keep git running.
+    /// Outside git none: walking a big folder costs seconds for a box perhaps never opened.
+    pub fn request_prefetch(&mut self) -> Option<(Ticket, PathBuf)> {
+        let explorer = self.explorer.as_mut()?;
+        if !explorer.in_git() || explorer.files(FileScope::Usual).is_some() {
+            return None;
+        }
+        let root = explorer.root().to_path_buf();
+        Some((explorer.request_files(FileScope::Usual)?, root))
+    }
+
     /// For the run loop: the listing held, when the open box needs it prepared for its kind (`o`
     /// after `l`, say), and a ticket for doing so.
     pub fn request_search(&mut self) -> Option<(Ticket, FileScope, FinderKind, Listed)> {

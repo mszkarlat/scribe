@@ -26,7 +26,7 @@ use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
 use crate::explorer::files::{FILE_LIMIT, FileScope, ignored_paths, list_files};
-use crate::explorer::finder::Listed;
+use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
@@ -697,6 +697,8 @@ impl Session {
                             Instant::now(),
                         );
                     }
+                    // Now known to be a git work tree or not: list its files ahead of the box.
+                    self.prefetch_files();
                     paint = true;
                 }
                 Ok(Event::Changes(ticket, result)) => {
@@ -1144,6 +1146,19 @@ impl Session {
         let Some((ticket, root, scope, kind)) = self.viewer.request_files() else {
             return;
         };
+        self.spawn_listing(ticket, root, scope, kind);
+    }
+
+    /// List a git work tree's usual files for the find box before it is opened.
+    fn prefetch_files(&mut self) {
+        let Some((ticket, root)) = self.viewer.request_prefetch() else {
+            return;
+        };
+        self.spawn_listing(ticket, root, FileScope::Usual, FinderKind::File);
+    }
+
+    /// List `root`'s files in `scope`, prepared for the box of `kind`, on a thread.
+    fn spawn_listing(&self, ticket: Ticket, root: PathBuf, scope: FileScope, kind: FinderKind) {
         let events = self.events.clone();
         let skip = self.skip_folders.clone();
         thread::spawn(move || {

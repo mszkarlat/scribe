@@ -337,7 +337,8 @@ pub struct Explorer {
     grep_hits: Option<GrepHits>,
     grep_ticket: Option<Ticket>,
     /// The files under the root for the find-a-file box, one listing per scope: each listed the
-    /// first time the box asks for it, again after `refresh`.
+    /// first time the box asks for it (the usual files of a git work tree as soon as git's ignored
+    /// paths land, before it asks), again after `refresh`.
     usual_files: FileListing,
     all_files: FileListing,
     /// What git ignores under the root (relative paths), drawn dim.

@@ -2813,6 +2813,65 @@ mod tests {
             .expect("b lists the commits")
     }
 
+    /// Browse `root` and answer the ignored-paths lookup with `found` (None: not a work tree).
+    fn browsed_with_ignored(root: &std::path::Path, found: Option<HashSet<String>>) -> Viewer {
+        use crate::explorer::pane::Explorer;
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.to_path_buf(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        // As the run loop does when browsing starts.
+        v.queue_ignored();
+        let ticket = v
+            .take_jobs()
+            .into_iter()
+            .find_map(|job| match job {
+                git::Job::Ignored { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+            .expect("the lookup is queued");
+        v.take_ignored(&ticket, Ok(found)).expect("taken");
+        v
+    }
+
+    #[test]
+    fn a_work_trees_files_are_listed_before_the_find_box_opens() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        let (root, _git) = temp_repo("prefetch");
+        let mut v = browsed_with_ignored(&root, Some(HashSet::new()));
+        let (ticket, listed_root) = v.request_prefetch().expect("a work tree is prefetched");
+        assert_eq!(listed_root, root);
+        assert!(v.request_prefetch().is_none(), "one listing at a time");
+        // The box opened while it runs waits for it, and is filled when it lands.
+        v.handle(&Key::named("o"), Instant::now());
+        assert!(
+            v.request_files().is_none(),
+            "the prefetch is the box's listing"
+        );
+        let files = FileList {
+            paths: vec!["a.md".to_string(), "b.md".to_string()],
+            from: ListedFrom::Git,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(files, FinderKind::File)),
+        );
+        let shown = v.finder.as_ref().and_then(|f| f.list());
+        assert_eq!(shown.map(|l| l.paths.len()), Some(2));
+        // Held, even stale: the box lists it again when opened, the prefetch never does.
+        v.refresh_tree(None);
+        assert!(v.request_prefetch().is_none());
+    }
+
+    #[test]
+    fn a_folder_outside_git_is_not_prefetched() {
+        let (root, _git) = temp_repo("no-prefetch");
+        let mut v = browsed_with_ignored(&root, None);
+        assert!(v.request_prefetch().is_none());
+    }
+
     #[test]
     fn a_change_on_disk_during_a_file_listing_lets_it_land_then_lists_again() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
