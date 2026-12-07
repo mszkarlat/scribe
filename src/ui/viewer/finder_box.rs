@@ -1,5 +1,8 @@
-// The finder's modal (`o` / `p`, `l`, `b`): where it sits over the body and how it is split
-// between the list and the preview. Pure: sizes in, sizes out; drawing is the viewer's.
+// The finder's modal (`o` / `p`, `l`, `b`): where it sits over the body, how it is split between
+// the list and the preview, and its frame drawn round the two. Pure: sizes and rows in, framed
+// rows out; laying them over the body is the viewer's.
+use crate::style::text::{Segment, Style, pad_right, seg, truncate_segments};
+use crate::style::theme;
 
 /// Cells left clear on each side of the box, and rows above and below it.
 const MARGIN_COLS: usize = 2;
@@ -34,6 +37,18 @@ pub struct Geometry {
     pub width: usize,
     pub height: usize,
     pub split: Split,
+}
+
+impl Geometry {
+    /// The list's pane inside the frame: cells across, rows down.
+    pub fn list_size(&self) -> (usize, usize) {
+        let (inner_w, inner_h) = (self.width - 2, self.height - 2);
+        match self.split {
+            Split::Side { list, .. } => (list, inner_h),
+            Split::Stacked { list, .. } => (inner_w, list),
+            Split::ListOnly => (inner_w, inner_h),
+        }
+    }
 }
 
 /// The box for a body of `cols` × `height` cells. `preview` is false for the boxes that have
@@ -85,6 +100,79 @@ fn share(inner: usize) -> (usize, usize) {
     let room = inner - 1;
     let list = room * LIST_SHARE / 100;
     (list, room - list)
+}
+
+/// The whole box, `height` rows of `width` cells: the frame (blue), `list` in its pane and
+/// `preview` in its own, the divider between them. Rows past a pane's height are left out, a
+/// pane's missing rows are blank, and a row too wide for its pane is cut.
+pub fn draw_panes(
+    geometry: &Geometry,
+    list: &[Vec<Segment>],
+    preview: &[Vec<Segment>],
+) -> Vec<Vec<Segment>> {
+    let border = &theme::FINDER_BORDER;
+    let inner_w = geometry.width - 2;
+    let inner_h = geometry.height - 2;
+    let (list_w, list_h) = geometry.list_size();
+    let mut rows = Vec::with_capacity(geometry.height);
+    match geometry.split {
+        Split::Side {
+            list: lw,
+            preview: pw,
+        } => {
+            rows.push(vec![seg(
+                format!("╭{}┬{}╮", "─".repeat(lw), "─".repeat(pw)),
+                border,
+            )]);
+            for r in 0..inner_h {
+                let mut line = vec![seg("│", border)];
+                line.extend(pane_row(list.get(r), lw));
+                line.push(seg("│", border));
+                line.extend(pane_row(preview.get(r), pw));
+                line.push(seg("│", border));
+                rows.push(line);
+            }
+            rows.push(vec![seg(
+                format!("╰{}┴{}╯", "─".repeat(lw), "─".repeat(pw)),
+                border,
+            )]);
+        }
+        Split::Stacked {
+            list: lh,
+            preview: ph,
+        } => {
+            rows.push(vec![seg(format!("╭{}╮", "─".repeat(inner_w)), border)]);
+            rows.extend((0..lh).map(|r| framed(list.get(r), inner_w)));
+            rows.push(vec![seg(format!("├{}┤", "─".repeat(inner_w)), border)]);
+            rows.extend((0..ph).map(|r| framed(preview.get(r), inner_w)));
+            rows.push(vec![seg(format!("╰{}╯", "─".repeat(inner_w)), border)]);
+        }
+        Split::ListOnly => {
+            rows.push(vec![seg(format!("╭{}╮", "─".repeat(list_w)), border)]);
+            rows.extend((0..list_h).map(|r| framed(list.get(r), list_w)));
+            rows.push(vec![seg(format!("╰{}╯", "─".repeat(list_w)), border)]);
+        }
+    }
+    rows
+}
+
+/// One pane's row between two frame edges.
+fn framed(row: Option<&Vec<Segment>>, width: usize) -> Vec<Segment> {
+    let border = &theme::FINDER_BORDER;
+    let mut line = vec![seg("│", border)];
+    line.extend(pane_row(row, width));
+    line.push(seg("│", border));
+    line
+}
+
+/// A pane's row exactly `width` cells: cut if wider, padded with plain cells if narrower, blank
+/// if missing.
+fn pane_row(row: Option<&Vec<Segment>>, width: usize) -> Vec<Segment> {
+    let segs = match row {
+        Some(segs) => truncate_segments(segs, width),
+        None => Vec::new(),
+    };
+    pad_right(segs, width, &Style::PLAIN)
 }
 
 #[cfg(test)]
@@ -167,5 +255,119 @@ mod tests {
         assert_eq!(finder_geometry(3, 20, true), None);
         assert_eq!(finder_geometry(80, 2, true), None);
         assert!(finder_geometry(4, 3, true).is_some());
+    }
+
+    fn text(row: &[Segment]) -> String {
+        row.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    fn rows(texts: &[&str]) -> Vec<Vec<Segment>> {
+        texts.iter().map(|t| vec![seg(*t, &Style::PLAIN)]).collect()
+    }
+
+    fn boxed(split: Split, width: usize, height: usize) -> Geometry {
+        Geometry {
+            left: 0,
+            top: 0,
+            width,
+            height,
+            split,
+        }
+    }
+
+    #[test]
+    fn each_split_gives_the_list_its_pane() {
+        let side = boxed(
+            Split::Side {
+                list: 4,
+                preview: 5,
+            },
+            12,
+            6,
+        );
+        assert_eq!(side.list_size(), (4, 4));
+        let stacked = boxed(
+            Split::Stacked {
+                list: 2,
+                preview: 3,
+            },
+            10,
+            8,
+        );
+        assert_eq!(stacked.list_size(), (8, 2));
+        let alone = boxed(Split::ListOnly, 10, 5);
+        assert_eq!(alone.list_size(), (8, 3));
+    }
+
+    #[test]
+    fn side_by_side_draws_a_divider_through_the_box() {
+        let g = boxed(
+            Split::Side {
+                list: 4,
+                preview: 5,
+            },
+            12,
+            5,
+        );
+        let drawn = draw_panes(&g, &rows(&["ab", "toolong"]), &rows(&["x"]));
+        let texts: Vec<String> = drawn.iter().map(|r| text(r)).collect();
+        assert_eq!(
+            texts,
+            [
+                "╭────┬─────╮",
+                "│ab  │x    │",
+                "│tool│     │",
+                "│    │     │",
+                "╰────┴─────╯",
+            ]
+        );
+    }
+
+    #[test]
+    fn stacked_draws_the_list_over_the_preview() {
+        let g = boxed(
+            Split::Stacked {
+                list: 1,
+                preview: 2,
+            },
+            6,
+            6,
+        );
+        let drawn = draw_panes(&g, &rows(&["ab", "dropped"]), &rows(&["x", "y", "z"]));
+        let texts: Vec<String> = drawn.iter().map(|r| text(r)).collect();
+        assert_eq!(
+            texts,
+            ["╭────╮", "│ab  │", "├────┤", "│x   │", "│y   │", "╰────╯"]
+        );
+    }
+
+    #[test]
+    fn list_only_ignores_any_preview() {
+        let g = boxed(Split::ListOnly, 6, 3);
+        let drawn = draw_panes(&g, &rows(&["ab"]), &rows(&["x"]));
+        let texts: Vec<String> = drawn.iter().map(|r| text(r)).collect();
+        assert_eq!(texts, ["╭────╮", "│ab  │", "╰────╯"]);
+    }
+
+    #[test]
+    fn the_frame_is_blue_and_the_panes_keep_their_own_style() {
+        let g = boxed(
+            Split::Side {
+                list: 2,
+                preview: 2,
+            },
+            7,
+            3,
+        );
+        let drawn = draw_panes(&g, &rows(&["ab"]), &[]);
+        assert!(drawn[0].iter().all(|s| s.style == theme::FINDER_BORDER));
+        let edges: Vec<&Segment> = drawn[1].iter().filter(|s| s.text == "│").collect();
+        assert_eq!(edges.len(), 3);
+        assert!(edges.iter().all(|s| s.style == theme::FINDER_BORDER));
+        assert!(
+            drawn[1]
+                .iter()
+                .any(|s| s.text == "ab" && s.style == Style::PLAIN)
+        );
     }
 }

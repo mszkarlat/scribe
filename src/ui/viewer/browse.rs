@@ -22,7 +22,8 @@ use crate::style::text::{
 };
 use crate::style::theme;
 
-use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
+use super::finder_box::{Geometry, draw_panes, finder_geometry};
+use super::{Mode, NOTE_MS, Outcome, Viewer, one_line, place_box};
 
 /// How long a background listing's failure stays on screen, as the run loop's git errors do.
 const ERROR_NOTE_MS: u64 = 4000;
@@ -846,8 +847,34 @@ impl Viewer {
         }
     }
 
+    /// The open box over the body: the file box with room for a preview, the others list only.
+    fn finder_box(&self) -> Option<Geometry> {
+        let preview = self
+            .finder
+            .as_ref()
+            .is_some_and(|f| f.kind == FinderKind::File);
+        finder_geometry(self.cols, self.body_height(), preview)
+    }
+
+    /// The matches shown at once: the list's pane less its prompt and footer rows.
     fn finder_visible(&self) -> usize {
-        self.body_height().saturating_sub(4).clamp(1, 20)
+        let rows = self.finder_box().map_or(0, |g| g.list_size().1);
+        rows.saturating_sub(2).max(1)
+    }
+
+    /// The finder's modal over the body: the list, and an empty preview pane for now.
+    pub(super) fn draw_finder(&mut self, body: &mut Vec<Vec<Segment>>) {
+        let Some(geometry) = self.finder_box() else {
+            return;
+        };
+        let rows = self.finder_rows(geometry.list_size().0);
+        place_box(
+            body,
+            draw_panes(&geometry, &rows, &[]),
+            geometry.left,
+            geometry.top,
+            geometry.width,
+        );
     }
 
     /// Typing narrows the list; arrows (and Ctrl-N / Ctrl-P) move; Enter opens; Esc closes.
@@ -955,9 +982,8 @@ impl Viewer {
         )
     }
 
-    /// The finder box's rows: the prompt and count, the matches, a footer.
-    pub(super) fn finder_rows(&mut self) -> Vec<Vec<Segment>> {
-        let inner = self.cols.saturating_sub(2).min(100);
+    /// The finder's list, `inner` cells wide: the prompt and count, the matches, a footer.
+    fn finder_rows(&mut self, inner: usize) -> Vec<Vec<Segment>> {
         let visible = self.finder_visible();
         let Some(finder) = self.finder.as_mut() else {
             return Vec::new();

@@ -10,6 +10,7 @@ pub const BRIGHT_BLUE: u8 = 12;
 pub const BRIGHT_MAGENTA: u8 = 13;
 pub const BRIGHT_CYAN: u8 = 14;
 pub const YELLOW: u8 = 3;
+pub const BLUE: u8 = 4;
 
 const fn fg(color: u8) -> Style {
     Style {
@@ -259,6 +260,8 @@ pub const EXPLORER_GUIDE: Style = fg(BRIGHT_BLACK);
 /// The finder's matches: the folder dim, the file name in the text's own colour.
 pub const FINDER_PATH: Style = fg(BRIGHT_BLACK);
 pub const FINDER_NAME: Style = Style::PLAIN;
+/// The finder modal's frame and the divider between its list and preview.
+pub const FINDER_BORDER: Style = fg(BLUE);
 /// The divider while the viewer has the keys, so Tab's effect is visible.
 pub const EXPLORER_BORDER_VIEWER: Style = fg(6);
 

@@ -50,7 +50,6 @@ use crate::nav::command::{output_rows, prompt_status};
 
 mod browse;
 mod command;
-#[expect(dead_code, reason = "drawn from in the finder modal's next step")]
 mod finder_box;
 mod git;
 
@@ -2369,8 +2368,7 @@ impl Viewer {
             draw_box(&mut body, &output_rows(title, lines, h), self.cols, h);
         }
         if self.mode == Mode::Finder && self.finder.is_some() {
-            let rows = self.finder_rows();
-            draw_box(&mut body, &rows, self.cols, h);
+            self.draw_finder(&mut body);
         }
         let status = self.status_bar(now);
         let status = match &self.status_surface {
@@ -2656,12 +2654,24 @@ fn draw_box(body: &mut Vec<Vec<Segment>>, rows: &[Vec<Segment>], cols: usize, he
     boxed.push(vec![seg(format!("╰{}╯", "─".repeat(inner_w)), frame)]);
     let left = (cols - w) / 2;
     let top_row = height.saturating_sub(boxed.len()) / 2;
+    place_box(body, boxed, left, top_row, w);
+}
+
+/// Lay `boxed` (rows `width` cells wide) over the body from cell `left` of row `top`; the body
+/// grows to reach it.
+fn place_box(
+    body: &mut Vec<Vec<Segment>>,
+    boxed: Vec<Vec<Segment>>,
+    left: usize,
+    top: usize,
+    width: usize,
+) {
     for (i, line) in boxed.into_iter().enumerate() {
-        let r = top_row + i;
+        let r = top + i;
         while body.len() <= r {
             body.push(Vec::new());
         }
-        body[r] = overlay_row(&body[r], &line, left, w);
+        body[r] = overlay_row(&body[r], &line, left, width);
     }
 }
 
@@ -3391,6 +3401,38 @@ mod tests {
         let mut body = vec![vec![seg("tree│document text", &Style::PLAIN)]; 3];
         draw_box(&mut body, &[vec![seg("ab", &Style::PLAIN)]], 18, 3);
         assert_eq!(row_text(&body[1]), "tree│do│ab│nt text");
+    }
+
+    #[test]
+    fn the_finder_fills_a_large_screen_with_a_preview_pane_for_files_only() {
+        use crate::explorer::finder::{Finder, FinderKind};
+        let now = Instant::now();
+        let mut v = viewer(5);
+        v.resize(200, 50);
+        for (kind, divided) in [(FinderKind::File, true), (FinderKind::Folder, false)] {
+            v.finder = Some(Finder::new(kind));
+            v.mode = Mode::Finder;
+            let body = v.frame(now).body;
+            // A body of 49 rows: the box from row 1 to 47, from cell 2, 196 cells wide.
+            let (top, bottom) = (row_text(&body[1]), row_text(&body[47]));
+            assert!(
+                top.starts_with("  ╭") && top.ends_with('╮'),
+                "{kind:?}: {top}"
+            );
+            assert!(bottom.starts_with("  ╰"), "{kind:?}: {bottom}");
+            assert_eq!(top.contains('┬'), divided, "{kind:?}: {top}");
+            assert_eq!(
+                text_width(&top),
+                198,
+                "the box ends 2 cells short of the edge"
+            );
+            assert!(row_text(&body[2]).contains("listing"), "the prompt row");
+            // The list fills the pane: its footer on the frame's last row inside.
+            assert!(
+                row_text(&body[46]).contains("Esc close"),
+                "{kind:?}: the footer"
+            );
+        }
     }
 
     #[test]
