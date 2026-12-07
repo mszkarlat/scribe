@@ -1186,7 +1186,7 @@ if section('browse'):
         nav_run([busy, '--no-restore'])
         key(k, 0.05)
         started = time.time()
-        landed = until(lambda: any(re.search(r'\d+ of \d+ ' + noun, r) for r in screen_rows()), limit=limit)
+        landed = until(lambda: any(re.search(r'\d+/\d+ ' + noun, r) for r in screen_rows()), limit=limit)
         print(f'  busy folder: {k.decode()} listed its {noun} in {time.time() - started:.1f} s' if landed else f'  busy folder: {k.decode()} never listed its {noun}')
         checks[f'browse busy: {k.decode()} lists the {noun} while files are being written'] = landed
         key(b'\x1b', 0.2)
@@ -1441,7 +1441,7 @@ if section('command'):
     key(b'o', 0.5)
     for c in b'SKIPPED': key(bytes([c]), 0.01)
     time.sleep(0.5)
-    checks['o: outside git, a skipped folder is not searched'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
+    checks['o: outside git, a skipped folder is not searched'] = row_of(' 0/') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\t', 1.0)
     checks['o: Tab searches all files, the query kept'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\x1b', 0.3)
@@ -1450,7 +1450,7 @@ if section('command'):
     time.sleep(0.5)
     checks['p: searches all files at once'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\t', 1.0)
-    checks['p: Tab goes back to the usual files'] = row_of('0 of ') >= 0 and row_of('SKIPPED-PKG') < 0
+    checks['p: Tab goes back to the usual files'] = row_of(' 0/') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\x1b', 0.3)
     checks['command run: exit status 0'] = nav_quit()
 

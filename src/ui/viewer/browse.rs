@@ -1298,16 +1298,10 @@ impl Viewer {
         let count = match (&finder.error, finder.list()) {
             (Some(_), _) => "failed".to_string(),
             (None, Some(list)) => {
-                let limit = if !list.partial {
-                    String::new()
-                } else if folders {
-                    ", some left out".into()
-                } else {
-                    format!(", stopped at {}", finder.counts().1)
-                };
+                let limit = if list.partial { ", capped" } else { "" };
                 let (found, listed) = finder.counts();
                 let more = if finder.growing { ", listing…" } else { "" };
-                format!("{found} of {listed} {noun}{limit}{more}")
+                format!("{found}/{listed} {noun}{limit}{more}")
             }
             (None, None) => format!("listing {noun}…"),
         };
@@ -1476,6 +1470,39 @@ mod tests {
         assert_eq!(
             text(&found_row("src/main.rs", false, false, false)),
             " src/main.rs"
+        );
+    }
+
+    #[test]
+    fn the_count_reads_found_over_listed_and_says_when_capped() {
+        use crate::document::parse_markdown;
+        use crate::explorer::files::{FileList, ListedFrom};
+        let count = |partial: bool| {
+            let mut v = Viewer::new(
+                parse_markdown(""),
+                String::new(),
+                "doc.md",
+                PathBuf::from("/tmp/doc.md"),
+                80,
+                24,
+                None,
+            );
+            let files = FileList {
+                paths: vec!["a.md".to_string(), "b.md".to_string()],
+                from: ListedFrom::Walk,
+                partial,
+            };
+            let listed = Listed::new(files, FinderKind::File);
+            let mut finder = Finder::new(FinderKind::File);
+            finder.set_list(Arc::clone(listed.search(FinderKind::File).expect("ready")));
+            v.finder = Some(finder);
+            text(&v.finder_rows(60)[0]).trim_end().to_string()
+        };
+        assert!(count(false).ends_with(" 2/2 files"), "{}", count(false));
+        assert!(
+            count(true).ends_with(" 2/2 files, capped"),
+            "{}",
+            count(true)
         );
     }
 

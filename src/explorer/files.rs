@@ -52,7 +52,7 @@ impl From<io::Error> for ListError {
 }
 
 /// Most files listed: a bound on memory and time for a huge folder (a home folder, a monorepo).
-pub const FILE_LIMIT: usize = 200_000;
+pub const FILE_LIMIT: usize = 250_000;
 
 /// Never walked: git's own store, not files anyone opens.
 const GIT_STORE: &str = ".git";
