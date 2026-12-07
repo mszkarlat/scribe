@@ -2866,6 +2866,43 @@ mod tests {
     }
 
     #[test]
+    fn a_prefetch_that_brings_no_list_keeps_nothing_and_is_not_tried_again() {
+        use crate::explorer::files::FileScope;
+        let (root, _git) = temp_repo("prefetch-nothing");
+        let note = |v: &Viewer| match v.note.as_ref().map(|n| &n.text) {
+            Some(NoteText::Plain(text)) => text.clone(),
+            _ => String::new(),
+        };
+        // Git listed nothing (a folder it ignores): nothing held, the box lists the folder itself.
+        let mut v = browsed_with_ignored(&root, Some(HashSet::from([".".to_string()])));
+        let (ticket, _) = v.request_prefetch().expect("prefetched");
+        v.take_prefetch(&ticket, Ok(None), Instant::now());
+        assert!(
+            v.explorer
+                .as_ref()
+                .unwrap()
+                .files(FileScope::Usual)
+                .is_none()
+        );
+        assert!(v.request_prefetch().is_none(), "once per folder");
+        assert_eq!(note(&v), "");
+        v.handle(&Key::named("o"), Instant::now());
+        assert!(v.request_files().is_some(), "the box lists the folder");
+        // Git failed: said once, not run again on the next lookup.
+        let mut v = browsed_with_ignored(&root, Some(HashSet::new()));
+        let (ticket, _) = v.request_prefetch().expect("prefetched");
+        v.take_prefetch(&ticket, Err("index corrupt".into()), Instant::now());
+        assert_eq!(note(&v), "cannot list the files: index corrupt");
+        assert!(v.request_prefetch().is_none());
+        // Stopped because another folder is browsed: nothing to say.
+        let mut v = browsed_with_ignored(&root, Some(HashSet::new()));
+        let (ticket, _) = v.request_prefetch().expect("prefetched");
+        v.explorer.as_mut().unwrap().set_root(root.clone());
+        v.take_prefetch(&ticket, Err("stopped".into()), Instant::now());
+        assert_eq!(note(&v), "");
+    }
+
+    #[test]
     fn a_folder_outside_git_is_not_prefetched() {
         let (root, _git) = temp_repo("no-prefetch");
         let mut v = browsed_with_ignored(&root, None);

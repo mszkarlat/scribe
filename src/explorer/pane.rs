@@ -350,6 +350,9 @@ pub struct Explorer {
     watch_version: u64,
     /// A git listing found the root in a work tree: the mode bar shows.
     in_git: bool,
+    /// The root's usual files were prefetched (or tried to be): once per root, so a failing git
+    /// is not run again on every change on disk.
+    prefetched: bool,
 }
 
 /// Supersede a ticket: its work stops and its result will be dropped.
@@ -397,6 +400,7 @@ impl Explorer {
             ignored_again: false,
             watch_version: 1,
             in_git: false,
+            prefetched: false,
         }
     }
 
@@ -434,6 +438,7 @@ impl Explorer {
         self.grep_hits = None;
         self.watch_version += 1;
         self.in_git = false;
+        self.prefetched = false;
     }
 
     pub fn rows(&mut self) -> &[TreeRow] {
@@ -773,6 +778,24 @@ impl Explorer {
         listing.ticket = Some(ticket.clone());
         listing.stale = false;
         Some(ticket)
+    }
+
+    /// Ask to list the usual files of a git work tree before the find box asks: once per root,
+    /// and not when a list is held. The caller lists with git alone and hands the list to
+    /// `take_files`, or, when git lists nothing or fails, the ticket to `release_files`.
+    pub fn request_prefetch(&mut self) -> Option<Ticket> {
+        if !self.in_git || self.prefetched || self.usual_files.list.is_some() {
+            return None;
+        }
+        let ticket = self.request_files(FileScope::Usual)?;
+        self.prefetched = true;
+        Some(ticket)
+    }
+
+    /// A listing that brought no list: the next request lists again. False when the ticket was
+    /// superseded (another folder browsed): its result means nothing now.
+    pub fn release_files(&mut self, scope: FileScope, ticket: &Ticket) -> bool {
+        is_current(&mut self.listing_mut(scope).ticket, ticket)
     }
 
     /// Ask to prepare the listing held for the box of `kind`: None while a listing is running, or

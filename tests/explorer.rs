@@ -587,6 +587,30 @@ fn greys_what_git_ignores_and_everything_under_an_ignored_folder() {
 }
 
 #[test]
+fn a_folder_is_prefetched_once_and_again_after_another_is_browsed() {
+    let f = Fixture::new("prefetch-once");
+    f.git_init();
+    std::fs::write(f.path(".gitignore"), "docs/\n").unwrap();
+    let mut e = Explorer::new(f.path("docs"), false);
+    let look_up = |e: &mut Explorer| {
+        let ticket = e.request_ignored().expect("a lookup");
+        let found = ignored_paths(e.root(), &ticket.cancel).map_err(|e| e.to_string());
+        assert_eq!(e.take_ignored(&ticket, found), Ok(true));
+    };
+    look_up(&mut e);
+    // A folder git ignores is in a work tree, but git lists none of its files.
+    let ticket = e.request_prefetch().expect("a work tree is prefetched");
+    let listed = git_files(e.root(), 1000, &ticket.cancel).unwrap();
+    assert!(listed.is_none_or(|l| l.paths.is_empty()));
+    assert!(e.release_files(FileScope::Usual, &ticket));
+    look_up(&mut e);
+    assert!(e.request_prefetch().is_none(), "once per folder");
+    e.set_root(f.root.clone());
+    look_up(&mut e);
+    assert!(e.request_prefetch().is_some(), "another folder: prefetched");
+}
+
+#[test]
 fn greys_everything_when_the_browsed_folder_is_itself_ignored() {
     let f = Fixture::new("self-ignored");
     f.git_init();

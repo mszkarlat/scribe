@@ -25,7 +25,7 @@ use crate::diagram::worker::Finished;
 use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
-use crate::explorer::files::{FILE_LIMIT, FileScope, ignored_paths, list_files};
+use crate::explorer::files::{FILE_LIMIT, FileScope, git_files, ignored_paths, list_files};
 use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
@@ -73,6 +73,9 @@ enum Event {
     Diagram(Finished),
     /// The browsed folder's files in a scope, listed for the finder.
     Files(FileScope, Ticket, Result<Listed, String>),
+    /// A git work tree's usual files, listed by git alone before the find box asked; None when
+    /// git listed none.
+    Prefetched(Ticket, Result<Option<Listed>, String>),
     /// What git ignores in the browsed folder.
     Ignored(Ticket, Result<Option<HashSet<String>>, String>),
     /// What differs from HEAD, or the commit picked with `B`, in the browsed folder (`c`, `d`).
@@ -683,6 +686,12 @@ impl Session {
                         paint = true;
                     }
                 }
+                Ok(Event::Prefetched(ticket, result)) => {
+                    self.viewer.take_prefetch(&ticket, result, Instant::now());
+                    // A box opened while it ran lists its folder now if git listed nothing.
+                    self.list_files();
+                    paint = true;
+                }
                 Ok(Event::Files(scope, ticket, result)) => {
                     self.viewer.take_files(scope, &ticket, result);
                     // The folders changed while it ran: the open finder's files are listed again.
@@ -1146,19 +1155,6 @@ impl Session {
         let Some((ticket, root, scope, kind)) = self.viewer.request_files() else {
             return;
         };
-        self.spawn_listing(ticket, root, scope, kind);
-    }
-
-    /// List a git work tree's usual files for the find box before it is opened.
-    fn prefetch_files(&mut self) {
-        let Some((ticket, root)) = self.viewer.request_prefetch() else {
-            return;
-        };
-        self.spawn_listing(ticket, root, FileScope::Usual, FinderKind::File);
-    }
-
-    /// List `root`'s files in `scope`, prepared for the box of `kind`, on a thread.
-    fn spawn_listing(&self, ticket: Ticket, root: PathBuf, scope: FileScope, kind: FinderKind) {
         let events = self.events.clone();
         let skip = self.skip_folders.clone();
         thread::spawn(move || {
@@ -1166,6 +1162,25 @@ impl Session {
                 .map(|list| Listed::new(list, kind))
                 .map_err(|e| e.to_string());
             let _ = events.send(Event::Files(scope, ticket, result));
+        });
+    }
+
+    /// List a git work tree's usual files for the find box before it is opened: with git alone,
+    /// never a walk (see `Viewer::request_prefetch`).
+    fn prefetch_files(&mut self) {
+        let Some((ticket, root)) = self.viewer.request_prefetch() else {
+            return;
+        };
+        let events = self.events.clone();
+        thread::spawn(move || {
+            let result = match git_files(&root, FILE_LIMIT, &ticket.cancel) {
+                Ok(Some(list)) if !list.paths.is_empty() => {
+                    Ok(Some(Listed::new(list, FinderKind::File)))
+                }
+                Ok(_) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = events.send(Event::Prefetched(ticket, result));
         });
     }
 

@@ -126,24 +126,27 @@ pub fn git_files(
     cancel: &AtomicBool,
 ) -> Result<Option<FileList>, ListError> {
     // The three run side by side: the listing takes as long as the slowest (`--others`, which
-    // reads every folder), not all three one after another.
-    let (staged, deleted, others) = std::thread::scope(|scope| {
+    // reads every folder), not all three one after another. The first to fail, or to find no work
+    // tree, stops the others: their output would be thrown away.
+    let stop = AtomicBool::new(false);
+    let results = std::thread::scope(|scope| {
         let ls = |args: &'static [&'static str]| {
-            scope.spawn(move || run_git(root, args, limit, cancel, &[0]))
+            let stop = &stop;
+            scope.spawn(move || {
+                let result = run(root, args, limit, &[cancel, stop], &[0]).map(Ran::output);
+                if !matches!(result, Ok(Some(_))) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                result
+            })
         };
         // `--stage` gives each entry's mode: "100644 <hash> 0\tpath".
         let staged = ls(&["ls-files", "-z", "--stage"]);
         let deleted = ls(&["ls-files", "-z", "--deleted"]);
         let others = ls(&["ls-files", "-z", "--others", "--exclude-standard"]);
-        (joined(staged), joined(deleted), joined(others))
+        [joined(staged), joined(deleted), joined(others)]
     });
-    let Some(staged) = staged? else {
-        return Ok(None);
-    };
-    let Some(deleted) = deleted? else {
-        return Ok(None);
-    };
-    let Some(others) = others? else {
+    let Some([staged, deleted, others]) = first_outcome(results, cancel)? else {
         return Ok(None);
     };
     let gone: HashSet<&String> = deleted.entries.iter().collect();
@@ -177,6 +180,29 @@ pub fn git_files(
         from: ListedFrom::Git,
         partial,
     }))
+}
+
+/// The three runs' outcome: stopped when the listing was; else, in order, the first run that
+/// failed or found no work tree, skipping those it stopped; else their output.
+fn first_outcome(
+    results: [Result<Option<GitRun>, ListError>; 3],
+    cancel: &AtomicBool,
+) -> Result<Option<[GitRun; 3]>, ListError> {
+    check(cancel)?;
+    let mut runs = Vec::new();
+    for result in results {
+        match result {
+            Ok(Some(run)) => runs.push(run),
+            Ok(None) => return Ok(None),
+            // Stopped because another run failed: that run's outcome is the one to report.
+            Err(ListError::Cancelled) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // Only a run that failed stops the others, and its failure returned above.
+    <[GitRun; 3]>::try_from(runs)
+        .map(Some)
+        .map_err(|_| ListError::Cancelled)
 }
 
 /// A git run's result from its thread; a thread that panicked is a failed listing.
@@ -370,10 +396,7 @@ pub fn run_git(
     cancel: &AtomicBool,
     accept: &[i32],
 ) -> Result<Option<GitRun>, ListError> {
-    match run(root, args, limit, cancel, accept)? {
-        Ran::Output(run) => Ok(Some(run)),
-        Ran::NoRepo(_) => Ok(None),
-    }
+    run(root, args, limit, &[cancel], accept).map(Ran::output)
 }
 
 /// `run_git` in a folder already known to be in a work tree: exit 128 there is git failing (an
@@ -385,7 +408,7 @@ pub fn run_git_in_repo(
     cancel: &AtomicBool,
     accept: &[i32],
 ) -> Result<GitRun, ListError> {
-    match run(root, args, limit, cancel, accept)? {
+    match run(root, args, limit, &[cancel], accept)? {
         Ran::Output(run) => Ok(run),
         Ran::NoRepo(message) => Err(ListError::Git(format!(
             "git {} failed: {message}",
@@ -398,6 +421,16 @@ pub fn run_git_in_repo(
 enum Ran {
     Output(GitRun),
     NoRepo(String),
+}
+
+impl Ran {
+    /// The output; None for no work tree.
+    fn output(self) -> Option<GitRun> {
+        match self {
+            Ran::Output(run) => Some(run),
+            Ran::NoRepo(_) => None,
+        }
+    }
 }
 
 /// The git command `args` run, past the `-c` settings and options before it.
@@ -421,10 +454,13 @@ fn run(
     root: &Path,
     args: &[&str],
     limit: usize,
-    cancel: &AtomicBool,
+    cancels: &[&AtomicBool],
     accept: &[i32],
 ) -> Result<Ran, ListError> {
-    check(cancel)?;
+    let cancelled = || cancels.iter().any(|c| c.load(Ordering::SeqCst));
+    if cancelled() {
+        return Err(ListError::Cancelled);
+    }
     let mut command = safe_git(root);
     command.args(args);
     let mut child = match command.spawn() {
@@ -447,7 +483,7 @@ fn run(
     let read = std::thread::scope(|scope| {
         let watchdog = scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
-                if cancel.load(Ordering::SeqCst) {
+                if cancelled() {
                     // SAFETY: the child is reaped only after this scope ends, so the pid is
                     // still this child's.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -461,7 +497,7 @@ fn run(
         watchdog.thread().unpark();
         read
     });
-    if cancel.load(Ordering::SeqCst) {
+    if cancelled() {
         reap(&mut child);
         return Err(ListError::Cancelled);
     }
@@ -604,21 +640,29 @@ fn read_level(
         }
         return Ok(folders);
     }
-    // Each thread takes the next folder in order, so those read are always the first ones.
+    // Each thread takes the next folder in order, so those read are always the first ones. The
+    // first to fail stops the rest: the walk fails, so what they read would be thrown away.
     let taken = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
     let read_some = || -> Result<Vec<(usize, Option<Folder>)>, ListError> {
         let mut read = Vec::new();
         loop {
             check(cancel)?;
-            if found.load(Ordering::SeqCst) > room {
+            if failed.load(Ordering::SeqCst) || found.load(Ordering::SeqCst) > room {
                 return Ok(read);
             }
             let i = taken.fetch_add(1, Ordering::SeqCst);
             let Some(rel) = level.get(i) else {
                 return Ok(read);
             };
-            let folder = read_folder(root, rel, skip)?;
+            let folder = match read_folder(root, rel, skip) {
+                Ok(folder) => folder,
+                Err(e) => {
+                    failed.store(true, Ordering::SeqCst);
+                    return Err(e);
+                }
+            };
             let files = folder.as_ref().map_or(0, |f| f.files.len());
             found.fetch_add(files, Ordering::SeqCst);
             read.push((i, folder));
@@ -693,4 +737,44 @@ fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>
         }
     }
     Ok(Some(folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ran(path: &str) -> Result<Option<GitRun>, ListError> {
+        Ok(Some(GitRun {
+            entries: vec![path.to_string()],
+            partial: false,
+            code: 0,
+        }))
+    }
+
+    fn outcome(results: [Result<Option<GitRun>, ListError>; 3]) -> String {
+        match first_outcome(results, &AtomicBool::new(false)) {
+            Ok(Some(runs)) => runs.map(|r| r.entries.join(",")).join(" "),
+            Ok(None) => "no work tree".to_string(),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
+    #[test]
+    fn the_git_runs_report_the_first_real_outcome_not_the_runs_it_stopped() {
+        let failed = || Err(ListError::Git("index corrupt".into()));
+        let stopped = || Err(ListError::Cancelled);
+        assert_eq!(outcome([ran("a"), ran("b"), ran("c")]), "a b c");
+        assert_eq!(
+            outcome([stopped(), failed(), stopped()]),
+            "error: index corrupt"
+        );
+        assert_eq!(outcome([stopped(), Ok(None), stopped()]), "no work tree");
+        assert_eq!(
+            outcome([failed(), Ok(None), ran("c")]),
+            "error: index corrupt"
+        );
+        // The listing itself stopped: that, whatever the runs say.
+        let cancelled = first_outcome([failed(), ran("b"), ran("c")], &AtomicBool::new(true));
+        assert!(matches!(cancelled, Err(ListError::Cancelled)));
+    }
 }

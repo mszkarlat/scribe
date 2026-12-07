@@ -24,6 +24,9 @@ use crate::style::theme;
 
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line};
 
+/// How long a background listing's failure stays on screen, as the run loop's git errors do.
+const ERROR_NOTE_MS: u64 = 4000;
+
 /// The explorer is `DEFAULT_WIDTH` wide, as Neovim's snacks explorer is, until `<` / `>`, a drag
 /// of its border (or the config) set its width; always within `MIN_WIDTH` and what leaves the
 /// document `DOCUMENT_MIN_COLS`. It hides below `EXPLORER_MIN_COLS`.
@@ -741,16 +744,43 @@ impl Viewer {
     }
 
     /// For the run loop: a ticket for listing a git work tree's usual files before the find box
-    /// asks, so it opens filled. Only the first list for the folder: a stale one is listed again
-    /// when the box opens (shown meanwhile), so files written steadily do not keep git running.
-    /// Outside git none: walking a big folder costs seconds for a box perhaps never opened.
+    /// asks, so it opens filled. Once per folder: a stale list is listed again when the box opens
+    /// (shown meanwhile), so files written steadily do not keep git running. Git alone lists them:
+    /// a walk (outside git, or a folder git ignores) costs seconds for a box perhaps never opened.
     pub fn request_prefetch(&mut self) -> Option<(Ticket, PathBuf)> {
         let explorer = self.explorer.as_mut()?;
-        if !explorer.in_git() || explorer.files(FileScope::Usual).is_some() {
-            return None;
+        let ticket = explorer.request_prefetch()?;
+        Some((ticket, explorer.root().to_path_buf()))
+    }
+
+    /// The prefetch landed. None: git listed nothing (the folder is one it ignores), so nothing is
+    /// kept and the box lists the folder when it opens. A failure is shown as a note: the box
+    /// lists again when it opens, and shows the error there if it fails again.
+    pub fn take_prefetch(
+        &mut self,
+        ticket: &Ticket,
+        result: Result<Option<Listed>, String>,
+        now: Instant,
+    ) {
+        match result {
+            Ok(Some(listed)) => self.take_files(FileScope::Usual, ticket, Ok(listed)),
+            Ok(None) => {
+                self.release_prefetch(ticket);
+            }
+            Err(e) => {
+                if self.release_prefetch(ticket) {
+                    self.notify(&format!("cannot list the files: {e}"), ERROR_NOTE_MS, now);
+                }
+            }
         }
-        let root = explorer.root().to_path_buf();
-        Some((explorer.request_files(FileScope::Usual)?, root))
+    }
+
+    /// False when the prefetch was superseded (another folder browsed).
+    fn release_prefetch(&mut self, ticket: &Ticket) -> bool {
+        let Some(explorer) = self.explorer.as_mut() else {
+            return false;
+        };
+        explorer.release_files(FileScope::Usual, ticket)
     }
 
     /// For the run loop: the listing held, when the open box needs it prepared for its kind (`o`
