@@ -764,24 +764,27 @@ impl Viewer {
         self.diagrams.is_some()
     }
 
-    /// Lay out again with what has been highlighted since: the document now, the find box's
-    /// preview when next drawn.
+    /// Lay out again with what has been highlighted since: the document, and the find box's
+    /// preview when it shows, so the run loop's timing of a refresh counts both.
     pub fn refresh(&mut self) {
         self.relayout(None);
-        self.finder_preview.relayout();
+        self.refresh_preview();
     }
 
     /// The highlight thread's progress; true when the document should be laid out again.
     pub fn take_highlight(&mut self, progress: Progress, now: Instant) -> bool {
         // A file shown whole as code: a chunk wholly off screen waits for the next layout (the
         // last chunk always makes one), so a big file colouring in does not re-lay out under the
-        // keys. Its source lines are the chunk's lines, counted from 1. While the find box shows a
-        // preview, a chunk may be the preview's: every one is laid out.
+        // keys. Its source lines are the chunk's lines, counted from 1. A chunk of a block the find
+        // box's preview asked for is laid out, wherever it falls in the document.
         let off_screen = match &progress {
             Progress::Lines {
-                from, lines, done, ..
+                key,
+                from,
+                lines,
+                done,
             } if !done
-                && self.finder_preview.shown().is_none()
+                && !self.preview_wants(*key)
                 && self.laid_out_bare_code()
                 && !lines.is_empty() =>
             {
@@ -3067,6 +3070,12 @@ mod tests {
         let source = format!("A paragraph long enough to wrap: {}\n", "word ".repeat(40));
         let bytes = source.len() as u64;
         assert!(v.take_preview(request, from_source(&path, source, bytes, |_| false)));
+        // Highlighting progressed: the refresh lays the preview out, not the next draw.
+        v.refresh();
+        assert!(
+            !v.finder_preview.rows().is_empty(),
+            "laid out by the refresh"
+        );
         let body = v.frame(Instant::now()).body;
         // 200 × 50: the box from cell 2, the list 77 cells, the preview from cell 81.
         let pane = |row: usize| -> String { row_text(&body[row]).chars().skip(81).collect() };
@@ -3883,5 +3892,42 @@ mod tests {
         assert!(!v.skipped_highlight_on_screen());
         v.set_top(895);
         assert!(v.skipped_highlight_on_screen());
+    }
+
+    #[test]
+    fn an_off_screen_chunk_is_laid_out_only_when_the_preview_asked_for_its_block() {
+        use crate::highlight::worker::{BlockKey, Progress};
+        let source: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
+        let (jobs, _rx) = std::sync::mpsc::channel();
+        let mut v = Viewer::new(
+            crate::document::parse_code(&source, "text"),
+            source.clone(),
+            "f.txt",
+            PathBuf::from("/tmp/f.txt"),
+            80,
+            24,
+            Some(Highlights::new(jobs)),
+        );
+        let now = Instant::now();
+        // The preview's last layout missed the block "previewed".
+        let highlights = v.highlights.as_ref().expect("highlights");
+        highlights.lookup("previewed", "rust");
+        highlights
+            .request_missing(Asker::Preview)
+            .expect("the thread listens");
+        let chunk = |code: &str, lang: &str| Progress::Lines {
+            key: BlockKey::of(code, lang),
+            from: 900,
+            lines: vec![vec![seg("x", &Style::PLAIN)]; 10],
+            done: false,
+        };
+        assert!(
+            !v.take_highlight(chunk("document", "text"), now),
+            "the document's chunk off screen waits, preview or not"
+        );
+        assert!(
+            v.take_highlight(chunk("previewed", "rust"), now),
+            "the preview's chunk is laid out"
+        );
     }
 }

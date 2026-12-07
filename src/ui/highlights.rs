@@ -103,6 +103,11 @@ impl Highlights {
         self.wanted(asker).borrow_mut().clear();
     }
 
+    /// Whether `asker`'s last layout missed the block `key`.
+    pub fn wants(&self, asker: Asker, key: BlockKey) -> bool {
+        self.wanted(asker).borrow().iter().any(|j| j.key == key)
+    }
+
     fn wanted(&self, asker: Asker) -> &RefCell<Vec<Job>> {
         match asker {
             Asker::Document => &self.document,

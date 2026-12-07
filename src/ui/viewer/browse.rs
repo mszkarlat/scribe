@@ -16,6 +16,7 @@ use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
 use crate::explorer::preview::Request;
 use crate::explorer::status::Pathspec;
 use crate::explorer::watch::Stale;
+use crate::highlight::worker::BlockKey;
 use crate::layout::{DiagramText, LayoutOptions, layout};
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
@@ -1026,6 +1027,26 @@ impl Viewer {
         let end = (top + room).min(lines.len());
         rows.extend(lines[top..end].iter().map(|line| line.segs.clone()));
         rows
+    }
+
+    /// Highlighting progressed: the preview, when its pane shows, is laid out again now rather
+    /// than when next drawn.
+    pub(super) fn refresh_preview(&mut self) {
+        self.finder_preview.relayout();
+        if self.mode != Mode::Finder {
+            return;
+        }
+        let Some((width, _)) = self.finder_box().and_then(|g| g.preview_size()) else {
+            return;
+        };
+        self.lay_out_preview(width);
+    }
+
+    /// Whether the find box's preview asked for the block `key` in its last layout.
+    pub(super) fn preview_wants(&self, key: BlockKey) -> bool {
+        self.highlights
+            .as_ref()
+            .is_some_and(|h| h.wants(Asker::Preview, key))
     }
 
     /// Lay the shown file out at `width`, unless its rows are already at that width: as the
