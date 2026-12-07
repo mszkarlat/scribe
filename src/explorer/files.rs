@@ -89,23 +89,25 @@ fn check(cancel: &AtomicBool) -> Result<(), ListError> {
 
 /// The browsed folder's files in `scope`. The usual ones: git's list, or a walk skipping the
 /// folders named in `skip` when git lists none (outside a work tree, or a folder git ignores, such
-/// as a package under node_modules).
+/// as a package under node_modules). A walk shows its progress (see `walk_files`); git's list
+/// arrives whole.
 pub fn list_files(
     root: &Path,
     scope: FileScope,
     skip: &[String],
     cancel: &AtomicBool,
     limit: usize,
+    progress: &mut dyn FnMut(&[String]),
 ) -> Result<FileList, ListError> {
     if scope == FileScope::All {
-        return walk_files(root, limit, &[], cancel);
+        return walk_files(root, limit, &[], cancel, progress);
     }
     if let Some(from_git) = git_files(root, limit, cancel)?
         && !from_git.paths.is_empty()
     {
         return Ok(from_git);
     }
-    walk_files(root, limit, skip, cancel)
+    walk_files(root, limit, skip, cancel, progress)
 }
 
 /// A path git printed, relative to the browsed folder, made only of plain names: a crafted index
@@ -605,11 +607,14 @@ fn run(
 /// Folders named `.git` or in `skip` are not entered, at any depth. One depth at a time, its
 /// folders read on several threads (reading a folder is mostly waiting on the disk) and their
 /// files taken in folder order: the same list, in the same order, as reading them one by one.
+/// After each depth `progress` gets the files listed so far: the shallowest, which the finder
+/// ranks first, so a box can show them while deeper folders are read.
 pub fn walk_files(
     root: &Path,
     limit: usize,
     skip: &[String],
     cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&[String]),
 ) -> Result<FileList, ListError> {
     let mut paths: Vec<String> = Vec::new();
     let mut level: Vec<String> = vec![String::new()];
@@ -633,6 +638,9 @@ pub fn walk_files(
             next.extend(folder.dirs);
         }
         level = next;
+        if !level.is_empty() {
+            progress(&paths);
+        }
     }
     Ok(FileList {
         paths,

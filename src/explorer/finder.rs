@@ -187,6 +187,8 @@ pub struct Finder {
     pub search: Option<Arc<SearchList>>,
     /// Why the files could not be listed.
     pub error: Option<String>,
+    /// `search` holds the files walked so far: more are coming.
+    pub growing: bool,
     /// Indices into the list's paths whose name (or path, see `filter`) contains the query, closest
     /// first (see `rank`); in list order for an empty query and for commits.
     pub matches: Vec<usize>,
@@ -212,6 +214,7 @@ impl Finder {
             scroll: 0,
             search: None,
             error: None,
+            growing: false,
             matches: Vec::new(),
             rows: Vec::new(),
             mark: None,
@@ -305,6 +308,19 @@ impl Finder {
         }
     }
 
+    /// A longer list from the walk under way (`more`: still walking), or its whole list once done.
+    /// Unless the selection was moved, the top match stays selected, so Enter opens the closest
+    /// match found so far rather than whichever was first when fewer files were in.
+    pub fn grow_list(&mut self, search: Arc<SearchList>, more: bool) {
+        self.growing = more;
+        if self.sel != 0 {
+            self.set_list(search);
+            return;
+        }
+        self.search = Some(search);
+        self.filter();
+    }
+
     /// Search the other scope: the list is gone until the caller hands over that scope's. The
     /// query stays. The commit box has none to switch: false.
     pub fn switch_scope(&mut self) -> bool {
@@ -317,6 +333,7 @@ impl Finder {
         };
         self.search = None;
         self.error = None;
+        self.growing = false;
         self.matches.clear();
         self.sel = 0;
         self.scroll = 0;
@@ -744,6 +761,24 @@ mod tests {
         ]));
         assert_eq!(folders.paths, ["docs", "docs/deep", "src"]);
         assert_eq!(fold_name("Cafe\u{301}"), "café");
+    }
+
+    #[test]
+    fn a_growing_list_keeps_the_top_match_selected_unless_the_selection_moved() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_query("main");
+        f.grow_list(files(&["src/deep/main.rs", "README.md"]), true);
+        assert_eq!((f.selected(), f.growing), (Some("src/deep/main.rs"), true));
+        // A closer match walked later goes on top, selected.
+        f.grow_list(files(&["src/deep/main.rs", "README.md", "main.rs"]), true);
+        assert_eq!(f.selected(), Some("main.rs"));
+        // Moved by hand: it stays on its file as more arrive, and the walk ends.
+        f.move_by(1);
+        f.grow_list(
+            files(&["src/deep/main.rs", "README.md", "main.rs", "x/main.rs"]),
+            false,
+        );
+        assert_eq!((f.selected(), f.growing), (Some("src/deep/main.rs"), false));
     }
 
     #[test]

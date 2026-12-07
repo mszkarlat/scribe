@@ -792,6 +792,14 @@ impl Explorer {
         Some(ticket)
     }
 
+    /// Whether `ticket` is the listing running for `scope`: its progress is still wanted.
+    pub fn is_listing(&self, scope: FileScope, ticket: &Ticket) -> bool {
+        self.listing(scope)
+            .ticket
+            .as_ref()
+            .is_some_and(|t| t.id == ticket.id)
+    }
+
     /// A listing that brought no list: the next request lists again. False when the ticket was
     /// superseded (another folder browsed): its result means nothing now.
     pub fn release_files(&mut self, scope: FileScope, ticket: &Ticket) -> bool {

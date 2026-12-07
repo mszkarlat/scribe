@@ -26,7 +26,8 @@ use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
 use crate::explorer::files::{
-    FILE_LIMIT, FileScope, PREFETCH_INDEX_LIMIT, git_files, ignored_paths, index_size, list_files,
+    FILE_LIMIT, FileList, FileScope, ListedFrom, PREFETCH_INDEX_LIMIT, git_files, ignored_paths,
+    index_size, list_files,
 };
 use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
@@ -58,6 +59,29 @@ use super::highlights::Highlights;
 use super::paint::{Term, draw};
 use super::viewer::{CommittedFile, Job, NOTE_MS, Outcome, Viewer, clock};
 
+/// When a walk's files so far are worth sending to the box: each time they have at least doubled
+/// since the last sent. The first are the top folder's, the shallowest, which rank first; and all
+/// the copies together (and the box filtering each again) cost no more than the whole list once,
+/// however the walk's depths are timed.
+struct Pace {
+    sent: usize,
+}
+
+impl Pace {
+    fn new() -> Pace {
+        Pace { sent: 0 }
+    }
+
+    /// Whether to send `count` files; a yes counts as sent.
+    fn due(&mut self, count: usize) -> bool {
+        if count == 0 || count < self.sent * 2 {
+            return false;
+        }
+        self.sent = count;
+        true
+    }
+}
+
 enum Event {
     Input(Vec<u8>),
     /// The terminal closed (read returned 0) or failed.
@@ -75,6 +99,8 @@ enum Event {
     Diagram(Finished),
     /// The browsed folder's files in a scope, listed for the finder.
     Files(FileScope, Ticket, Result<Listed, String>),
+    /// The files a walk for a scope has listed so far, while it goes on.
+    FilesSoFar(FileScope, Ticket, Listed),
     /// A git work tree's usual files, listed by git alone before the find box asked; None when
     /// git listed none.
     Prefetched(Ticket, Result<Option<Listed>, String>),
@@ -688,6 +714,10 @@ impl Session {
                         paint = true;
                     }
                 }
+                Ok(Event::FilesSoFar(scope, ticket, listed)) => {
+                    self.viewer.take_files_so_far(scope, &ticket, listed);
+                    paint = true;
+                }
                 Ok(Event::Prefetched(ticket, result)) => {
                     self.viewer.take_prefetch(&ticket, result, Instant::now());
                     // A box opened while it ran lists its folder now if git listed nothing.
@@ -1160,9 +1190,31 @@ impl Session {
         let events = self.events.clone();
         let skip = self.skip_folders.clone();
         thread::spawn(move || {
-            let result = list_files(&root, scope, &skip, &ticket.cancel, FILE_LIMIT)
-                .map(|list| Listed::new(list, kind))
-                .map_err(|e| e.to_string());
+            // A walk's files so far go to the box as they double, so it fills while deeper
+            // folders are read; each costs a copy, so not at every depth.
+            let mut pace = Pace::new();
+            let mut progress = |paths: &[String]| {
+                if !pace.due(paths.len()) {
+                    return;
+                }
+                let list = FileList {
+                    paths: paths.to_vec(),
+                    from: ListedFrom::Walk,
+                    partial: false,
+                };
+                let listed = Listed::new(list, kind);
+                let _ = events.send(Event::FilesSoFar(scope, ticket.clone(), listed));
+            };
+            let result = list_files(
+                &root,
+                scope,
+                &skip,
+                &ticket.cancel,
+                FILE_LIMIT,
+                &mut progress,
+            )
+            .map(|list| Listed::new(list, kind))
+            .map_err(|e| e.to_string());
             let _ = events.send(Event::Files(scope, ticket, result));
         });
     }
@@ -1496,5 +1548,21 @@ impl Session {
         let (cols, rows) = screen_size(&self.terminal)?;
         self.viewer.resize(cols, rows);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walks_files_so_far_go_out_each_time_they_double() {
+        let mut pace = Pace::new();
+        assert!(!pace.due(0), "nothing to show");
+        assert!(pace.due(23), "the top folder's");
+        assert!(!pace.due(45));
+        assert!(pace.due(46));
+        assert!(!pace.due(91));
+        assert!(pace.due(70_000));
     }
 }

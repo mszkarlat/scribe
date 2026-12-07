@@ -725,7 +725,11 @@ impl Viewer {
         let Some(search) = listed.search(finder.kind) else {
             return Outcome::ListFiles;
         };
-        finder.set_list(Arc::clone(search));
+        if finder.growing {
+            finder.grow_list(Arc::clone(search), false);
+        } else {
+            finder.set_list(Arc::clone(search));
+        }
         if explorer.files_stale(scope) {
             return Outcome::ListFiles;
         }
@@ -792,6 +796,28 @@ impl Viewer {
         Some((ticket, scope, kind, held))
     }
 
+    /// The files a walk has listed so far, for the open box while it waits: shown when it has no
+    /// list yet or shows an earlier part of this one, never in place of a whole (stale) list. Not
+    /// kept: a walk stopped half way leaves nothing that looks complete.
+    pub fn take_files_so_far(&mut self, scope: FileScope, ticket: &Ticket, listed: Listed) {
+        let Some(explorer) = self.explorer.as_ref() else {
+            return;
+        };
+        if !explorer.is_listing(scope, ticket) {
+            return;
+        }
+        let Some(finder) = self.finder.as_mut().filter(|f| f.scope == Some(scope)) else {
+            return;
+        };
+        if finder.error.is_some() || (finder.search.is_some() && !finder.growing) {
+            return;
+        }
+        let Some(search) = listed.search(finder.kind) else {
+            return;
+        };
+        finder.grow_list(Arc::clone(search), true);
+    }
+
     /// The listing landed; the open finder gets it when it searches that scope. If the folders were
     /// read again meanwhile, the next `request_files` lists them again.
     pub fn take_files(
@@ -815,6 +841,7 @@ impl Viewer {
             Ok(_) => {}
             Err(e) => {
                 finder.error = Some(e);
+                finder.growing = false;
             }
         }
     }
@@ -964,7 +991,8 @@ impl Viewer {
                     format!(", stopped at {}", finder.counts().1)
                 };
                 let (found, listed) = finder.counts();
-                format!("{found} of {listed} {noun}{limit}")
+                let more = if finder.growing { ", listing…" } else { "" };
+                format!("{found} of {listed} {noun}{limit}{more}")
             }
             (None, None) => format!("listing {noun}…"),
         };

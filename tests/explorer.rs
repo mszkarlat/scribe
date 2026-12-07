@@ -504,7 +504,15 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
         e.request_files(FileScope::Usual).is_none(),
         "one listing at a time"
     );
-    let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
+    let listed = list_files(
+        &f.root,
+        FileScope::Usual,
+        &[],
+        &no_cancel(),
+        FILE_LIMIT,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(
         e.take_files(
             FileScope::Usual,
@@ -522,7 +530,15 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
         .request_files(FileScope::Usual)
         .expect("a stale list is listed again");
     assert!(!e.files_stale(FileScope::Usual));
-    let listed = list_files(&f.root, FileScope::Usual, &[], &no_cancel(), FILE_LIMIT).unwrap();
+    let listed = list_files(
+        &f.root,
+        FileScope::Usual,
+        &[],
+        &no_cancel(),
+        FILE_LIMIT,
+        &mut |_| {},
+    )
+    .unwrap();
     e.take_files(
         FileScope::Usual,
         &again,
@@ -717,13 +733,21 @@ fn in_a_git_repo_lists_what_git_does() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
+        &mut |_| {},
     )
     .unwrap();
     assert_eq!(walked.paths, ["pkg/readme.md"]);
     // All files: what git ignores too, `.git` still left out.
-    let mut all = list_files(&f.root, FileScope::All, &[], &no_cancel(), FILE_LIMIT)
-        .unwrap()
-        .paths;
+    let mut all = list_files(
+        &f.root,
+        FileScope::All,
+        &[],
+        &no_cancel(),
+        FILE_LIMIT,
+        &mut |_| {},
+    )
+    .unwrap()
+    .paths;
     all.sort();
     assert!(all.contains(&".env".to_string()));
     assert!(all.contains(&"node_modules/pkg/readme.md".to_string()));
@@ -755,6 +779,7 @@ fn reports_a_browsed_folder_that_is_gone() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
+        &mut |_| {},
     );
     assert!(matches!(result, Err(ListError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
 }
@@ -771,7 +796,15 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
     assert_eq!(git_files(&f.root, 1000, &no_cancel()).unwrap(), None);
     // A skipped name is skipped at any depth.
     let skip = ["node_modules".to_string(), ".cache".to_string()];
-    let list = list_files(&f.root, FileScope::Usual, &skip, &no_cancel(), 1000).unwrap();
+    let list = list_files(
+        &f.root,
+        FileScope::Usual,
+        &skip,
+        &no_cancel(),
+        1000,
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(
         list.paths,
         [
@@ -784,11 +817,19 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
         ]
     );
     // All files: the skipped folders too, `.git` never.
-    let all = list_files(&f.root, FileScope::All, &skip, &no_cancel(), 1000).unwrap();
+    let all = list_files(
+        &f.root,
+        FileScope::All,
+        &skip,
+        &no_cancel(),
+        1000,
+        &mut |_| {},
+    )
+    .unwrap();
     assert!(all.paths.contains(&"node_modules/x.md".to_string()));
     assert!(all.paths.contains(&"docs/.cache/y.md".to_string()));
     assert!(!all.paths.iter().any(|p| p.starts_with(".git/")));
-    let cut = walk_files(&f.root, 3, &skip, &no_cancel()).unwrap();
+    let cut = walk_files(&f.root, 3, &skip, &no_cancel(), &mut |_| {}).unwrap();
     assert_eq!(
         (cut.paths.as_slice(), cut.partial),
         (
@@ -798,7 +839,7 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
     );
     // Stopped (scribe quitting): the walk ends instead of reading on.
     assert!(matches!(
-        walk_files(&f.root, 1000, &skip, &AtomicBool::new(true)),
+        walk_files(&f.root, 1000, &skip, &AtomicBool::new(true), &mut |_| {}),
         Err(ListError::Cancelled)
     ));
 }
@@ -824,6 +865,19 @@ fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
     }
     expected.extend(deep);
     let total = expected.len();
+    // After each depth but the last, the files so far: the start of the whole list.
+    let mut seen: Vec<usize> = Vec::new();
+    let whole = walk_files(&root, total, &[], &no_cancel(), &mut |paths| {
+        assert_eq!(paths, &expected[..paths.len()]);
+        seen.push(paths.len());
+    })
+    .unwrap();
+    assert_eq!(whole.paths, expected);
+    assert_eq!(
+        seen,
+        [1, 61],
+        "after the top, then after the thirty folders"
+    );
     // Cut nowhere, in a depth's middle, at its end, and just past it.
     for limit in [
         0,
@@ -836,7 +890,7 @@ fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
         total,
         total + 1,
     ] {
-        let list = walk_files(&root, limit, &[], &no_cancel()).unwrap();
+        let list = walk_files(&root, limit, &[], &no_cancel(), &mut |_| {}).unwrap();
         let kept = limit.min(total);
         assert_eq!(list.paths, expected[..kept], "limit {limit}");
         assert_eq!(list.partial, limit < total, "limit {limit}");

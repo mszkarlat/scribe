@@ -2903,6 +2903,46 @@ mod tests {
     }
 
     #[test]
+    fn the_box_shows_a_walks_files_so_far_until_its_whole_list_lands() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        let listed = |paths: &[&str]| {
+            let list = FileList {
+                paths: paths.iter().map(|p| p.to_string()).collect(),
+                from: ListedFrom::Walk,
+                partial: false,
+            };
+            Listed::new(list, FinderKind::File)
+        };
+        let shown = |v: &Viewer| {
+            let f = v.finder.as_ref().unwrap();
+            (f.list().map(|l| l.paths.len()), f.growing)
+        };
+        let (root, _git) = temp_repo("files-so-far");
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("o"), Instant::now());
+        let (ticket, ..) = v.request_files().expect("a walk");
+        v.take_files_so_far(FileScope::Usual, &ticket, listed(&["a.md"]));
+        assert_eq!(shown(&v), (Some(1), true));
+        v.take_files_so_far(FileScope::Usual, &ticket, listed(&["a.md", "b.md"]));
+        assert_eq!(shown(&v), (Some(2), true));
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(listed(&["a.md", "b.md", "c/d.md"])),
+        );
+        assert_eq!(shown(&v), (Some(3), false));
+        // Not kept or shown once the walk is over: a late part never replaces the whole.
+        v.take_files_so_far(FileScope::Usual, &ticket, listed(&["a.md"]));
+        assert_eq!(shown(&v), (Some(3), false));
+        // Listing again (stale), the whole stale list stays up rather than a part of the new one.
+        v.refresh_tree(None);
+        let (again, ..) = v.request_files().expect("listed again");
+        v.take_files_so_far(FileScope::Usual, &again, listed(&["a.md"]));
+        assert_eq!(shown(&v), (Some(3), false));
+    }
+
+    #[test]
     fn a_folder_outside_git_is_not_prefetched() {
         let (root, _git) = temp_repo("no-prefetch");
         let mut v = browsed_with_ignored(&root, None);
