@@ -1127,6 +1127,7 @@ if section('browse'):
         """The text of each row's preview pane: between the divider and the box's right edge."""
         return [r.split('│')[-2] for r in screen_rows() if r.count('│') >= 3]
     def previewed(text): return any(text in p for p in preview_pane())
+    with open(os.path.join(bdir, 'long.md'), 'w') as f: f.write(''.join(f'SCROLL-{i:02}\n\n' for i in range(60)))
     nav_run([bdir, '--no-restore'], rows=50, cols=200)
     key(b'o', 0.3)
     for c in b'inner': key(bytes([c]), 0.01)
@@ -1137,9 +1138,18 @@ if section('browse'):
     for c in b'notes': key(bytes([c]), 0.01)
     moved = until(lambda: previewed('BROWSE-YAML'))
     checks['find box: the preview follows the selection'] = moved and not previewed('BROWSE-INNER')
+    key(b'\x15', 0.05)
+    for c in b'long': key(bytes([c]), 0.01)
+    until(lambda: previewed('SCROLL-00'))
+    for _ in range(2): key(b'\x1b[1;2B', 0.1)  # Shift-down: the file's blank first row, then SCROLL-00
+    checks['find box: Shift-down scrolls the preview'] = previewed('SCROLL-01') and not previewed('SCROLL-00')
+    mouse(65, 150, 10); drain(0.3)  # the wheel down over the preview: 3 rows
+    checks['find box: the wheel over the preview scrolls it'] = previewed('SCROLL-02') and not previewed('SCROLL-01')
+    for _ in range(2): key(b'\x1b[1;2A', 0.1)
+    checks['find box: Shift-up scrolls it back'] = previewed('SCROLL-01') and not previewed('SCROLL-00')
     resize(24, 80)
     drain(0.5)
-    checks['find box: 80 x 24 lists without a preview'] = not any('┬' in r for r in screen_rows()) and row_of('notes.yaml') >= 0 and row_of('BROWSE-YAML') < 0
+    checks['find box: 80 x 24 lists without a preview'] = not any('┬' in r for r in screen_rows()) and row_of('long.md') >= 0 and row_of('SCROLL-') < 0
     key(b'\x1b', 0.2)
     checks['find box run: exit status 0'] = nav_quit()
 

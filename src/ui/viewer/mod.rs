@@ -121,6 +121,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("t", "hide / show the explorer"),
             ("< >, drag border", "narrow / widen the explorer"),
             ("o p", "find a file by name or path (p: also find ignored)"),
+            ("Shift-↑ ↓, wheel", "find box: scroll the preview"),
             ("s /", "search file contents (/ in the explorer)"),
             (
                 "→ Enter space",
@@ -259,6 +260,8 @@ const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// Cells per `h` / `l` press, and per horizontal wheel notch.
 const HSTEP: usize = 8;
 const WHEEL_HSTEP: usize = 4;
+/// Rows per vertical wheel notch: the document, the explorer and the find box's preview.
+const WHEEL_ROWS: isize = 3;
 /// Dragging past the top or bottom scrolls one row this often (terminals report only motion).
 const EDGE_TICK: Duration = Duration::from_millis(50);
 
@@ -1170,7 +1173,14 @@ impl Viewer {
                 ..
             } => self.mouse(*action, *button, usize::from(*x), usize::from(*y), now),
             Key::Paste(text) => self.paste(text),
-            Key::Key { name, ctrl, alt } => self.key(name, *ctrl, *alt, now),
+            Key::Key {
+                name, shift: true, ..
+            } if self.shows_preview() && matches!(name.as_str(), "up" | "down") => {
+                self.scroll_preview(if name == "down" { 1 } else { -1 })
+            }
+            Key::Key {
+                name, ctrl, alt, ..
+            } => self.key(name, *ctrl, *alt, now),
             Key::Reply(_) => Outcome::Ignore,
         };
         self.sync_hints();
@@ -1178,10 +1188,10 @@ impl Viewer {
     }
 
     fn wheel(&mut self, dir: WheelDir, x: usize, y: usize) -> Outcome {
-        if matches!(
-            self.mode,
-            Mode::Help | Mode::Outline | Mode::Finder | Mode::Output
-        ) {
+        if self.mode == Mode::Finder {
+            return self.finder_wheel(dir, x, y);
+        }
+        if matches!(self.mode, Mode::Help | Mode::Outline | Mode::Output) {
             return Outcome::Ignore;
         }
         if x.saturating_sub(1) < self.explorer_edge() {
@@ -1189,7 +1199,14 @@ impl Viewer {
             if matches!(dir, WheelDir::Up | WheelDir::Down) {
                 let height = self.explorer_height();
                 if let Some(e) = self.explorer.as_mut() {
-                    e.wheel(if dir == WheelDir::Down { 3 } else { -3 }, height);
+                    e.wheel(
+                        if dir == WheelDir::Down {
+                            WHEEL_ROWS
+                        } else {
+                            -WHEEL_ROWS
+                        },
+                        height,
+                    );
                 }
             }
             return Outcome::Paint;
@@ -1212,9 +1229,9 @@ impl Viewer {
         }
         let top = self.top as isize;
         self.scroll_to(if dir == WheelDir::Down {
-            top + 3
+            top + WHEEL_ROWS
         } else {
-            top - 3
+            top - WHEEL_ROWS
         })
     }
 
@@ -3064,6 +3081,78 @@ mod tests {
     }
 
     #[test]
+    fn shift_arrows_and_the_wheel_over_the_pane_scroll_the_preview() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::explorer::load::from_source;
+        use crate::term::input::Mods;
+        let now = Instant::now();
+        let (root, _git) = temp_repo("preview-scroll");
+        let mut v = browsed_with_ignored(&root, None);
+        v.resize(200, 50);
+        v.handle(&Key::named("o"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: vec!["long.md".to_string()],
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::File)),
+        );
+        let request = v.request_preview().expect("the top match");
+        let path = request.path.clone();
+        // Paragraphs a blank row apart, under the layout's own blank first row.
+        let source: String = (0..60).map(|i| format!("Para {i:02}\n\n")).collect();
+        let bytes = source.len() as u64;
+        assert!(v.take_preview(request, from_source(&path, source, bytes, |_| false)));
+        // 200 × 50: the preview pane from cell 81, its heading on row 2, the file from row 3.
+        let first_para = |v: &mut Viewer| -> String {
+            let body = v.frame(now).body;
+            body[3..48]
+                .iter()
+                .map(|r| row_text(r).chars().skip(81).collect::<String>())
+                .find(|t| t.trim_start().starts_with("Para"))
+                .map(|t| t.trim().trim_end_matches('│').trim().to_string())
+                .unwrap_or_default()
+        };
+        let shifted = |name: &str| Key::Key {
+            name: name.into(),
+            ctrl: false,
+            alt: false,
+            shift: true,
+        };
+        let wheel = |dir: WheelDir, x: u16| Key::Wheel {
+            dir,
+            x,
+            y: 10,
+            mods: Mods::default(),
+        };
+        assert_eq!(first_para(&mut v), "Para 00");
+        v.handle(&shifted("down"), now);
+        v.handle(&shifted("down"), now);
+        assert_eq!(first_para(&mut v), "Para 01", "two rows down");
+        v.handle(&wheel(WheelDir::Down, 90), now);
+        assert_eq!(first_para(&mut v), "Para 02", "three more");
+        v.handle(&wheel(WheelDir::Down, 10), now);
+        assert_eq!(first_para(&mut v), "Para 02", "the wheel over the list");
+        for _ in 0..10 {
+            v.handle(&shifted("up"), now);
+        }
+        assert_eq!(first_para(&mut v), "Para 00", "not above the top");
+        for _ in 0..50 {
+            v.handle(&wheel(WheelDir::Down, 90), now);
+        }
+        let body = v.frame(now).body;
+        let shown = |text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(shown("Para 59"), "the end is shown");
+        assert!(!shown("Para 36"), "and not scrolled past");
+        assert_eq!(v.mode, Mode::Finder, "the box stays open");
+    }
+
+    #[test]
     fn a_folder_outside_git_is_not_prefetched() {
         let (root, _git) = temp_repo("no-prefetch");
         let mut v = browsed_with_ignored(&root, None);
@@ -3654,6 +3743,7 @@ mod tests {
             name: name.into(),
             ctrl,
             alt: false,
+            shift: false,
         }
     }
 

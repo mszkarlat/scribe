@@ -24,10 +24,11 @@ use crate::style::text::{
     truncate_segments,
 };
 use crate::style::theme;
+use crate::term::input::WheelDir;
 use crate::ui::highlights::Asker;
 
 use super::finder_box::{Geometry, Split, draw_panes, finder_geometry};
-use super::{Mode, NOTE_MS, Outcome, Viewer, one_line, place_box};
+use super::{Mode, NOTE_MS, Outcome, Viewer, WHEEL_ROWS, one_line, place_box};
 
 /// How long a background listing's failure stays on screen, as the run loop's git errors do.
 const ERROR_NOTE_MS: u64 = 4000;
@@ -907,6 +908,40 @@ impl Viewer {
         finder_geometry(self.cols, self.body_height(), preview)
     }
 
+    /// Whether the open box has a preview pane (the file box, with room for one).
+    pub(super) fn shows_preview(&self) -> bool {
+        self.mode == Mode::Finder
+            && self
+                .finder_box()
+                .is_some_and(|g| g.preview_size().is_some())
+    }
+
+    /// Shift-↑ / ↓, or the wheel over the pane: scroll the preview, its heading kept.
+    pub(super) fn scroll_preview(&mut self, delta: isize) -> Outcome {
+        let Some((_, height)) = self.finder_box().and_then(|g| g.preview_size()) else {
+            return Outcome::Ignore;
+        };
+        let room = height.saturating_sub(1);
+        let max = self.finder_preview.rows().len().saturating_sub(room);
+        self.finder_preview.scroll(delta, max);
+        Outcome::Paint
+    }
+
+    /// The wheel over the find box: scrolls the preview when over its pane (1-based `x`, `y`).
+    pub(super) fn finder_wheel(&mut self, dir: WheelDir, x: usize, y: usize) -> Outcome {
+        let over = self
+            .finder_box()
+            .is_some_and(|g| g.in_preview(x.saturating_sub(1), y.saturating_sub(1)));
+        if !over {
+            return Outcome::Ignore;
+        }
+        match dir {
+            WheelDir::Down => self.scroll_preview(WHEEL_ROWS),
+            WheelDir::Up => self.scroll_preview(-WHEEL_ROWS),
+            WheelDir::Left | WheelDir::Right => Outcome::Ignore,
+        }
+    }
+
     /// The matches shown at once: the list's pane less its prompt and footer rows.
     fn finder_visible(&self) -> usize {
         let rows = self.finder_box().map_or(0, |g| g.list_size().1);
@@ -948,8 +983,14 @@ impl Viewer {
         let heading = format!("{}{}", " ".repeat(PREVIEW_MARGIN), fit_tail(&name, room));
         let mut rows = vec![vec![seg(heading, &theme::FINDER_PATH)]];
         let lines = self.finder_preview.rows();
-        let body = height.saturating_sub(1).min(lines.len());
-        rows.extend(lines[..body].iter().map(|line| line.segs.clone()));
+        let room = height.saturating_sub(1);
+        // A narrower pane has fewer rows than were scrolled through: the last ones shown.
+        let top = self
+            .finder_preview
+            .top()
+            .min(lines.len().saturating_sub(room));
+        let end = (top + room).min(lines.len());
+        rows.extend(lines[top..end].iter().map(|line| line.segs.clone()));
         rows
     }
 

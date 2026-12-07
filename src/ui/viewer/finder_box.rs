@@ -59,6 +59,20 @@ impl Geometry {
             Split::ListOnly => None,
         }
     }
+
+    /// Whether the body cell at `col`, `row` (0-based) lies in the preview's pane.
+    pub fn in_preview(&self, col: usize, row: usize) -> bool {
+        let Some((width, height)) = self.preview_size() else {
+            return false;
+        };
+        // Past the frame's left edge and top, and past the list and the divider.
+        let (left, top) = match self.split {
+            Split::Side { list, .. } => (self.left + 1 + list + 1, self.top + 1),
+            Split::Stacked { list, .. } => (self.left + 1, self.top + 1 + list + 1),
+            Split::ListOnly => return false,
+        };
+        (left..left + width).contains(&col) && (top..top + height).contains(&row)
+    }
 }
 
 /// The box for a body of `cols` × `height` cells. `preview` is false for the boxes that have
@@ -283,6 +297,39 @@ mod tests {
             height,
             split,
         }
+    }
+
+    #[test]
+    fn the_preview_pane_starts_past_the_list_and_the_divider() {
+        // 12 × 6: frame, 4 list cells, divider, 5 preview cells, frame.
+        let side = boxed(
+            Split::Side {
+                list: 4,
+                preview: 5,
+            },
+            12,
+            6,
+        );
+        assert!(side.in_preview(6, 1) && side.in_preview(10, 4));
+        assert!(!side.in_preview(5, 1), "the divider");
+        assert!(!side.in_preview(11, 1), "the right edge");
+        assert!(
+            !side.in_preview(6, 0) && !side.in_preview(6, 5),
+            "the frame"
+        );
+        // 10 × 9: frame, 3 list rows, divider, 3 preview rows, frame.
+        let stacked = boxed(
+            Split::Stacked {
+                list: 3,
+                preview: 3,
+            },
+            10,
+            9,
+        );
+        assert!(stacked.in_preview(1, 5) && stacked.in_preview(8, 7));
+        assert!(!stacked.in_preview(1, 4), "the divider");
+        assert!(!stacked.in_preview(1, 3), "the list");
+        assert!(!boxed(Split::ListOnly, 10, 9).in_preview(1, 5));
     }
 
     #[test]

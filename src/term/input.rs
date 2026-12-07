@@ -26,7 +26,14 @@ pub enum MouseAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
     /// A key: a character (`q`, `G`, `/`) or a name (`up`, `pgdn`, `escape`, `enter`, `tab`).
-    Key { name: String, ctrl: bool, alt: bool },
+    /// `shift` is reported only for named keys sent with a modifier (`ESC[1;2A` is Shift-up); a
+    /// character carries it in its case.
+    Key {
+        name: String,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+    },
     /// x and y are 1-based cells.
     Wheel {
         dir: WheelDir,
@@ -55,6 +62,7 @@ impl Key {
             name: name.to_string(),
             ctrl: false,
             alt: false,
+            shift: false,
         }
     }
 }
@@ -75,28 +83,36 @@ fn csi_key(body: &str) -> Option<&'static str> {
     Some(name)
 }
 
-/// The key a CSI body names, modifiers ignored: `1;5A` (Ctrl-up) is up, `5;2~` is page up.
-fn csi_key_name(body: &str) -> Option<&'static str> {
+/// The key a CSI body names, and whether Shift was held: `1;2A` is Shift-up, `5;2~` Shift-page
+/// up. Ctrl and Alt are ignored: `1;5A` (Ctrl-up) is up.
+fn csi_key_name(body: &str) -> Option<(&'static str, bool)> {
     if let Some(name) = csi_key(body) {
-        return Some(name);
+        return Some((name, false));
     }
     if let Some(rest) = body.strip_prefix("1;") {
         let digits = rest.chars().take_while(char::is_ascii_digit).count();
         if digits > 0
             && let Some(name) = csi_key(&rest[digits..])
         {
-            return Some(name);
+            return Some((name, shift_held(&rest[..digits])));
         }
     }
     if let Some(semi) = body.find(';')
         && body.ends_with('~')
-        && body[semi + 1..body.len() - 1]
-            .chars()
-            .all(|c| c.is_ascii_digit())
     {
-        return csi_key(&format!("{}~", &body[..semi]));
+        let modifier = &body[semi + 1..body.len() - 1];
+        if modifier.chars().all(|c| c.is_ascii_digit()) {
+            let name = csi_key(&format!("{}~", &body[..semi]))?;
+            return Some((name, shift_held(modifier)));
+        }
     }
     None
+}
+
+/// A CSI modifier parameter is 1 plus a bit mask, Shift its lowest bit.
+fn shift_held(modifier: &str) -> bool {
+    let value: u32 = modifier.parse().unwrap_or(1);
+    value.saturating_sub(1) & 1 == 1
 }
 
 /// How long a lone ESC waits for the rest of a sequence before it counts as the Escape key (ms).
@@ -334,7 +350,12 @@ impl KeyDecoder {
                     continue;
                 }
                 match csi_key_name(&body) {
-                    Some(name) => keys.push(Key::named(name)),
+                    Some((name, shift)) => keys.push(Key::Key {
+                        name: name.to_string(),
+                        ctrl: false,
+                        alt: false,
+                        shift,
+                    }),
                     None => keys.push(Key::Reply(whole)),
                 }
                 continue;
@@ -345,6 +366,7 @@ impl KeyDecoder {
                     name,
                     ctrl,
                     alt: true,
+                    shift: false,
                 });
             }
             i += 2;
@@ -581,6 +603,7 @@ fn extra_button(button: u8, release_or_drag: bool, mods: Mods) -> Option<Key> {
         name: name.to_string(),
         ctrl: mods.ctrl,
         alt: mods.alt,
+        shift: mods.shift,
     })
 }
 
@@ -595,12 +618,14 @@ fn plain_key(ch: char) -> Key {
                 name: letter.to_string(),
                 ctrl: true,
                 alt: false,
+                shift: false,
             }
         }
         c => Key::Key {
             name: c.to_string(),
             ctrl: false,
             alt: false,
+            shift: false,
         },
     }
 }
@@ -629,7 +654,8 @@ mod tests {
             [Key::Key {
                 name: "c".into(),
                 ctrl: true,
-                alt: false
+                alt: false,
+                shift: false
             }]
         );
         assert_eq!(
@@ -637,9 +663,24 @@ mod tests {
             [Key::Key {
                 name: "q".into(),
                 ctrl: false,
-                alt: true
+                alt: true,
+                shift: false
             }]
         );
+    }
+
+    #[test]
+    fn shift_is_read_from_a_named_keys_modifier() {
+        let shifted = |name: &str| Key::Key {
+            name: name.into(),
+            ctrl: false,
+            alt: false,
+            shift: true,
+        };
+        assert_eq!(decode("\x1b[1;2A"), [shifted("up")]);
+        assert_eq!(decode("\x1b[1;6B"), [shifted("down")], "Ctrl-Shift");
+        assert_eq!(decode("\x1b[6;2~"), [shifted("pgdn")]);
+        assert_eq!(decode("\x1b[1;3B"), [Key::named("down")], "Alt only");
     }
 
     #[test]

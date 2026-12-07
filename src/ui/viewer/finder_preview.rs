@@ -19,6 +19,9 @@ pub struct FinderPreview {
     shown: Option<(PathBuf, Loaded)>,
     /// The shown file laid out, and the width it was laid out at; None until (laid out again).
     rows: Option<(usize, Vec<Line>)>,
+    /// The first of the rows shown: 0 for a file newly shown, kept when the same file is loaded
+    /// again after a change.
+    top: usize,
 }
 
 impl FinderPreview {
@@ -49,12 +52,16 @@ impl FinderPreview {
         self.asked = None;
         self.shown = None;
         self.rows = None;
+        self.top = 0;
     }
 
     /// A load landed: kept when it answers the latest request (true), else dropped.
     pub fn take(&mut self, request: Request, loaded: Loaded) -> bool {
         if request.generation != self.generation || self.asked.is_none() {
             return false;
+        }
+        if self.shown() != Some(request.path.as_path()) {
+            self.top = 0;
         }
         self.shown = Some((request.path, loaded));
         self.rows = None;
@@ -83,6 +90,17 @@ impl FinderPreview {
         self.rows
             .as_ref()
             .map_or(&[], |(_, lines)| lines.as_slice())
+    }
+
+    /// Scroll by `delta` rows, kept between the first row and `max`.
+    pub fn scroll(&mut self, delta: isize, max: usize) {
+        let top = self.top as isize + delta;
+        self.top = top.clamp(0, max as isize) as usize;
+    }
+
+    /// The first of the rows shown.
+    pub fn top(&self) -> usize {
+        self.top
     }
 
     /// Highlighting progressed: the rows are laid out again when next drawn.
@@ -146,6 +164,27 @@ mod tests {
         let b = preview.want(Path::new("/r/b.md")).expect("asked");
         preview.take(b, notice("b"));
         assert!(preview.to_lay_out(40).is_some(), "another file landed");
+    }
+
+    #[test]
+    fn scrolling_is_clamped_kept_for_the_same_file_and_reset_for_another() {
+        let mut preview = FinderPreview::default();
+        let a = preview.want(Path::new("/r/a.md")).expect("asked");
+        preview.take(a, notice("a"));
+        preview.scroll(-1, 10);
+        assert_eq!(preview.top(), 0, "not above the first row");
+        preview.scroll(25, 10);
+        assert_eq!(preview.top(), 10, "not past the last");
+        preview.scroll(-3, 10);
+        assert_eq!(preview.top(), 7);
+        // Loaded again after a change on disk: the same place.
+        preview.forget(|_| true);
+        let again = preview.want(Path::new("/r/a.md")).expect("asked again");
+        preview.take(again, notice("a, changed"));
+        assert_eq!(preview.top(), 7);
+        let b = preview.want(Path::new("/r/b.md")).expect("asked");
+        preview.take(b, notice("b"));
+        assert_eq!(preview.top(), 0, "another file starts at its top");
     }
 
     #[test]
