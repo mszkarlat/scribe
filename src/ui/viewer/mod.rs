@@ -3545,6 +3545,31 @@ mod tests {
     }
 
     #[test]
+    fn the_file_box_splits_side_by_side_stacked_or_not_at_all() {
+        use crate::explorer::finder::{Finder, FinderKind};
+        let now = Instant::now();
+        let mut v = viewer(5);
+        v.finder = Some(Finder::new(FinderKind::File));
+        v.mode = Mode::Finder;
+        let has = |body: &[Vec<Segment>], c: char| body.iter().any(|r| row_text(r).contains(c));
+        v.resize(200, 50);
+        let side = v.frame(now).body;
+        assert!(has(&side, '┬') && has(&side, '┴'), "a divider down the box");
+        assert!(!has(&side, '├'));
+        v.resize(110, 50);
+        let stacked = v.frame(now).body;
+        assert!(
+            has(&stacked, '├') && has(&stacked, '┤'),
+            "a divider across the box"
+        );
+        assert!(!has(&stacked, '┬'));
+        v.resize(80, 24);
+        let alone = v.frame(now).body;
+        assert!(has(&alone, '╭'), "the box is drawn");
+        assert!(!has(&alone, '┬') && !has(&alone, '├'), "the list alone");
+    }
+
+    #[test]
     fn scroll_keys_move_and_clamp() {
         let now = Instant::now();
         let mut v = viewer(100);

@@ -1121,6 +1121,28 @@ if section('browse'):
     checks['browse: a file deleted on disk leaves the explorer'] = listed and row_of('blob.bin') < 0 and row_of('notes.yaml') >= 0
     checks['browse run: exit status 0'] = nav_quit()
 
+    # The find box on a large screen: the list beside a preview of the selected file, loaded by
+    # the preview thread; on 80 x 24 the list alone.
+    def preview_pane():
+        """The text of each row's preview pane: between the divider and the box's right edge."""
+        return [r.split('│')[-2] for r in screen_rows() if r.count('│') >= 3]
+    def previewed(text): return any(text in p for p in preview_pane())
+    nav_run([bdir, '--no-restore'], rows=50, cols=200)
+    key(b'o', 0.3)
+    for c in b'inner': key(bytes([c]), 0.01)
+    shown = until(lambda: previewed('BROWSE-INNER'))
+    checks['find box: a wide screen puts a preview beside the list'] = any('┬' in r for r in screen_rows())
+    checks['find box: the preview shows the selected file under its path'] = shown and previewed('sub/inner.md')
+    key(b'\x15', 0.05)  # Ctrl-U clears the query
+    for c in b'notes': key(bytes([c]), 0.01)
+    moved = until(lambda: previewed('BROWSE-YAML'))
+    checks['find box: the preview follows the selection'] = moved and not previewed('BROWSE-INNER')
+    resize(24, 80)
+    drain(0.5)
+    checks['find box: 80 x 24 lists without a preview'] = not any('┬' in r for r in screen_rows()) and row_of('notes.yaml') >= 0 and row_of('BROWSE-YAML') < 0
+    key(b'\x1b', 0.2)
+    checks['find box run: exit status 0'] = nav_quit()
+
     # The finder while files are written steadily, as by an agent at work: each change reads the
     # folders again, which must not stop the listing running, or a folder slower to list than the
     # changes come never shows its files. A fresh start for each box, so each lists from nothing.
