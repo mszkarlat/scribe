@@ -49,6 +49,7 @@ use crate::explorer::pane::Explorer;
 use crate::nav::command::{output_rows, prompt_status};
 
 mod browse;
+use browse::Arrangement;
 mod command;
 mod finder_box;
 mod finder_preview;
@@ -524,11 +525,11 @@ impl Viewer {
         self.explorer_edge() + self.number_cols
     }
 
-    /// The first screen column past the explorer and its border.
+    /// The first screen column past the explorer and its border; 0 with it stacked above.
     fn explorer_edge(&self) -> usize {
-        match self.explorer_cols() {
-            0 => 0,
-            w => w + 1,
+        match self.arrangement() {
+            Arrangement::Side { cols } => cols + 1,
+            _ => 0,
         }
     }
 
@@ -572,8 +573,14 @@ impl Viewer {
         }
     }
 
-    fn body_height(&self) -> usize {
+    /// Rows above the status bar: the explorer's and the document's.
+    fn screen_rows(&self) -> usize {
         self.rows.saturating_sub(1).max(1)
+    }
+
+    /// Rows of the document's pane: the screen's, less the explorer stacked above it.
+    fn body_height(&self) -> usize {
+        self.screen_rows().saturating_sub(self.doc_top()).max(1)
     }
 
     fn max_top(&self) -> usize {
@@ -851,6 +858,8 @@ impl Viewer {
         self.cols = cols;
         self.rows = rows;
         self.relayout(None);
+        // The explorer may have moved above the document, or beside it, and changed height.
+        self.keep_cursor_in_view();
     }
 
     /// Open at a remembered position.
@@ -1206,8 +1215,8 @@ impl Viewer {
         if matches!(self.mode, Mode::Help | Mode::Outline | Mode::Output) {
             return Outcome::Ignore;
         }
-        if x.saturating_sub(1) < self.explorer_edge() {
-            // Over the explorer: scroll its list.
+        if x.saturating_sub(1) < self.explorer_edge() || y.saturating_sub(1) < self.doc_top() {
+            // Over the explorer (or its rule): scroll its list.
             if matches!(dir, WheelDir::Up | WheelDir::Down) {
                 let height = self.explorer_height();
                 if let Some(e) = self.explorer.as_mut() {
@@ -1228,7 +1237,7 @@ impl Viewer {
             self.mode = Mode::Normal;
         }
         if matches!(dir, WheelDir::Left | WheelDir::Right) {
-            let i = self.top + y.saturating_sub(1);
+            let i = self.top + y.saturating_sub(1 + self.doc_top());
             let delta = if dir == WheelDir::Right {
                 WHEEL_HSTEP as isize
             } else {
@@ -1551,13 +1560,20 @@ impl Viewer {
                 _ => Outcome::Ignore,
             };
         }
-        // Columns of the document's pane: the explorer (browse mode) is to its left.
-        if screen_col < self.explorer_edge() {
-            if action == MouseAction::Press && !self.dragging {
-                return self.explorer_click(row, screen_col);
+        // The document's pane: the explorer (browse mode) is to its left, or above it. A drag
+        // from the document up over a stacked explorer goes on selecting, scrolling up.
+        let doc_top = self.doc_top();
+        let over_explorer = screen_col < self.explorer_edge() || row < doc_top;
+        if over_explorer && action == MouseAction::Press {
+            if self.dragging {
+                return Outcome::Ignore;
             }
+            return self.explorer_click(row, screen_col);
+        }
+        if screen_col < self.explorer_edge() {
             return Outcome::Ignore;
         }
+        let row = row.saturating_sub(doc_top);
         // Over the number column counts as the row's first cell.
         let col = screen_col.saturating_sub(self.pane_left());
         if action == MouseAction::Press && self.explorer.is_some() {
@@ -2402,13 +2418,20 @@ impl Viewer {
         }
         self.prefix_numbers(&mut body);
         self.prefix_explorer(&mut body, h);
+        // Over the whole body from here: the explorer may be stacked above the document.
+        let screen = self.screen_rows();
         if let Some(rows) = help.as_ref().filter(|_| !help_fits) {
-            draw_box(&mut body, rows, self.cols, h);
+            draw_box(&mut body, rows, self.cols, screen);
         }
         if self.mode == Mode::Output
             && let Some((title, lines)) = &self.command.output
         {
-            draw_box(&mut body, &output_rows(title, lines, h), self.cols, h);
+            draw_box(
+                &mut body,
+                &output_rows(title, lines, screen),
+                self.cols,
+                screen,
+            );
         }
         if self.mode == Mode::Finder && self.finder.is_some() {
             self.draw_finder(&mut body);
@@ -2806,8 +2829,69 @@ mod tests {
         let explorer = Explorer::new(root.clone(), false);
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), None);
         assert_eq!(v.explorer_cols(), 40);
-        v.resize(60, 24);
+        // Too short to stack: beside the document still.
+        v.resize(60, 15);
         assert_eq!(v.explorer_cols(), 29, "the document keeps 30 columns");
+    }
+
+    #[test]
+    fn a_narrow_tall_window_stacks_the_explorer_above_the_document() {
+        let now = Instant::now();
+        let mut v = browsing_viewer("stacked");
+        v.resize(60, 30);
+        // 29 body rows: 11 for the explorer, its rule, 17 for the document at full width.
+        assert_eq!(v.arrangement(), Arrangement::Stacked { rows: 11 });
+        assert_eq!((v.doc_top(), v.body_height(), v.pane_cols()), (12, 17, 60));
+        let body = v.frame(now).body;
+        assert_eq!(body.len(), 29);
+        assert_eq!(row_text(&body[11]), "─".repeat(60));
+        // The document's top margin, then its first paragraph.
+        assert!(row_text(&body[13]).contains("Paragraph 0."));
+        assert!(
+            body.iter().all(|row| !row_text(row).contains('│')),
+            "no side border"
+        );
+        // Too short to stack, or wide enough: beside it again.
+        v.resize(60, 15);
+        assert_eq!(v.arrangement(), Arrangement::Side { cols: 29 });
+        v.resize(80, 30);
+        assert_eq!(v.arrangement(), Arrangement::Side { cols: 30 });
+        assert_eq!(v.doc_top(), 0);
+    }
+
+    #[test]
+    fn a_stacked_explorer_takes_clicks_and_the_wheel_above_its_rule() {
+        let now = Instant::now();
+        let mut v = browsing_viewer("stacked-mouse");
+        v.resize(60, 30);
+        let mouse = |action: MouseAction, y: u16| Key::Mouse {
+            action,
+            button: 0,
+            x: 10,
+            y,
+            mods: Default::default(),
+        };
+        let press = |y: u16| mouse(MouseAction::Press, y);
+        v.handle(&press(15), now);
+        assert!(!v.explorer_focused, "a click on the document");
+        assert_eq!(v.selection.map(|s| s.anchor.line), Some(2), "its third row");
+        v.handle(&mouse(MouseAction::Release, 15), now);
+        v.handle(&press(2), now);
+        assert!(v.explorer_focused, "a click on the explorer");
+        let wheel = |y: u16| Key::Wheel {
+            dir: WheelDir::Down,
+            x: 10,
+            y,
+            mods: Default::default(),
+        };
+        v.handle(&wheel(5), now);
+        assert_eq!(v.top, 0, "the wheel over the explorer leaves the document");
+        v.handle(&wheel(20), now);
+        assert_eq!(v.top, WHEEL_ROWS as usize);
+        // No border to drag or width to change.
+        assert!(!v.on_explorer_border(3, 30));
+        v.handle(&Key::named(">"), now);
+        assert_eq!(v.explorer_cols(), 60);
     }
 
     #[test]

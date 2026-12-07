@@ -1119,6 +1119,13 @@ if section('browse'):
     os.remove(os.path.join(bdir, 'blob.bin'))
     drain(1.5)
     checks['browse: a file deleted on disk leaves the explorer'] = listed and row_of('blob.bin') < 0 and row_of('notes.yaml') >= 0
+    # Narrow and tall: the explorer above the document, a rule between, no side border.
+    resize(30, 60); drain(0.5)
+    fr = screen_rows()
+    rule = next((r for r, line in enumerate(fr) if line == '─' * 60), -1)
+    checks['browse: a narrow window stacks the explorer above the file'] = 0 < rule < row_of('BROWSE-README') and 0 <= folder_row('▸', 'sub') < rule and not any('│' in line for line in fr[:-1])
+    resize(24, 80); drain(0.5)
+    checks['browse: wide again, the explorer is beside the file'] = '│' in screen_rows()[row_of('BROWSE-README')]
     checks['browse run: exit status 0'] = nav_quit()
 
     # The find box on a large screen: the list beside a preview of the selected file, loaded by

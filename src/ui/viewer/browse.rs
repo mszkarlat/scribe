@@ -44,17 +44,73 @@ const MIN_WIDTH: usize = 12;
 const WIDTH_STEP: usize = 4;
 const EXPLORER_MIN_COLS: usize = 50;
 const DOCUMENT_MIN_COLS: usize = 30;
+/// Beside the document from a window this wide; narrower, above it once the body has
+/// `STACKED_FROM_ROWS` rows, taking `STACKED_SHARE` percent of them (its rule not counted).
+const SIDE_FROM_COLS: usize = 80;
+const STACKED_FROM_ROWS: usize = 20;
+const STACKED_SHARE: usize = 40;
+
+/// Where the explorer sits in the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arrangement {
+    /// Hidden, or no room for it.
+    None,
+    /// Left of the document: its width, a `│` border after it.
+    Side { cols: usize },
+    /// Above the document, the window's width: its rows, a `─` rule under them.
+    Stacked { rows: usize },
+}
 /// The mode bar and the info strip show only while they leave the tree at least this many rows.
 const MIN_TREE_ROWS: usize = 8;
 
 impl Viewer {
-    /// Cells the explorer takes (0: none, hidden, or the window is too narrow), border not counted.
-    pub(super) fn explorer_cols(&self) -> usize {
-        if self.explorer.is_none() || !self.explorer_shown || self.cols < EXPLORER_MIN_COLS {
-            return 0;
+    /// Where the explorer sits: beside the document in a wide window, above it in a narrow and
+    /// tall one, beside it again in a narrow and short one while it fits, else nowhere.
+    pub(super) fn arrangement(&self) -> Arrangement {
+        if self.explorer.is_none() || !self.explorer_shown {
+            return Arrangement::None;
+        }
+        let rows = self.screen_rows();
+        if self.cols < SIDE_FROM_COLS && rows >= STACKED_FROM_ROWS {
+            return Arrangement::Stacked {
+                rows: (rows - 1) * STACKED_SHARE / 100,
+            };
+        }
+        if self.cols < EXPLORER_MIN_COLS {
+            return Arrangement::None;
         }
         let width = self.explorer_width.unwrap_or(DEFAULT_WIDTH);
-        self.clamp_explorer(width)
+        Arrangement::Side {
+            cols: self.clamp_explorer(width),
+        }
+    }
+
+    /// Cells the explorer takes across (0: none, hidden, or the window is too small), border not
+    /// counted; the window's width when stacked.
+    pub(super) fn explorer_cols(&self) -> usize {
+        match self.arrangement() {
+            Arrangement::None => 0,
+            Arrangement::Side { cols } => cols,
+            Arrangement::Stacked { .. } => self.cols,
+        }
+    }
+
+    /// Rows the explorer takes down, its mode bar and info strip included: the body beside the
+    /// document, its share above it, the rule under it not counted.
+    fn explorer_rows(&self) -> usize {
+        match self.arrangement() {
+            Arrangement::None => 0,
+            Arrangement::Side { .. } => self.screen_rows(),
+            Arrangement::Stacked { rows } => rows,
+        }
+    }
+
+    /// The document's first screen row: past the stacked explorer and its rule, else 0.
+    pub(super) fn doc_top(&self) -> usize {
+        match self.arrangement() {
+            Arrangement::Stacked { rows } => rows + 1,
+            _ => 0,
+        }
     }
 
     fn clamp_explorer(&self, width: usize) -> usize {
@@ -69,7 +125,7 @@ impl Viewer {
             return 0;
         }
         let rows = META_ROWS + 1;
-        if self.body_height().saturating_sub(self.bar_rows() + rows) >= MIN_TREE_ROWS {
+        if self.explorer_rows().saturating_sub(self.bar_rows() + rows) >= MIN_TREE_ROWS {
             rows
         } else {
             0
@@ -79,15 +135,17 @@ impl Viewer {
     /// Rows the mode bar takes under the tree: 1 in a git folder with room for it, else 0.
     fn bar_rows(&self) -> usize {
         let in_git = self.explorer.as_ref().is_some_and(|e| e.in_git());
-        if !in_git || self.explorer_cols() == 0 || self.body_height() <= MIN_TREE_ROWS {
+        if !in_git || self.explorer_cols() == 0 || self.explorer_rows() <= MIN_TREE_ROWS {
             return 0;
         }
         1
     }
 
-    /// Rows the explorer's tree takes: the body, less the mode bar and the info strip.
+    /// Rows the explorer's tree takes: its rows, less the mode bar and the info strip.
     pub(super) fn explorer_height(&self) -> usize {
-        self.body_height() - self.bar_rows() - self.strip_rows()
+        self.explorer_rows()
+            .saturating_sub(self.bar_rows() + self.strip_rows())
+            .max(1)
     }
 
     /// Which of the explorer's views is on, from the state `c` and `d` keep.
@@ -131,7 +189,7 @@ impl Viewer {
     }
 
     /// The tree got shorter or taller: keep the cursor in view.
-    fn keep_cursor_in_view(&mut self) {
+    pub(super) fn keep_cursor_in_view(&mut self) {
         let height = self.explorer_height();
         if let Some(e) = self.explorer.as_mut()
             && let Some(row) = e.current()
@@ -398,6 +456,12 @@ impl Viewer {
 
     /// `<` / `>`: narrow or widen the explorer by a step.
     fn resize_explorer(&mut self, wider: bool, now: Instant) -> Outcome {
+        if let Arrangement::Stacked { .. } = self.arrangement() {
+            return self.say(
+                "the explorer is above the document: widen the window to resize it",
+                now,
+            );
+        }
         let current = self.explorer_cols();
         if current == 0 {
             let why = if self.explorer_shown {
@@ -433,18 +497,19 @@ impl Viewer {
 
     /// Whether a screen cell is on the explorer's border.
     pub(super) fn on_explorer_border(&self, row: usize, col: usize) -> bool {
-        let border = self.explorer_cols();
-        border > 0 && col == border && row < self.body_height()
+        let Arrangement::Side { cols } = self.arrangement() else {
+            return false;
+        };
+        col == cols && row < self.screen_rows()
     }
 
     /// The border is dragged to screen column `col`: it follows, as far as it goes.
     pub(super) fn drag_border(&mut self, col: usize, now: Instant) -> Outcome {
-        let current = self.explorer_cols();
-        // Hidden, or the window got too narrow, under the drag.
-        if current == 0 {
+        // Hidden, stacked, or the window got too narrow, under the drag.
+        let Arrangement::Side { cols: current } = self.arrangement() else {
             self.resizing = false;
             return Outcome::Ignore;
-        }
+        };
         let next = self.clamp_explorer(col);
         if next == current {
             return Outcome::Ignore;
@@ -636,7 +701,8 @@ impl Viewer {
         out
     }
 
-    /// Put the explorer, its info strip and its border in front of each body row.
+    /// Put the explorer, its info strip and its border in front of each body row, or above the
+    /// body with a rule under them when stacked.
     pub(super) fn prefix_explorer(&mut self, body: &mut Vec<Vec<Segment>>, height: usize) {
         let side = self.explorer_cols();
         if side == 0 {
@@ -671,10 +737,9 @@ impl Viewer {
         } else {
             theme::EXPLORER_BORDER_VIEWER
         };
-        while body.len() < height {
-            body.push(Vec::new());
-        }
-        for (r, doc_row) in body.iter_mut().enumerate().take(height) {
+        let explorer_rows = self.explorer_rows();
+        let mut tinted: Vec<Vec<Segment>> = Vec::with_capacity(explorer_rows);
+        for r in 0..explorer_rows {
             let mut row: Vec<Segment> = rows
                 .get(r)
                 .cloned()
@@ -688,6 +753,17 @@ impl Viewer {
                     .map(|s| seg(s.text, &s.style.merge(tint)))
                     .collect();
             }
+            tinted.push(row);
+        }
+        while body.len() < height {
+            body.push(Vec::new());
+        }
+        if let Arrangement::Stacked { .. } = self.arrangement() {
+            tinted.push(vec![seg("─".repeat(side), &border_style)]);
+            body.splice(0..0, tinted);
+            return;
+        }
+        for (doc_row, mut row) in body.iter_mut().take(height).zip(tinted) {
             row.push(seg("│", &border_style));
             row.append(doc_row);
             *doc_row = row;
@@ -906,7 +982,7 @@ impl Viewer {
             .finder
             .as_ref()
             .is_some_and(|f| f.kind == FinderKind::File);
-        finder_geometry(self.cols, self.body_height(), preview)
+        finder_geometry(self.cols, self.screen_rows(), preview)
     }
 
     /// Whether the open box has a preview pane (the file box, with room for one).
