@@ -41,7 +41,7 @@ use crate::style::text::{
 use crate::style::theme;
 use crate::term::input::{Key, MouseAction, WheelDir};
 
-use super::highlights::Highlights;
+use super::highlights::{Asker, Highlights};
 use crate::explorer::finder::Finder;
 use crate::explorer::meta::Meta;
 use crate::explorer::modes;
@@ -616,7 +616,7 @@ impl Viewer {
         // Before the anchor is looked up: the removed rows are part of what is on screen. Before
         // the misses are sent: the old file's highlighting is one of them.
         let removed = self.removed_view(&lines, &lookup);
-        let requested = highlights.map(Highlights::request_missing);
+        let requested = highlights.map(|h| h.request_missing(Asker::Document));
         self.git.removed_at = None;
         let mut head_marks = None;
         match removed {
@@ -753,20 +753,27 @@ impl Viewer {
         self.diagrams.is_some()
     }
 
-    /// Lay out again with what has been highlighted since.
+    /// Lay out again with what has been highlighted since: the document now, the find box's
+    /// preview when next drawn.
     pub fn refresh(&mut self) {
         self.relayout(None);
+        self.finder_preview.relayout();
     }
 
     /// The highlight thread's progress; true when the document should be laid out again.
     pub fn take_highlight(&mut self, progress: Progress, now: Instant) -> bool {
         // A file shown whole as code: a chunk wholly off screen waits for the next layout (the
         // last chunk always makes one), so a big file colouring in does not re-lay out under the
-        // keys. Its source lines are the chunk's lines, counted from 1.
+        // keys. Its source lines are the chunk's lines, counted from 1. While the find box shows a
+        // preview, a chunk may be the preview's: every one is laid out.
         let off_screen = match &progress {
             Progress::Lines {
                 from, lines, done, ..
-            } if !done && self.laid_out_bare_code() && !lines.is_empty() => {
+            } if !done
+                && self.finder_preview.shown().is_none()
+                && self.laid_out_bare_code()
+                && !lines.is_empty() =>
+            {
                 let (first, last) = self.visible_code_lines();
                 let (chunk_first, chunk_last) = (*from + 1, *from + lines.len());
                 let off = chunk_last < first || chunk_first > last;
@@ -3005,6 +3012,55 @@ mod tests {
         assert!(v.request_preview().is_none());
         v.handle(&Key::named("o"), Instant::now());
         assert_eq!(v.request_preview().map(|r| r.path), Some(root.join("a.md")));
+    }
+
+    #[test]
+    fn the_preview_pane_shows_the_files_path_then_its_top_at_the_panes_width() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::explorer::load::from_source;
+        let (root, _git) = temp_repo("preview-drawn");
+        let mut v = browsed_with_ignored(&root, None);
+        v.resize(200, 50);
+        v.handle(&Key::named("o"), Instant::now());
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: vec!["docs/guide.md".to_string()],
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::File)),
+        );
+        let request = v.request_preview().expect("the top match");
+        let path = request.path.clone();
+        let source = format!("A paragraph long enough to wrap: {}\n", "word ".repeat(40));
+        let bytes = source.len() as u64;
+        assert!(v.take_preview(request, from_source(&path, source, bytes, |_| false)));
+        let body = v.frame(Instant::now()).body;
+        // 200 × 50: the box from cell 2, the list 77 cells, the preview from cell 81.
+        let pane = |row: usize| -> String { row_text(&body[row]).chars().skip(81).collect() };
+        assert!(pane(2).starts_with(" docs/guide.md "), "{}", pane(2));
+        // The layout's own blank row under the heading, then the file's top.
+        assert!(
+            pane(3).trim_end_matches('│').trim().is_empty(),
+            "{}",
+            pane(3)
+        );
+        assert!(pane(4).starts_with(" A paragraph"), "{}", pane(4));
+        assert!(
+            pane(5).starts_with(" word"),
+            "wrapped at the pane: {}",
+            pane(5)
+        );
+        let widest = |v: &Viewer| v.finder_preview.rows().iter().map(|l| l.width).max();
+        assert!(widest(&v) > Some(104), "laid out for 116 cells");
+        // 110 columns: stacked, the preview 104 cells across the box, laid out again to fit.
+        v.resize(110, 50);
+        v.frame(Instant::now());
+        assert!(widest(&v) <= Some(104), "{:?}", widest(&v));
     }
 
     #[test]

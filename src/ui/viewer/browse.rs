@@ -16,6 +16,7 @@ use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
 use crate::explorer::preview::Request;
 use crate::explorer::status::Pathspec;
 use crate::explorer::watch::Stale;
+use crate::layout::{DiagramText, LayoutOptions, layout};
 use crate::nav::changes::NoMarks;
 use crate::nav::state::SavedPosition;
 use crate::style::text::{
@@ -23,12 +24,15 @@ use crate::style::text::{
     truncate_segments,
 };
 use crate::style::theme;
+use crate::ui::highlights::Asker;
 
 use super::finder_box::{Geometry, Split, draw_panes, finder_geometry};
 use super::{Mode, NOTE_MS, Outcome, Viewer, one_line, place_box};
 
 /// How long a background listing's failure stays on screen, as the run loop's git errors do.
 const ERROR_NOTE_MS: u64 = 4000;
+/// Cells left blank either side of the find box's preview, inside its pane.
+const PREVIEW_MARGIN: usize = 1;
 
 /// The explorer is `DEFAULT_WIDTH` wide, as Neovim's snacks explorer is, until `<` / `>`, a drag
 /// of its border (or the config) set its width; always within `MIN_WIDTH` and what leaves the
@@ -863,6 +867,9 @@ impl Viewer {
             .map(|(rel, root)| root.join(rel));
         let Some(path) = selected.filter(|_| shown) else {
             self.finder_preview.clear();
+            if let Some(highlights) = &self.highlights {
+                highlights.forget(Asker::Preview);
+            }
             return None;
         };
         self.finder_preview.want(&path)
@@ -906,19 +913,73 @@ impl Viewer {
         rows.saturating_sub(2).max(1)
     }
 
-    /// The finder's modal over the body: the list, and an empty preview pane for now.
+    /// The finder's modal over the body: the list, and the preview in its pane.
     pub(super) fn draw_finder(&mut self, body: &mut Vec<Vec<Segment>>) {
         let Some(geometry) = self.finder_box() else {
             return;
         };
         let rows = self.finder_rows(geometry.list_size().0);
+        let preview = match geometry.preview_size() {
+            Some((width, height)) => self.preview_rows(width, height),
+            None => Vec::new(),
+        };
         place_box(
             body,
-            draw_panes(&geometry, &rows, &[]),
+            draw_panes(&geometry, &rows, &preview),
             geometry.left,
             geometry.top,
             geometry.width,
         );
+    }
+
+    /// The preview pane's rows: the file's path (dim), then the file's top, laid out at the
+    /// pane's width. Empty until the first load lands.
+    fn preview_rows(&mut self, width: usize, height: usize) -> Vec<Vec<Segment>> {
+        self.lay_out_preview(width);
+        let Some(path) = self.finder_preview.shown() else {
+            return Vec::new();
+        };
+        let shown = match self.explorer_root() {
+            Some(root) => path.strip_prefix(&root).unwrap_or(path).to_path_buf(),
+            None => path.to_path_buf(),
+        };
+        let name = one_line(&shown.to_string_lossy());
+        let room = width.saturating_sub(2 * PREVIEW_MARGIN).max(1);
+        let heading = format!("{}{}", " ".repeat(PREVIEW_MARGIN), fit_tail(&name, room));
+        let mut rows = vec![vec![seg(heading, &theme::FINDER_PATH)]];
+        let lines = self.finder_preview.rows();
+        let body = height.saturating_sub(1).min(lines.len());
+        rows.extend(lines[..body].iter().map(|line| line.segs.clone()));
+        rows
+    }
+
+    /// Lay the shown file out at `width`, unless its rows are already at that width: as the
+    /// document is, but diagrams as text listings. The blocks not yet highlighted are asked for
+    /// as the preview's, alongside the document's.
+    fn lay_out_preview(&mut self, width: usize) {
+        let highlights = self.highlights.as_ref();
+        let Some(doc) = self.finder_preview.to_lay_out(width) else {
+            return;
+        };
+        let lookup = |code: &str, lang: &str| highlights.and_then(|h| h.lookup(code, lang));
+        let options = LayoutOptions {
+            width,
+            margin: PREVIEW_MARGIN,
+            wrap: self.wrap,
+            highlight: Some(&lookup),
+            diagram: None,
+            diagram_text: DiagramText::Listing,
+        };
+        let lines = layout(doc, &options);
+        let requested = highlights.map(|h| h.request_missing(Asker::Preview));
+        self.finder_preview.keep_rows(width, lines);
+        if let Some(Err(e)) = requested {
+            self.notify(
+                &format!("highlighting stopped: {e}"),
+                ERROR_NOTE_MS,
+                Instant::now(),
+            );
+        }
     }
 
     /// Typing narrows the list; arrows (and Ctrl-N / Ctrl-P) move; Enter opens; Esc closes.

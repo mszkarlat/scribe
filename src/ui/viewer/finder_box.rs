@@ -49,6 +49,16 @@ impl Geometry {
             Split::ListOnly => (inner_w, inner_h),
         }
     }
+
+    /// The preview's pane inside the frame, cells across and rows down; None for a list alone.
+    pub fn preview_size(&self) -> Option<(usize, usize)> {
+        let (inner_w, inner_h) = (self.width - 2, self.height - 2);
+        match self.split {
+            Split::Side { preview, .. } => Some((preview, inner_h)),
+            Split::Stacked { preview, .. } => Some((inner_w, preview)),
+            Split::ListOnly => None,
+        }
+    }
 }
 
 /// The box for a body of `cols` × `height` cells. `preview` is false for the boxes that have
@@ -276,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn each_split_gives_the_list_its_pane() {
+    fn each_split_gives_the_list_and_the_preview_their_panes() {
         let side = boxed(
             Split::Side {
                 list: 4,
@@ -295,8 +305,11 @@ mod tests {
             8,
         );
         assert_eq!(stacked.list_size(), (8, 2));
+        assert_eq!(stacked.preview_size(), Some((8, 3)));
+        assert_eq!(side.preview_size(), Some((5, 4)));
         let alone = boxed(Split::ListOnly, 10, 5);
         assert_eq!(alone.list_size(), (8, 3));
+        assert_eq!(alone.preview_size(), None);
     }
 
     #[test]

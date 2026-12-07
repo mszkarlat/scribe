@@ -1,10 +1,13 @@
-// The find box's preview, as the viewer keeps it: which file was last asked for, and the newest
-// load that answered. Loading is the run loop's (on the preview thread); a load that lands after
-// a newer request was made is dropped, so a slow file never replaces the one selected since.
+// The find box's preview, as the viewer keeps it: which file was last asked for, the newest load
+// that answered, and its rows at the pane's width. Loading is the run loop's (on the preview
+// thread); a load that lands after a newer request was made is dropped, so a slow file never
+// replaces the one selected since. Laying out is the viewer's, done once per file and width.
 use std::path::{Path, PathBuf};
 
+use crate::document::Doc;
 use crate::explorer::load::Loaded;
 use crate::explorer::preview::Request;
+use crate::layout::Line;
 
 #[derive(Debug, Default)]
 pub struct FinderPreview {
@@ -14,6 +17,8 @@ pub struct FinderPreview {
     asked: Option<PathBuf>,
     /// The newest load kept, shown until the next one lands.
     shown: Option<(PathBuf, Loaded)>,
+    /// The shown file laid out, and the width it was laid out at; None until (laid out again).
+    rows: Option<(usize, Vec<Line>)>,
 }
 
 impl FinderPreview {
@@ -43,6 +48,7 @@ impl FinderPreview {
     pub fn clear(&mut self) {
         self.asked = None;
         self.shown = None;
+        self.rows = None;
     }
 
     /// A load landed: kept when it answers the latest request (true), else dropped.
@@ -51,7 +57,37 @@ impl FinderPreview {
             return false;
         }
         self.shown = Some((request.path, loaded));
+        self.rows = None;
         true
+    }
+
+    /// The file shown, if a load has landed.
+    pub fn shown(&self) -> Option<&Path> {
+        self.shown.as_ref().map(|(path, _)| path.as_path())
+    }
+
+    /// The shown file's document, when it has no rows at `width` yet: it is to be laid out.
+    pub fn to_lay_out(&self, width: usize) -> Option<&Doc> {
+        let (_, loaded) = self.shown.as_ref()?;
+        let current = self.rows.as_ref().is_some_and(|(w, _)| *w == width);
+        (!current).then_some(&loaded.doc)
+    }
+
+    /// The shown file's rows, laid out at `width`.
+    pub fn keep_rows(&mut self, width: usize, lines: Vec<Line>) {
+        self.rows = Some((width, lines));
+    }
+
+    /// The rows kept, if any (their width may be stale: see `to_lay_out`).
+    pub fn rows(&self) -> &[Line] {
+        self.rows
+            .as_ref()
+            .map_or(&[], |(_, lines)| lines.as_slice())
+    }
+
+    /// Highlighting progressed: the rows are laid out again when next drawn.
+    pub fn relayout(&mut self) {
+        self.rows = None;
     }
 }
 
@@ -92,6 +128,24 @@ mod tests {
         let again = preview.want(Path::new("/r/a.md")).expect("asked again");
         assert!(preview.shown.is_some(), "kept until the new load lands");
         assert!(preview.take(again, notice("new")));
+    }
+
+    #[test]
+    fn rows_are_laid_out_once_per_file_and_width() {
+        let mut preview = FinderPreview::default();
+        assert!(preview.to_lay_out(40).is_none(), "nothing shown yet");
+        let a = preview.want(Path::new("/r/a.md")).expect("asked");
+        preview.take(a, notice("a"));
+        assert!(preview.to_lay_out(40).is_some());
+        preview.keep_rows(40, Vec::new());
+        assert!(preview.to_lay_out(40).is_none(), "kept at this width");
+        assert!(preview.to_lay_out(30).is_some(), "the pane was resized");
+        preview.relayout();
+        assert!(preview.to_lay_out(40).is_some(), "highlighting progressed");
+        preview.keep_rows(40, Vec::new());
+        let b = preview.want(Path::new("/r/b.md")).expect("asked");
+        preview.take(b, notice("b"));
+        assert!(preview.to_lay_out(40).is_some(), "another file landed");
     }
 
     #[test]
