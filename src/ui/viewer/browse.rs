@@ -928,19 +928,31 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// The wheel over the find box: scrolls the preview when over its pane (1-based `x`, `y`).
+    /// The wheel over the find box (1-based `x`, `y`): over the list it scrolls the list, the
+    /// selection kept on screen (the preview follows it); over the preview's pane it scrolls the
+    /// preview.
     pub(super) fn finder_wheel(&mut self, dir: WheelDir, x: usize, y: usize) -> Outcome {
-        let over = self
-            .finder_box()
-            .is_some_and(|g| g.in_preview(x.saturating_sub(1), y.saturating_sub(1)));
-        if !over {
+        let delta = match dir {
+            WheelDir::Down => WHEEL_ROWS,
+            WheelDir::Up => -WHEEL_ROWS,
+            WheelDir::Left | WheelDir::Right => return Outcome::Ignore,
+        };
+        let Some(geometry) = self.finder_box() else {
+            return Outcome::Ignore;
+        };
+        let (col, row) = (x.saturating_sub(1), y.saturating_sub(1));
+        if geometry.in_preview(col, row) {
+            return self.scroll_preview(delta);
+        }
+        if geometry.list_row(col, row).is_none() {
             return Outcome::Ignore;
         }
-        match dir {
-            WheelDir::Down => self.scroll_preview(WHEEL_ROWS),
-            WheelDir::Up => self.scroll_preview(-WHEEL_ROWS),
-            WheelDir::Left | WheelDir::Right => Outcome::Ignore,
-        }
+        let visible = self.finder_visible();
+        let Some(finder) = self.finder.as_mut() else {
+            return Outcome::Ignore;
+        };
+        finder.scroll_by(delta, visible);
+        Outcome::Paint
     }
 
     /// A click in the find box (0-based `col`, `row`): on a match, select it; on the selected

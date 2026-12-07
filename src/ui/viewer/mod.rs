@@ -126,6 +126,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "click, 2 clicks",
                 "find boxes (o p l b): select / pick a match",
             ),
+            ("wheel over the list", "find boxes: scroll the list"),
             ("s /", "search file contents (/ in the explorer)"),
             (
                 "→ Enter space",
@@ -3225,6 +3226,70 @@ mod tests {
         );
         assert_eq!(v.mode, Mode::Normal, "the box closed");
         assert!(v.finder.is_none());
+    }
+
+    #[test]
+    fn the_wheel_over_the_list_scrolls_it() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::term::input::Mods;
+        let now = Instant::now();
+        let (root, _git) = temp_repo("finder-wheel");
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("o"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: (0..40).map(|i| format!("f{i:02}.md")).collect(),
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::File)),
+        );
+        v.frame(now);
+        // 80 × 24: the list from cell 3 and row 2 (1-based x 4, y 3), the frame at x 3.
+        let wheel = |dir: WheelDir, x: u16| Key::Wheel {
+            dir,
+            x,
+            y: 10,
+            mods: Mods::default(),
+        };
+        let at = |v: &Viewer| v.finder.as_ref().map(|f| (f.scroll, f.sel));
+        assert_eq!(v.handle(&wheel(WheelDir::Down, 10), now), Outcome::Paint);
+        v.frame(now);
+        assert_eq!(
+            at(&v),
+            Some((3, 3)),
+            "the list scrolled, the selection kept at its top"
+        );
+        let body = v.frame(now).body;
+        let shown =
+            |body: &[Vec<Segment>], text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(!shown(&body, "f02.md") && shown(&body, "f03.md"));
+        v.handle(&wheel(WheelDir::Up, 10), now);
+        v.handle(&wheel(WheelDir::Up, 10), now);
+        assert_eq!(
+            at(&v),
+            Some((0, 3)),
+            "scrolled back, the selection left where it was"
+        );
+        assert_eq!(
+            v.handle(&wheel(WheelDir::Down, 3), now),
+            Outcome::Ignore,
+            "the frame"
+        );
+        assert_eq!(v.handle(&wheel(WheelDir::Right, 10), now), Outcome::Ignore);
+        for _ in 0..20 {
+            v.handle(&wheel(WheelDir::Down, 10), now);
+        }
+        let body = v.frame(now).body;
+        assert!(shown(&body, "f39.md"), "scrolled to the end");
+        let (scroll, sel) = at(&v).expect("the box");
+        assert_eq!(sel, scroll, "the selection at the top edge");
+        assert!(scroll > 3, "{scroll}");
+        assert_eq!(v.mode, Mode::Finder, "the box stays open");
     }
 
     #[test]

@@ -357,6 +357,16 @@ impl Finder {
         Some(self.list()?.paths.get(i)?.as_str())
     }
 
+    /// The wheel: scroll the list `delta` rows of `visible`, within its ends. The selection stays
+    /// put unless that would take it off screen; then it is kept at the edge it would cross.
+    pub fn scroll_by(&mut self, delta: isize, visible: usize) {
+        let max = self.matches.len().saturating_sub(visible) as isize;
+        self.scroll = (self.scroll as isize + delta).clamp(0, max.max(0)) as usize;
+        let last = self.matches.len().saturating_sub(1);
+        let bottom = (self.scroll + visible).saturating_sub(1).min(last);
+        self.sel = self.sel.clamp(self.scroll.min(bottom), bottom);
+    }
+
     /// Keep the selection within `visible` rows from `scroll`.
     pub fn keep_visible(&mut self, visible: usize) {
         if self.sel < self.scroll {
@@ -582,6 +592,37 @@ mod tests {
             found(&f),
             ["src/b.ts", "src/deep/c.ts", "functions/src/a.ts"]
         );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_list_and_keeps_the_selection_on_screen() {
+        let names: Vec<String> = (0..20).map(|i| format!("f{i:02}.md")).collect();
+        let paths: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(files(&paths));
+        f.move_by(4);
+        f.scroll_by(3, 10);
+        assert_eq!(
+            (f.scroll, f.sel),
+            (3, 4),
+            "the list moves, the selection stays"
+        );
+        f.scroll_by(3, 10);
+        assert_eq!((f.scroll, f.sel), (6, 6), "kept at the top edge");
+        f.scroll_by(30, 10);
+        assert_eq!((f.scroll, f.sel), (10, 10), "not past the end");
+        f.move_by(9);
+        f.scroll_by(-3, 10);
+        assert_eq!((f.scroll, f.sel), (7, 16), "kept at the bottom edge");
+        f.scroll_by(-30, 10);
+        assert_eq!((f.scroll, f.sel), (0, 9), "not above the top");
+        let mut short = Finder::new(FinderKind::File);
+        short.set_list(files(&["a.md", "b.md"]));
+        short.scroll_by(3, 10);
+        assert_eq!((short.scroll, short.sel), (0, 0), "a list that fits stays");
+        let mut empty = Finder::new(FinderKind::File);
+        empty.scroll_by(3, 10);
+        assert_eq!((empty.scroll, empty.sel), (0, 0));
     }
 
     #[test]
