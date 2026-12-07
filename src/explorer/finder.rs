@@ -1,8 +1,9 @@
-// The find-a-file box (`o` / `p` in browse mode), the cd box (`l` in the explorer) and the commit
-// box (`b`): a query, which files it searches (the usual ones or all, Tab switches), the files (or
-// folders) whose name contains the query (whose path does, when the query holds a `/`), closest
-// first, or the commits whose line does, newest first under the work tree, and the selected one
-// (in the commit box, with the other end of a run of commits, once marked).
+// The find-a-file box (`o` in browse mode), the cd box (`l` in the explorer), the project box
+// (`p`) and the commit box (`b`): a query, which files it searches (the usual ones or all, Tab
+// switches), the files (or folders, or projects) whose name contains the query (whose path does,
+// when the query holds a `/`), closest first, or the commits whose line does, newest first under
+// the work tree, and the selected one (in the commit box, with the other end of a run of commits,
+// once marked).
 // Drawing and keys are the viewer's; this holds only the state.
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -147,7 +148,7 @@ impl Listed {
                 let folders = Arc::new(folder_list(&self.list));
                 self.folders = Some(Arc::new(SearchList::new(folders, "/")));
             }
-            FinderKind::File | FinderKind::Commit => {
+            FinderKind::File | FinderKind::Commit | FinderKind::Project => {
                 let files = Arc::clone(&self.list);
                 self.files = Some(Arc::new(SearchList::new(files, "")));
             }
@@ -159,24 +160,25 @@ impl Listed {
     pub fn search(&self, kind: FinderKind) -> Option<&Arc<SearchList>> {
         match kind {
             FinderKind::Folder => self.folders.as_ref(),
-            FinderKind::File | FinderKind::Commit => self.files.as_ref(),
+            FinderKind::File | FinderKind::Commit | FinderKind::Project => self.files.as_ref(),
         }
     }
 }
 
-/// What the box lists: files to open, folders to browse (`cd`), or commits for `d` to compare
-/// against.
+/// What the box lists: files to open, folders to browse (`cd`), commits for `d` to compare
+/// against, or git projects to browse (absolute paths, under the config's `project-roots`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinderKind {
     File,
     Folder,
     Commit,
+    Project,
 }
 
 #[derive(Clone, Debug)]
 pub struct Finder {
     pub kind: FinderKind,
-    /// Which files it searches; None for the commit box, which lists no files.
+    /// Which files it searches; None for the commit and project boxes, which list no files.
     pub scope: Option<FileScope>,
     pub query: String,
     /// Index into `matches` of the selected entry.
@@ -204,7 +206,7 @@ impl Finder {
     pub fn new(kind: FinderKind) -> Finder {
         let scope = match kind {
             FinderKind::File | FinderKind::Folder => Some(FileScope::Usual),
-            FinderKind::Commit => None,
+            FinderKind::Commit | FinderKind::Project => None,
         };
         Finder {
             kind,
@@ -392,6 +394,8 @@ impl Finder {
         let query = match self.kind {
             FinderKind::Commit => self.query.as_str(),
             FinderKind::File | FinderKind::Folder => self.query.trim_start_matches('/'),
+            // A project's path is absolute: a leading `/` is part of it.
+            FinderKind::Project => self.query.as_str(),
         };
         let needle = fold_name(query);
         let haystack = if self.query.contains('/') {

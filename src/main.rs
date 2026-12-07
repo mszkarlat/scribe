@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use scribe::args::{Args, MAX_WIDTH, Parsed, USAGE, parse_args};
-use scribe::config::{config_path_from_env, create_config_file, load_config};
+use scribe::config::{config_path_from_env, create_config_file, expand_roots, load_config};
 use scribe::document::{Doc, parse_file, parse_markdown};
 use scribe::health::{gather_facts, health_checks, health_exit_code, health_report};
 use scribe::highlight::Highlighter;
@@ -159,6 +159,9 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
         }
     };
     let parsed_at = Instant::now();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let project_roots = expand_roots(&config.project_roots, home.as_deref())
+        .map_err(|e| Failure::new(format!("scribe: config: {e}"), 2))?;
     let options = ViewerOptions {
         mouse: args.mouse,
         icons: config.icons,
@@ -167,6 +170,8 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
         max_width: config.max_width,
         keys: config.keys,
         skip_folders: config.skip_folders,
+        project_roots,
+        home,
         restore: args.restore,
         watch: args.watch,
         images: args.images,

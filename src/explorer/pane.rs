@@ -73,6 +73,16 @@ pub struct Ticket {
     pub cancel: Arc<AtomicBool>,
 }
 
+impl Ticket {
+    /// A ticket numbered `id`, not stopped: ids are compared only within the one that issues them.
+    pub(super) fn new(id: u64) -> Ticket {
+        Ticket {
+            id,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 /// One scope's file list for the finder, and the listing running for it.
 #[derive(Debug, Default)]
 struct FileListing {
@@ -363,7 +373,7 @@ fn cancel(ticket: &mut Option<Ticket>) {
 }
 
 /// Whether `held` is the ticket `got` (and so its result is current); clears it when it is.
-fn is_current(held: &mut Option<Ticket>, got: &Ticket) -> bool {
+pub(super) fn is_current(held: &mut Option<Ticket>, got: &Ticket) -> bool {
     if held.as_ref().is_some_and(|t| t.id == got.id) {
         *held = None;
         return true;
@@ -418,10 +428,7 @@ impl Explorer {
 
     fn ticket(&mut self) -> Ticket {
         self.next_ticket += 1;
-        Ticket {
-            id: self.next_ticket,
-            cancel: Arc::new(AtomicBool::new(false)),
-        }
+        Ticket::new(self.next_ticket)
     }
 
     /// Browse another folder (a `!` command that ended in a `cd`): a fresh tree with every folder

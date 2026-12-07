@@ -46,6 +46,7 @@ use crate::explorer::finder::Finder;
 use crate::explorer::meta::Meta;
 use crate::explorer::modes;
 use crate::explorer::pane::Explorer;
+use crate::explorer::projects::Projects;
 use crate::nav::command::{output_rows, prompt_status};
 
 mod browse;
@@ -121,7 +122,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Tab", "move the keys between the explorer and the file"),
             ("t", "hide / show the explorer"),
             ("< >, drag border", "narrow / widen the explorer"),
-            ("o p", "find a file by name or path (p: also find ignored)"),
+            ("o", "find a file by name or path (Tab: also ignored)"),
+            ("p", "find a git project and browse it"),
             ("Shift-↑ ↓, wheel", "find box: scroll the preview"),
             (
                 "click, 2 clicks",
@@ -169,7 +171,8 @@ pub enum Mode {
     Outline,
     /// Link numbers on screen, waiting for one to be typed (`f`).
     Hints,
-    /// The find-a-file (or folder) box (`o`, `p` on all files, and `l` in the explorer).
+    /// The find box: a file (`o`), a folder (`l` in the explorer), a project (`p`) or a commit
+    /// (`b`).
     Finder,
     /// Typing a `!` command.
     Command,
@@ -199,6 +202,8 @@ pub enum Outcome {
     Notice(&'static str),
     /// Browse mode: list the browsed folder's files (for the finder) in the background.
     ListFiles,
+    /// Walk the project roots for the project box, in the background.
+    ListProjects,
     /// Run a `!` command line in `folder`, `$f` being `target`.
     RunCommand {
         line: String,
@@ -356,6 +361,10 @@ pub struct Viewer {
     finder: Option<Finder>,
     /// The file box's preview: the file asked for and the newest load kept.
     finder_preview: finder_preview::FinderPreview,
+    /// The project box's list, walked once a session and again each time it opens.
+    projects: Projects,
+    /// The home folder, shown as `~` in the project box.
+    home: Option<PathBuf>,
     /// The terminal's background, for the explorer's darker tint.
     background: Option<String>,
     /// `d`'s row tints, from the terminal's background; None when it did not say.
@@ -463,6 +472,8 @@ impl Viewer {
             meta_cache: HashMap::new(),
             finder: None,
             finder_preview: finder_preview::FinderPreview::default(),
+            projects: Projects::default(),
+            home: None,
             background: None,
             diff_tints: None,
             status_surface: None,
@@ -571,6 +582,11 @@ impl Viewer {
         if relayout {
             self.relayout(None);
         }
+    }
+
+    /// The home folder, which the project box shows as `~`.
+    pub fn set_home(&mut self, home: Option<PathBuf>) {
+        self.home = home;
     }
 
     /// Rows above the status bar: the explorer's and the document's.
@@ -1396,7 +1412,8 @@ impl Viewer {
             "n" => self.step(true, now),
             "N" => self.step(false, now),
             "O" => self.open_outline(now),
-            "o" | "p" => self.say("o / p find a file when browsing a folder (scribe DIR)", now),
+            "o" => self.say("o finds a file when browsing a folder (scribe DIR)", now),
+            "p" => self.say("p finds a project when browsing a folder (scribe DIR)", now),
             "[" => self.jump_heading(false, now),
             "]" => self.jump_heading(true, now),
             "f" => self.open_hints(now),
@@ -3452,7 +3469,7 @@ mod tests {
     }
 
     #[test]
-    fn o_finds_the_usual_files_and_p_all_of_them_and_tab_switches_either() {
+    fn o_finds_the_usual_files_and_tab_switches_to_all_and_back() {
         use crate::explorer::files::FileScope;
         use crate::explorer::pane::Explorer;
         let (root, _git) = temp_repo("finder-scopes");
@@ -3461,16 +3478,69 @@ mod tests {
         let explorer = Explorer::new(root.clone(), false);
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
         let scope = |v: &Viewer| v.finder.as_ref().and_then(|f| f.scope);
-        for (key, first, second) in [
-            ("o", FileScope::Usual, FileScope::All),
-            ("p", FileScope::All, FileScope::Usual),
-        ] {
-            v.handle(&Key::named(key), now);
-            assert_eq!(scope(&v), Some(first), "{key} opens on {first:?}");
-            v.handle(&Key::named("tab"), now);
-            assert_eq!(scope(&v), Some(second), "Tab in {key}'s box");
-            v.handle(&Key::named("escape"), now);
-        }
+        v.handle(&Key::named("o"), now);
+        assert_eq!(scope(&v), Some(FileScope::Usual));
+        v.handle(&Key::named("tab"), now);
+        assert_eq!(scope(&v), Some(FileScope::All));
+        v.handle(&Key::named("tab"), now);
+        assert_eq!(scope(&v), Some(FileScope::Usual));
+    }
+
+    #[test]
+    fn p_lists_the_projects_previews_one_and_browses_the_one_picked() {
+        use crate::explorer::files::{FileList, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::explorer::preview::Shows;
+        let (root, _git) = temp_repo("project-box");
+        let project = root.join("code/app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("README.md"), "# App\n").unwrap();
+        let now = Instant::now();
+        let mut v = browsed_with_ignored(&root, None);
+        v.set_home(Some(root.clone()));
+        v.resize(200, 50);
+        let listed = |paths: &[&std::path::Path]| {
+            let list = FileList {
+                paths: paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                from: ListedFrom::Walk,
+                partial: false,
+            };
+            Listed::new(list, FinderKind::Project)
+        };
+        let shown = |v: &mut Viewer, text: &str| {
+            let body = v.frame(now).body;
+            body.iter().any(|r| row_text(r).contains(text))
+        };
+        v.handle(&Key::named("p"), now);
+        assert_eq!(v.finder.as_ref().map(|f| f.kind), Some(FinderKind::Project));
+        assert!(shown(&mut v, "listing projects…"));
+        let ticket = v.request_projects().expect("a walk");
+        assert!(v.request_projects().is_none(), "one walk at a time");
+        let other = root.join("other");
+        v.take_projects_so_far(&ticket, listed(&[&other]));
+        assert!(shown(&mut v, "1/1 projects, listing…"));
+        v.take_projects(&ticket, Ok(listed(&[&other, &project])));
+        assert!(shown(&mut v, "2/2 projects "));
+        assert!(shown(&mut v, "~/code/app"), "the home folder as ~");
+        v.handle(&Key::named("a"), now);
+        v.handle(&Key::named("p"), now);
+        let request = v.request_preview().expect("the project's preview");
+        assert_eq!(
+            (request.path.clone(), request.shows),
+            (project.clone(), Shows::Project)
+        );
+        v.handle(&Key::named("enter"), now);
+        assert_eq!(v.explorer_root(), Some(project.clone()));
+        assert_eq!(v.mode, Mode::Normal);
+        // Opened again: the projects walked are shown at once and walked again.
+        v.handle(&Key::named("p"), now);
+        assert!(shown(&mut v, "2/2 projects "));
+        let again = v.request_projects().expect("walked again");
+        v.take_projects(&again, Err("denied".into()));
+        assert!(shown(&mut v, "failed"));
     }
 
     #[test]
@@ -3925,7 +3995,7 @@ mod tests {
             .iter()
             .flat_map(|(_, keys)| keys.iter().map(|(k, _)| *k))
             .collect();
-        for k in ["Tab", "t", "o p", "s /", "l h"] {
+        for k in ["Tab", "t", "o", "p", "s /", "l h"] {
             assert!(keys.contains(&k), "help lacks {k}");
         }
         let widest = help_rows()

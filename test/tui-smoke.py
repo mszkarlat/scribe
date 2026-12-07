@@ -1165,6 +1165,27 @@ if section('browse'):
     checks['find box: a double click opens the match'] = row_of('find:') < 0 and row_of('SCROLL-00') >= 0 and 'long.md' in screen_rows()[-1]
     checks['find box run: exit status 0'] = nav_quit()
 
+    # The project box: the git projects under project-roots, deep ones too, the selected one's
+    # files previewed as a tree; Enter browses it, its README shown.
+    proots = os.path.join(tmpdir, 'proots')
+    papp = os.path.join(proots, 'a', 'b', 'c', 'd', 'e', 'f', 'deep-app')
+    os.makedirs(os.path.join(papp, 'src'))
+    os.makedirs(os.path.join(proots, 'plain', 'folder'))
+    with open(os.path.join(papp, 'README.md'), 'w') as f: f.write('# DEEP-APP-README\n')
+    with open(os.path.join(papp, 'src', 'main.rs'), 'w') as f: f.write('fn main() {}\n')
+    subprocess.run(['git', 'init', '-q'], cwd=papp, check=True)
+    pconf = os.path.join(tmpdir, 'pconfig')
+    os.makedirs(os.path.join(pconf, 'scribe'))
+    with open(os.path.join(pconf, 'scribe', 'config.toml'), 'w') as f: f.write(f'project-roots = ["{proots}"]\n')
+    nav_run([bdir, '--no-restore'], rows=50, cols=200, env=dict(base_env, XDG_CONFIG_HOME=pconf))
+    key(b'p', 0.3)
+    listed = until(lambda: row_of('1/1 projects') >= 0)
+    checks['project box: p lists a deep git project'] = listed and row_of('deep-app') >= 0 and row_of('project:') >= 0
+    checks['project box: the preview shows its files as a tree'] = until(lambda: previewed('src/')) and previewed('  main.rs') and previewed('README.md')
+    key(b'\r', 0.5)
+    checks['project box: Enter browses the project at its README'] = 'browsing deep-app/' in screen_rows()[-1] and row_of('DEEP-APP-README') >= 0
+    checks['project box run: exit status 0'] = nav_quit()
+
     # The finder while files are written steadily, as by an agent at work: each change reads the
     # folders again, which must not stop the listing running, or a folder slower to list than the
     # changes come never shows its files. A fresh start for each box, so each lists from nothing.
@@ -1444,13 +1465,8 @@ if section('command'):
     checks['o: outside git, a skipped folder is not searched'] = row_of(' 0/') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\t', 1.0)
     checks['o: Tab searches all files, the query kept'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
-    key(b'\x1b', 0.3)
-    key(b'p', 0.5)
-    for c in b'SKIPPED': key(bytes([c]), 0.01)
-    time.sleep(0.5)
-    checks['p: searches all files at once'] = row_of('find (+ignored): SKIPPED') >= 0 and row_of('SKIPPED-PKG') >= 0
     key(b'\t', 1.0)
-    checks['p: Tab goes back to the usual files'] = row_of(' 0/') >= 0 and row_of('SKIPPED-PKG') < 0
+    checks['o: Tab again goes back to the usual files'] = row_of('find: SKIPPED') >= 0 and row_of(' 0/') >= 0 and row_of('SKIPPED-PKG') < 0
     key(b'\x1b', 0.3)
     checks['command run: exit status 0'] = nav_quit()
 

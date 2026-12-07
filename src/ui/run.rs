@@ -26,8 +26,8 @@ use crate::document::read::{Regular, read_regular};
 use crate::document::{Doc, parse_file};
 use crate::explorer::commits::{Commit, recent_commits};
 use crate::explorer::files::{
-    FILE_LIMIT, FileList, FileScope, ListedFrom, PREFETCH_INDEX_LIMIT, git_files, ignored_paths,
-    index_size, list_files,
+    FILE_LIMIT, FOLDER_LIMIT, FileList, FileScope, ListedFrom, PREFETCH_INDEX_LIMIT, git_files,
+    ignored_paths, index_size, list_files, walk_repos,
 };
 use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
@@ -104,6 +104,10 @@ enum Event {
     Files(FileScope, Ticket, Result<Listed, String>),
     /// The files a walk for a scope has listed so far, while it goes on.
     FilesSoFar(FileScope, Ticket, Listed),
+    /// The git projects under the project roots, walked for the project box.
+    Projects(Ticket, Result<Listed, String>),
+    /// The projects a walk has found so far, while it goes on.
+    ProjectsSoFar(Ticket, Listed),
     /// A git work tree's usual files, listed by git alone before the find box asked; None when
     /// git listed none.
     Prefetched(Ticket, Result<Option<Listed>, String>),
@@ -157,6 +161,10 @@ pub struct ViewerOptions {
     pub keys: HashMap<String, String>,
     /// Folder names the finder does not walk into outside a git repo.
     pub skip_folders: Vec<String>,
+    /// Where the project box looks for git projects.
+    pub project_roots: Vec<PathBuf>,
+    /// The home folder, shown as `~` in the project box.
+    pub home: Option<PathBuf>,
 }
 
 /// The terminal keys are read from: the terminal's own device, opened fresh as `less` does, also
@@ -420,8 +428,10 @@ struct Session {
     tree_watcher: Option<TreeWatcher>,
     /// The explorer's watch version (root and ignored paths) the tree watcher was last given.
     tree_seen: u64,
-    /// Config `skip-folders`, for the finder's usual listing.
+    /// Config `skip-folders`, for the finder's usual listing and the project walk.
     skip_folders: Vec<String>,
+    /// Config `project-roots`, expanded: where the project box looks.
+    project_roots: Vec<PathBuf>,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
     /// Browse mode: the preview thread, loading the find box's selected file.
@@ -559,6 +569,7 @@ pub fn run_viewer(
         tree_watcher,
         tree_seen: 0,
         skip_folders: options.skip_folders.clone(),
+        project_roots: options.project_roots.clone(),
         events: tx,
         previews,
         probe: Probe::default(),
@@ -582,6 +593,7 @@ pub fn run_viewer(
     session
         .viewer
         .configure(options.wrap, options.max_width, options.keys.clone());
+    session.viewer.set_home(options.home.clone());
     if let Some(file) = path {
         session.restore_position(&file, now);
         session.watch_shown();
@@ -717,6 +729,16 @@ impl Session {
                 }
                 Ok(Event::FilesSoFar(scope, ticket, listed)) => {
                     self.viewer.take_files_so_far(scope, &ticket, listed);
+                    paint = true;
+                }
+                Ok(Event::ProjectsSoFar(ticket, listed)) => {
+                    self.viewer.take_projects_so_far(&ticket, listed);
+                    paint = true;
+                }
+                Ok(Event::Projects(ticket, result)) => {
+                    self.viewer.take_projects(&ticket, result);
+                    // Opened again while it ran: walk once more.
+                    self.list_projects();
                     paint = true;
                 }
                 Ok(Event::Prefetched(ticket, result)) => {
@@ -936,6 +958,10 @@ impl Session {
             }
             Outcome::ListFiles => {
                 self.list_files();
+                Ok(Flow::Go { paint: true })
+            }
+            Outcome::ListProjects => {
+                self.list_projects();
                 Ok(Flow::Go { paint: true })
             }
             Outcome::RunCommand {
@@ -1250,6 +1276,36 @@ impl Session {
             .map(|list| Listed::new(list, kind))
             .map_err(|e| e.to_string());
             let _ = events.send(Event::Files(scope, ticket, result));
+        });
+    }
+
+    /// Walk the project roots for the project box, in the background.
+    fn list_projects(&mut self) {
+        let Some(ticket) = self.viewer.request_projects() else {
+            return;
+        };
+        let events = self.events.clone();
+        let roots = self.project_roots.clone();
+        let skip = self.skip_folders.clone();
+        thread::spawn(move || {
+            // As a file walk's: the projects so far each time they have doubled.
+            let mut pace = Pace::new();
+            let mut progress = |paths: &[String]| {
+                if !pace.due(paths.len()) {
+                    return;
+                }
+                let list = FileList {
+                    paths: paths.to_vec(),
+                    from: ListedFrom::Walk,
+                    partial: false,
+                };
+                let listed = Listed::new(list, FinderKind::Project);
+                let _ = events.send(Event::ProjectsSoFar(ticket.clone(), listed));
+            };
+            let result = walk_repos(&roots, FOLDER_LIMIT, &skip, &ticket.cancel, &mut progress)
+                .map(|list| Listed::new(list, FinderKind::Project))
+                .map_err(|e| e.to_string());
+            let _ = events.send(Event::Projects(ticket, result));
         });
     }
 

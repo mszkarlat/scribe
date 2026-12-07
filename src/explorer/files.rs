@@ -621,7 +621,8 @@ pub fn walk_files(
     while !level.is_empty() {
         check(cancel)?;
         let room = limit - paths.len();
-        let folders = read_level(root, &level, skip, room, cancel)?;
+        let reader = |rel: &str| read_folder(root, rel, skip);
+        let folders = read_level(&level, room, cancel, &reader, |f: &Folder| f.files.len())?;
         let mut next: Vec<String> = Vec::new();
         // Folders past the last one read hold no file the limit leaves room for.
         for folder in folders.into_iter().flatten() {
@@ -660,17 +661,17 @@ struct Folder {
     dirs: Vec<String>,
 }
 
-/// The folders of one depth, each read once, in `level`'s order; None for one with nothing to
-/// list (unreadable, gone) or left unread. Reading stops past the folder whose files outnumber
-/// `room` (counting those before it): no file after it is listed, and one more marks the list
-/// partial.
-fn read_level(
-    root: &Path,
+/// The folders of one depth, each read once by `read`, in `level`'s order; None for one with
+/// nothing to list (unreadable, gone) or left unread. Reading stops past the folder whose `size`
+/// (counting those before it) outnumbers `room`: nothing after it is listed, and one more marks
+/// the list partial.
+fn read_level<T: Send>(
     level: &[String],
-    skip: &[String],
     room: usize,
     cancel: &AtomicBool,
-) -> Result<Vec<Option<Folder>>, ListError> {
+    read: &(dyn Fn(&str) -> Result<Option<T>, ListError> + Sync),
+    size: fn(&T) -> usize,
+) -> Result<Vec<Option<T>>, ListError> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
@@ -681,8 +682,8 @@ fn read_level(
         let mut found = 0;
         for rel in level {
             check(cancel)?;
-            let folder = read_folder(root, rel, skip)?;
-            found += folder.as_ref().map_or(0, |f| f.files.len());
+            let folder = read(rel)?;
+            found += folder.as_ref().map_or(0, size);
             folders.push(folder);
             if found > room {
                 break;
@@ -695,27 +696,26 @@ fn read_level(
     let taken = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    let read_some = || -> Result<Vec<(usize, Option<Folder>)>, ListError> {
-        let mut read = Vec::new();
+    let read_some = || -> Result<Vec<(usize, Option<T>)>, ListError> {
+        let mut done = Vec::new();
         loop {
             check(cancel)?;
             if failed.load(Ordering::SeqCst) || found.load(Ordering::SeqCst) > room {
-                return Ok(read);
+                return Ok(done);
             }
             let i = taken.fetch_add(1, Ordering::SeqCst);
             let Some(rel) = level.get(i) else {
-                return Ok(read);
+                return Ok(done);
             };
-            let folder = match read_folder(root, rel, skip) {
+            let folder = match read(rel) {
                 Ok(folder) => folder,
                 Err(e) => {
                     failed.store(true, Ordering::SeqCst);
                     return Err(e);
                 }
             };
-            let files = folder.as_ref().map_or(0, |f| f.files.len());
-            found.fetch_add(files, Ordering::SeqCst);
-            read.push((i, folder));
+            found.fetch_add(folder.as_ref().map_or(0, size), Ordering::SeqCst);
+            done.push((i, folder));
         }
     };
     let results = std::thread::scope(|scope| {
@@ -728,7 +728,7 @@ fn read_level(
             })
             .collect::<Vec<_>>()
     });
-    let mut folders: Vec<Option<Folder>> = (0..level.len()).map(|_| None).collect();
+    let mut folders: Vec<Option<T>> = (0..level.len()).map(|_| None).collect();
     for result in results {
         for (i, folder) in result? {
             folders[i] = folder;
@@ -737,9 +737,9 @@ fn read_level(
     Ok(folders)
 }
 
-/// The files and folders to walk in `rel`; None when it cannot be listed but its parent could
-/// (the explorer shows why when it is opened).
-fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>, ListError> {
+/// The entries of `rel` under `root`, in name order; None when it cannot be listed but its parent
+/// could (the explorer shows why when it is opened). `root` itself unreadable is an error.
+fn read_dir_sorted(root: &Path, rel: &str) -> Result<Option<Vec<std::fs::DirEntry>>, ListError> {
     let entries = match std::fs::read_dir(root.join(rel)) {
         Ok(read) => read.collect::<io::Result<Vec<_>>>(),
         Err(e) => Err(e),
@@ -762,17 +762,30 @@ fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>
         Err(e) => return Err(ListError::Io(e)),
     };
     entries.sort_by_key(|e| e.file_name());
+    Ok(Some(entries))
+}
+
+/// `rel` joined under its parent's relative path.
+fn child_path(rel: &str, name: &str) -> String {
+    if rel.is_empty() {
+        name.to_string()
+    } else {
+        format!("{rel}/{name}")
+    }
+}
+
+/// The files and folders to walk in `rel`; None when it cannot be listed (see `read_dir_sorted`).
+fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>, ListError> {
+    let Some(entries) = read_dir_sorted(root, rel)? else {
+        return Ok(None);
+    };
     let mut folder = Folder {
         files: Vec::new(),
         dirs: Vec::new(),
     };
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
-        let path = if rel.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel}/{name}")
-        };
+        let path = child_path(rel, &name);
         let kind = e.file_type()?;
         if kind.is_dir() {
             if name != GIT_STORE && !skip.contains(&name) {
@@ -787,6 +800,104 @@ fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>
         }
     }
     Ok(Some(folder))
+}
+
+// ---- projects ----
+
+/// Most folders the project walk reads: a bound on time for a home folder full of things that are
+/// not code (photo libraries, unpacked archives). Projects are never entered, so this is spent on
+/// the folders between the roots and the projects.
+pub const FOLDER_LIMIT: usize = 250_000;
+
+/// One folder as the project walk sees it: a project (it holds `.git`), or the folders to walk
+/// next.
+enum Place {
+    Project,
+    Folders(Vec<String>),
+}
+
+/// The git projects under `roots`, as absolute paths, each once: every folder holding `.git` (a
+/// folder, or a file for a worktree or submodule), found breadth first with no depth limit. A
+/// project is not entered (nested repos are not listed), nor a hidden folder or one named in
+/// `skip`, and symlinks are not followed. At most `limit` folders are read, in all; past it the
+/// list is partial, the deepest folders left unread. After each depth `progress` gets the projects
+/// found so far.
+pub fn walk_repos(
+    roots: &[PathBuf],
+    limit: usize,
+    skip: &[String],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&[String]),
+) -> Result<FileList, ListError> {
+    let mut found: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut read = 0;
+    for root in roots {
+        let mut level: Vec<String> = vec![String::new()];
+        while !level.is_empty() {
+            check(cancel)?;
+            let room = limit.saturating_sub(read);
+            let reader = |rel: &str| read_place(root, rel, skip);
+            let places = read_level(&level, room, cancel, &reader, |_| 1)?;
+            let mut next: Vec<String> = Vec::new();
+            for (rel, place) in level.iter().zip(places) {
+                if read >= limit {
+                    return Ok(FileList {
+                        paths: found,
+                        from: ListedFrom::Walk,
+                        partial: true,
+                    });
+                }
+                read += 1;
+                match place {
+                    Some(Place::Project) => {
+                        // `join("")` would add a trailing `/` to a root that is a project.
+                        let at = if rel.is_empty() {
+                            root.clone()
+                        } else {
+                            root.join(rel)
+                        };
+                        let path = at.to_string_lossy().into_owned();
+                        if seen.insert(path.clone()) {
+                            found.push(path);
+                        }
+                    }
+                    Some(Place::Folders(dirs)) => next.extend(dirs),
+                    None => {}
+                }
+            }
+            level = next;
+            progress(&found);
+        }
+    }
+    Ok(FileList {
+        paths: found,
+        from: ListedFrom::Walk,
+        partial: false,
+    })
+}
+
+/// `rel` as the project walk sees it; None when it cannot be listed (see `read_dir_sorted`).
+fn read_place(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Place>, ListError> {
+    let Some(entries) = read_dir_sorted(root, rel)? else {
+        return Ok(None);
+    };
+    let mut dirs = Vec::new();
+    for e in entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name == GIT_STORE {
+            return Ok(Some(Place::Project));
+        }
+        let hidden = name.starts_with('.');
+        if hidden || skip.contains(&name) {
+            continue;
+        }
+        // `file_type` does not follow a symlink: a link to a folder is not a folder here.
+        if e.file_type()?.is_dir() {
+            dirs.push(child_path(rel, &name));
+        }
+    }
+    Ok(Some(Place::Folders(dirs)))
 }
 
 #[cfg(test)]
@@ -807,6 +918,101 @@ mod tests {
             Ok(None) => "no work tree".to_string(),
             Err(e) => format!("error: {e}"),
         }
+    }
+
+    /// A fresh folder for test `tag` holding `dirs` (a name ending in `/.git` makes a project,
+    /// `.git` as a file when it is `.git=file`).
+    fn tree(tag: &str, dirs: &[&str]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("scribe-walk-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in dirs {
+            match dir.strip_suffix("=file") {
+                Some(file) => {
+                    let path = root.join(file);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, "gitdir: elsewhere\n").unwrap();
+                }
+                None => std::fs::create_dir_all(root.join(dir)).unwrap(),
+            }
+        }
+        root
+    }
+
+    fn projects(roots: &[PathBuf], limit: usize, skip: &[&str]) -> (Vec<String>, bool) {
+        let skip: Vec<String> = skip.iter().map(|s| s.to_string()).collect();
+        let list = walk_repos(roots, limit, &skip, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let base = roots[0].to_string_lossy().into_owned();
+        let paths = list
+            .paths
+            .iter()
+            .map(|p| p.strip_prefix(&base).unwrap_or(p).to_string())
+            .collect();
+        (paths, list.partial)
+    }
+
+    #[test]
+    fn the_project_walk_finds_projects_at_any_depth_and_never_enters_one() {
+        let root = tree(
+            "deep",
+            &[
+                "a/.git",
+                "a/nested/.git",
+                "b/c/d/e/f/g/h/deep/.git",
+                "w/worktree/.git=file",
+                ".hidden/plugin/.git",
+                "node_modules/pkg/.git",
+                "plain/folder",
+            ],
+        );
+        let (paths, partial) = projects(std::slice::from_ref(&root), 1000, &["node_modules"]);
+        assert_eq!(paths, ["/a", "/w/worktree", "/b/c/d/e/f/g/h/deep"]);
+        assert!(!partial);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_project_walk_lists_a_root_that_is_a_project_and_each_project_once() {
+        let root = tree("roots", &[".git", "sub/.git"]);
+        let (paths, _) = projects(&[root.clone(), root.clone()], 1000, &[]);
+        assert_eq!(paths, [""]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_project_walk_does_not_follow_symlinks() {
+        let root = tree("links", &["real/p/.git"]);
+        std::os::unix::fs::symlink(&root, root.join("real/loop")).unwrap();
+        std::os::unix::fs::symlink(root.join("real/p"), root.join("link")).unwrap();
+        let (paths, _) = projects(std::slice::from_ref(&root), 1000, &[]);
+        assert_eq!(paths, ["/real/p"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_project_walk_stops_at_the_folder_limit_leaving_the_deepest_out() {
+        let root = tree("cap", &["a/.git", "b/.git", "c/d/.git"]);
+        // The root, a, b, c: d is one folder too many.
+        let (paths, partial) = projects(std::slice::from_ref(&root), 4, &[]);
+        assert_eq!(paths, ["/a", "/b"]);
+        assert!(partial);
+        let (all, partial) = projects(std::slice::from_ref(&root), 5, &[]);
+        assert_eq!(all, ["/a", "/b", "/c/d"]);
+        assert!(!partial);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_project_walk_reports_progress_after_each_depth() {
+        let root = tree("progress", &["a/.git", "b/c/.git"]);
+        let mut seen: Vec<usize> = Vec::new();
+        let roots = [root.clone()];
+        walk_repos(&roots, 100, &[], &AtomicBool::new(false), &mut |found| {
+            seen.push(found.len())
+        })
+        .unwrap();
+        assert_eq!(seen, [0, 1, 2]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

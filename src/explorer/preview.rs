@@ -1,6 +1,7 @@
-// The preview thread: loads the file selected in the find box off the main thread, so moving
-// through the list never waits on a read or a parse. Requests queued while one loads are
-// skipped but for the newest: holding a key down loads the file it stops on, not each it passes.
+// The preview thread: loads the file (or, in the project box, the project's file tree) selected
+// in the find box off the main thread, so moving through the list never waits on a read, a parse
+// or git. Requests queued while one loads are skipped but for the newest: holding a key down
+// loads the file it stops on, not each it passes.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -9,12 +10,23 @@ use std::thread;
 use crate::highlight::Highlighter;
 
 use super::load::{Loaded, preview_file};
+use super::projects::preview_project;
 
-/// A file to load, numbered: the viewer keeps only the result of its newest request.
+/// What a preview shows of its path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    /// The file, laid out as it would open.
+    File,
+    /// The project's files, as a tree.
+    Project,
+}
+
+/// A path to load, numbered: the viewer keeps only the result of its newest request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub generation: u64,
     pub path: PathBuf,
+    pub shows: Shows,
 }
 
 /// Start the thread; send it requests. `deliver` receives each load and returns false once
@@ -26,7 +38,10 @@ pub fn spawn(
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
         while let Some(request) = next(&rx) {
-            let loaded = preview_file(&request.path, |ext| highlighter.knows_extension(ext));
+            let loaded = match request.shows {
+                Shows::File => preview_file(&request.path, |ext| highlighter.knows_extension(ext)),
+                Shows::Project => preview_project(&request.path),
+            };
             if !deliver(request, loaded) {
                 return;
             }
@@ -55,6 +70,7 @@ mod tests {
         Request {
             generation,
             path: PathBuf::from(format!("{generation}.md")),
+            shows: Shows::File,
         }
     }
 
@@ -88,6 +104,7 @@ mod tests {
         let sent = Request {
             generation: 7,
             path: path.clone(),
+            shows: Shows::File,
         };
         requests.send(sent.clone()).unwrap();
         let (request, loaded) = got.recv().unwrap();

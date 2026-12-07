@@ -1,4 +1,4 @@
-// The finder's modal (`o` / `p`, `l`, `b`): where it sits over the body, how it is split between
+// The finder's modal (`o`, `p`, `l`, `b`): where it sits over the body, how it is split between
 // the list and the preview, and its frame drawn round the two. Pure: sizes and rows in, framed
 // rows out; laying them over the body is the viewer's.
 use crate::style::text::{Segment, Style, pad_right, seg, truncate_segments};

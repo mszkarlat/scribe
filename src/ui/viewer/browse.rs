@@ -13,7 +13,7 @@ use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::modes::{self, View};
 use crate::explorer::pane::{ExplorerAction, Fetched, Ticket};
-use crate::explorer::preview::Request;
+use crate::explorer::preview::{Request, Shows};
 use crate::explorer::status::Pathspec;
 use crate::explorer::watch::Stale;
 use crate::highlight::worker::BlockKey;
@@ -364,7 +364,7 @@ impl Viewer {
             "<" => self.resize_explorer(false, now),
             ">" => self.resize_explorer(true, now),
             "o" => self.open_finder(FinderKind::File, FileScope::Usual),
-            "p" => self.open_finder(FinderKind::File, FileScope::All),
+            "p" => self.open_projects(),
             "a" => self.set_view(View::All, now),
             "c" => self.set_view(View::Changed, now),
             "d" => self.set_view(View::Diff, now),
@@ -781,6 +781,81 @@ impl Viewer {
         self.fill_finder()
     }
 
+    /// `p`: the project box. The projects walked last are shown at once, and walked again in the
+    /// background.
+    fn open_projects(&mut self) -> Outcome {
+        let mut finder = Finder::new(FinderKind::Project);
+        if let Some(search) = self
+            .projects
+            .list()
+            .and_then(|l| l.search(FinderKind::Project))
+        {
+            finder.set_list(Arc::clone(search));
+        }
+        self.finder = Some(finder);
+        self.set_mode(Mode::Finder);
+        self.projects.want();
+        Outcome::ListProjects
+    }
+
+    /// For the run loop: a ticket for walking the project roots, when the box asked and no walk
+    /// runs.
+    pub fn request_projects(&mut self) -> Option<Ticket> {
+        self.projects.request()
+    }
+
+    /// The projects a walk has found so far, for the project box while it has no list (or shows an
+    /// earlier part of this one): never in place of a whole list from before.
+    pub fn take_projects_so_far(&mut self, ticket: &Ticket, listed: Listed) {
+        if !self.projects.is_listing(ticket) {
+            return;
+        }
+        let Some(finder) = self.project_finder() else {
+            return;
+        };
+        if finder.search.is_some() && !finder.growing {
+            return;
+        }
+        let Some(search) = listed.search(FinderKind::Project) else {
+            return;
+        };
+        finder.grow_list(Arc::clone(search), true);
+    }
+
+    /// A walk of the project roots ended: kept for the session, and shown in the open box.
+    pub fn take_projects(&mut self, ticket: &Ticket, result: Result<Listed, String>) {
+        let taken = self.projects.take(ticket, result);
+        let held = self
+            .projects
+            .list()
+            .and_then(|l| l.search(FinderKind::Project))
+            .cloned();
+        let Some(finder) = self.project_finder() else {
+            return;
+        };
+        match (taken, held) {
+            (Ok(true), Some(search)) => {
+                if finder.growing {
+                    finder.grow_list(search, false);
+                } else {
+                    finder.set_list(search);
+                }
+            }
+            (Ok(_), _) => {}
+            (Err(e), _) => {
+                finder.error = Some(e);
+                finder.growing = false;
+            }
+        }
+    }
+
+    /// The open box, when it is the project box.
+    fn project_finder(&mut self) -> Option<&mut Finder> {
+        self.finder
+            .as_mut()
+            .filter(|f| f.kind == FinderKind::Project)
+    }
+
     /// Tab in the finder: search the other scope (the usual files or all), keeping the query.
     fn switch_finder_scope(&mut self) -> Outcome {
         let Some(finder) = self.finder.as_mut() else {
@@ -931,26 +1006,31 @@ impl Viewer {
         }
     }
 
-    /// For the run loop: the file to load for the preview, when the file box shows one and its
-    /// selection is not the file asked for last. With no preview pane, nothing is kept.
+    /// For the run loop: the file (or project) to load for the preview, when the box shows one
+    /// and its selection is not the one asked for last. With no preview pane, nothing is kept.
     pub fn request_preview(&mut self) -> Option<Request> {
         let shown = self
             .finder_box()
             .is_some_and(|g| !matches!(g.split, Split::ListOnly));
-        let selected = self
-            .finder
-            .as_ref()
-            .and_then(|f| f.selected())
-            .zip(self.explorer_root())
-            .map(|(rel, root)| root.join(rel));
-        let Some(path) = selected.filter(|_| shown) else {
+        let Some((path, shows)) = self.preview_target().filter(|_| shown) else {
             self.finder_preview.clear();
             if let Some(highlights) = &self.highlights {
                 highlights.forget(Asker::Preview);
             }
             return None;
         };
-        self.finder_preview.want(&path)
+        self.finder_preview.want(&path, shows)
+    }
+
+    /// The open box's selection as the preview loads it: a project's path is absolute, a file's
+    /// relative to the browsed folder.
+    fn preview_target(&self) -> Option<(PathBuf, Shows)> {
+        let finder = self.finder.as_ref()?;
+        let rel = finder.selected()?;
+        if finder.kind == FinderKind::Project {
+            return Some((PathBuf::from(rel), Shows::Project));
+        }
+        Some((self.explorer_root()?.join(rel), Shows::File))
     }
 
     /// The preview thread loaded a file: kept if it answers the newest request.
@@ -976,12 +1056,13 @@ impl Viewer {
         self.finder_preview.forget(changed);
     }
 
-    /// The open box over the body: the file box with room for a preview, the others list only.
+    /// The open box over the body: the file and project boxes with room for a preview, the others
+    /// list only.
     fn finder_box(&self) -> Option<Geometry> {
         let preview = self
             .finder
             .as_ref()
-            .is_some_and(|f| f.kind == FinderKind::File);
+            .is_some_and(|f| matches!(f.kind, FinderKind::File | FinderKind::Project));
         finder_geometry(self.cols, self.screen_rows(), preview)
     }
 
@@ -1097,11 +1178,20 @@ impl Viewer {
         let Some(path) = self.finder_preview.shown() else {
             return Vec::new();
         };
-        let shown = match self.explorer_root() {
-            Some(root) => path.strip_prefix(&root).unwrap_or(path).to_path_buf(),
-            None => path.to_path_buf(),
+        let projects = self
+            .finder
+            .as_ref()
+            .is_some_and(|f| f.kind == FinderKind::Project);
+        let name = match self.explorer_root() {
+            _ if projects => from_home(&path.to_string_lossy(), self.home.as_deref()),
+            Some(root) => path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned(),
+            None => path.to_string_lossy().into_owned(),
         };
-        let name = one_line(&shown.to_string_lossy());
+        let name = one_line(&name);
         let room = width.saturating_sub(2 * PREVIEW_MARGIN).max(1);
         let heading = format!("{}{}", " ".repeat(PREVIEW_MARGIN), fit_tail(&name, room));
         let mut rows = vec![vec![seg(heading, &theme::FINDER_PATH)]];
@@ -1222,6 +1312,15 @@ impl Viewer {
             self.stop_listing_commits();
             return self.pick_commit(&finder, now);
         }
+        // A project is browsed as `l` browses a folder: its README shown, as when browsing begins.
+        if finder.kind == FinderKind::Project {
+            let Some(path) = finder.selected().map(PathBuf::from) else {
+                return Outcome::Paint;
+            };
+            let outcome = self.reroot(path.clone());
+            self.say_browsing(&path, now);
+            return outcome;
+        }
         let (Some(rel), Some(root)) = (finder.selected().map(str::to_string), self.explorer_root())
         else {
             return Outcome::Paint;
@@ -1274,6 +1373,7 @@ impl Viewer {
     /// The finder's list, `inner` cells wide: the prompt and count, the matches, a footer.
     fn finder_rows(&mut self, inner: usize) -> Vec<Vec<Segment>> {
         let visible = self.finder_visible();
+        let home = self.home.clone();
         let Some(finder) = self.finder.as_mut() else {
             return Vec::new();
         };
@@ -1290,10 +1390,12 @@ impl Viewer {
             )]
         };
         let folders = finder.kind == FinderKind::Folder;
+        let projects = finder.kind == FinderKind::Project;
         let noun = match finder.kind {
             FinderKind::File => "files",
             FinderKind::Folder => "folders",
             FinderKind::Commit => "commits",
+            FinderKind::Project => "projects",
         };
         let count = match (&finder.error, finder.list()) {
             (Some(_), _) => "failed".to_string(),
@@ -1308,6 +1410,7 @@ impl Viewer {
         let all = finder.scope == Some(FileScope::All);
         let label = match (finder.kind, all) {
             (FinderKind::Commit, _) => " diff: ",
+            (FinderKind::Project, _) => " project: ",
             (FinderKind::Folder, false) => " cd: ",
             (FinderKind::Folder, true) => " cd (+ignored): ",
             (FinderKind::File, false) => " find: ",
@@ -1339,6 +1442,10 @@ impl Viewer {
                     let selected = scroll + k == sel;
                     let segs = match finder.row(m) {
                         Some(row) => commit_row(row, range_marker(finder, m), selected),
+                        None if projects => {
+                            let shown = from_home(&list.paths[m], home.as_deref());
+                            found_row(&shown, true, icons, selected)
+                        }
                         None => found_row(&list.paths[m], folders, icons, selected),
                     };
                     rows.push(fit_row(segs, inner));
@@ -1348,6 +1455,7 @@ impl Viewer {
         }
         let footer = match (finder.kind, all) {
             (FinderKind::Commit, _) => " ↑/↓ move  Space mark one end  Enter diff  Esc close",
+            (FinderKind::Project, _) => " ↑/↓ move  Enter browse it  Esc close",
             (FinderKind::Folder, false) => {
                 " ↑/↓ move  Enter browse it  Tab also ignored  Esc close"
             }
@@ -1359,6 +1467,18 @@ impl Viewer {
         };
         rows.push(line(footer, &theme::HELP_BOX));
         rows
+    }
+}
+
+/// An absolute path as the project box shows it: the home folder as `~`.
+fn from_home(path: &str, home: Option<&Path>) -> String {
+    let Some(home) = home.and_then(Path::to_str) else {
+        return path.to_string();
+    };
+    match path.strip_prefix(home) {
+        Some("") => "~".to_string(),
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_string(),
     }
 }
 

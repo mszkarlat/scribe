@@ -26,6 +26,9 @@ pub struct Config {
     /// Folder names the finder does not walk into outside a git repo (Tab in the finder lists them
     /// too).
     pub skip_folders: Vec<String>,
+    /// Where the project box (`p`) looks for git projects: absolute paths, or `~` / `~/...` for
+    /// the home folder (see `expand_roots`).
+    pub project_roots: Vec<String>,
     /// Remapped keys: the key pressed → the built-in key it acts as.
     pub keys: HashMap<String, String>,
 }
@@ -55,13 +58,14 @@ impl Default for Config {
             max_width: None,
             explorer_width: None,
             skip_folders: DEFAULT_SKIP_FOLDERS.iter().map(|s| s.to_string()).collect(),
+            project_roots: vec!["~".to_string()],
             keys: HashMap::new(),
         }
     }
 }
 
 const SWITCHES: [&str; 6] = ["mouse", "images", "watch", "restore", "wrap", "icons"];
-pub const SETTINGS: [&str; 10] = [
+pub const SETTINGS: [&str; 11] = [
     "mouse",
     "images",
     "watch",
@@ -71,6 +75,7 @@ pub const SETTINGS: [&str; 10] = [
     "max-width",
     "explorer-width",
     "skip-folders",
+    "project-roots",
     "keys",
 ];
 
@@ -108,7 +113,9 @@ pub const CONFIG_TEMPLATE: &str = r#"# scribe's config. Every setting is optiona
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
 # explorer-width = 30  # the explorer's width in columns at start (default: 40, as Neovim's explorer); < and > change it
 # skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
-#                   # folder names the finder (p, o, l) does not search outside a git repo; Tab in the finder searches all
+#                   # folder names the finder (o, l) does not search outside a git repo, nor the project box (p); Tab in the finder searches all
+# project-roots = ["~"]
+#                   # where the project box (p) looks for git projects, at any depth (hidden folders skipped)
 
 # [keys]            # a key = the built-in key it acts as
 # x = "q"           # x quits
@@ -200,6 +207,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     if let Some(value) = table.get("skip-folders") {
         config.skip_folders = parse_skip_folders(value)?;
     }
+    if let Some(value) = table.get("project-roots") {
+        config.project_roots = parse_project_roots(value)?;
+    }
     if let Some(value) = table.get("keys") {
         config.keys = parse_keys(value)?;
     }
@@ -231,6 +241,50 @@ fn parse_skip_folders(value: &toml::Value) -> Result<Vec<String>, String> {
         names.push(name.to_string());
     }
     Ok(names)
+}
+
+/// `project-roots`: a non-empty list of folders, each absolute or starting at `~`.
+fn parse_project_roots(value: &toml::Value) -> Result<Vec<String>, String> {
+    let wrong = "project-roots must be a list of folders, such as [\"~/code\", \"/srv/repos\"]";
+    let Some(items) = value.as_array() else {
+        return Err(wrong.into());
+    };
+    let mut roots = Vec::new();
+    for item in items {
+        let Some(root) = item.as_str() else {
+            return Err(wrong.into());
+        };
+        let from_home = root == "~" || root.starts_with("~/");
+        if !from_home && !Path::new(root).is_absolute() {
+            return Err(format!(
+                "project-roots: \"{root}\" must be an absolute path or start with ~/"
+            ));
+        }
+        roots.push(root.to_string());
+    }
+    if roots.is_empty() {
+        return Err("project-roots must name at least one folder".into());
+    }
+    Ok(roots)
+}
+
+/// The project roots as paths, `~` read as `home`; an error when one starts at `~` and there is
+/// no home folder.
+pub fn expand_roots(roots: &[String], home: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for root in roots {
+        let Some(rest) = root.strip_prefix('~') else {
+            paths.push(PathBuf::from(root));
+            continue;
+        };
+        let Some(home) = home else {
+            return Err(format!(
+                "project-roots: \"{root}\" needs $HOME, which is not set"
+            ));
+        };
+        paths.push(home.join(rest.trim_start_matches('/')));
+    }
+    Ok(paths)
 }
 
 /// `[keys]`: each entry is `pressed = "acts-as"`, for example `x = "q"` makes x quit.
@@ -319,8 +373,33 @@ mod tests {
                 .skip_folders
                 .is_empty()
         );
+        let roots = parse_config("project-roots = [\"~/code\", \"/srv/repos\"]").unwrap();
+        assert_eq!(roots.project_roots, ["~/code", "/srv/repos"]);
         // The template is all commented out: it changes nothing.
         assert_eq!(parse_config(CONFIG_TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn project_roots_read_tilde_as_the_home_folder() {
+        let roots = ["~".to_string(), "~/code".to_string(), "/srv".to_string()];
+        let home = Path::new("/home/me");
+        assert_eq!(
+            expand_roots(&roots, Some(home)).unwrap(),
+            [
+                PathBuf::from("/home/me"),
+                PathBuf::from("/home/me/code"),
+                PathBuf::from("/srv")
+            ]
+        );
+        assert!(
+            expand_roots(&roots, None)
+                .unwrap_err()
+                .contains("needs $HOME")
+        );
+        assert_eq!(
+            expand_roots(&["/srv".to_string()], None).unwrap(),
+            [PathBuf::from("/srv")]
+        );
     }
 
     #[test]
@@ -341,6 +420,10 @@ mod tests {
         assert!(err("skip-folders = \"target\"").contains("must be a list of folder names"));
         assert!(err("skip-folders = [1]").contains("must be a list of folder names"));
         assert!(err("skip-folders = [\"a/b\"]").contains("is not a folder name"));
+        assert!(err("project-roots = \"~\"").contains("must be a list of folders"));
+        assert!(err("project-roots = []").contains("at least one folder"));
+        assert!(err("project-roots = [\"code\"]").contains("absolute path or start with ~/"));
+        assert!(err("project-roots = [\"~me\"]").contains("absolute path or start with ~/"));
         assert!(err("keys = \"q\"").contains("keys must be a table"));
         assert!(err("[keys]\nxy = \"q\"").contains("\"xy\" is not a key"));
         assert!(err("[keys]\nx = 1").contains("keys.x must be a key name"));
