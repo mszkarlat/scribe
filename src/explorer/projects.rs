@@ -3,13 +3,8 @@
 // meanwhile, so a project cloned since turns up without a restart. Closing the box does not stop
 // a walk: on a home folder it can take seconds, and reopening would start it over. The walk itself is
 // `files::walk_repos`, run by the run loop; this holds only which walk is current and its result.
-use std::path::Path;
-
 use super::finder::Listed;
-use super::load::notice;
 use super::pane::{Ticket, is_current};
-use super::preview::Content;
-use super::tree::{DiskFs, FileTree};
 
 #[derive(Debug, Default)]
 pub struct Projects {
@@ -70,25 +65,11 @@ impl Projects {
     }
 }
 
-/// The project box's preview of the project at `root`: its root folder as the explorer lists it
-/// (folders first, a chain of single folders one row), nothing opened and no git run, so it costs
-/// one folder read and a peek into each folder. An empty folder is a notice. Runs on the preview
-/// thread.
-pub fn preview_project(root: &Path) -> Content {
-    let mut tree = FileTree::new(root.to_path_buf(), Box::new(DiskFs));
-    let rows = tree.rows().to_vec();
-    if rows.is_empty() {
-        return Content::Doc(notice("empty folder"));
-    }
-    Content::Tree(rows)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::explorer::files::{FileList, ListedFrom};
     use crate::explorer::finder::FinderKind;
-    use crate::explorer::tree::RowKind;
 
     fn listed(paths: &[&str]) -> Listed {
         let list = FileList {
@@ -121,35 +102,5 @@ mod tests {
             kept.map(|s| s.list.paths.clone()),
             Some(vec!["/a".to_string()])
         );
-    }
-
-    #[test]
-    fn the_preview_lists_the_root_as_the_explorer_does() {
-        let (root, _) = crate::explorer::test_repo::temp_repo("project-preview");
-        assert_eq!(preview_project(&root), Content::Doc(notice("empty folder")));
-        std::fs::create_dir_all(root.join("docs/guide")).unwrap();
-        std::fs::write(root.join("docs/guide/a.md"), "").unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/lib.rs"), "").unwrap();
-        std::fs::write(root.join("README.md"), "").unwrap();
-        std::fs::write(root.join(".gitignore"), "").unwrap();
-        let Content::Tree(rows) = preview_project(&root) else {
-            panic!("a folder's rows");
-        };
-        let shown: Vec<(&str, RowKind, bool)> = rows
-            .iter()
-            .map(|r| (r.name.as_str(), r.kind, r.open))
-            .collect();
-        assert_eq!(
-            shown,
-            vec![
-                ("docs/guide", RowKind::Dir, false),
-                ("src", RowKind::Dir, false),
-                (".gitignore", RowKind::File, false),
-                ("README.md", RowKind::File, false),
-            ],
-            "folders first, a chain joined, nothing opened"
-        );
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }

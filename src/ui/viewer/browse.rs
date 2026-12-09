@@ -5,16 +5,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use crate::explorer::commits::CommitRow;
+use crate::explorer::commits::{CommitRow, span_of};
 use crate::explorer::files::FileScope;
 use crate::explorer::finder::{Finder, FinderKind, Listed};
 use crate::explorer::icons::{file_icon, folder_icon_for};
 use crate::explorer::load::Loaded;
 use crate::explorer::meta::{META_ROWS, meta_line, meta_rows, read_meta};
 use crate::explorer::modes::{self, View};
-use crate::explorer::pane::{Explorer, ExplorerAction, Fetched, Ticket, row_cells, row_style};
-use crate::explorer::preview::{Content, Request, Shows};
-use crate::explorer::status::Pathspec;
+use crate::explorer::pane::{
+    Explorer, ExplorerAction, Fetched, Ticket, line_count_segments, row_cells, row_style,
+};
+use crate::explorer::preview::{Content, Request, Target};
+use crate::explorer::status::{ChangeList, Pathspec};
 use crate::explorer::watch::Stale;
 use crate::highlight::worker::BlockKey;
 use crate::layout::{DiagramText, LayoutOptions, layout};
@@ -1006,68 +1008,79 @@ impl Viewer {
         }
     }
 
-    /// For the run loop: the file (or project) to load for the preview, when the box shows one
-    /// and its selection is not the one asked for last. With no preview pane, nothing is kept.
+    /// For the run loop: what to load for the preview, when the box shows one and its selection
+    /// is not the one asked for last. With no preview pane, nothing is kept.
     pub fn request_preview(&mut self) -> Option<Request> {
         let shown = self
             .finder_box()
             .is_some_and(|g| !matches!(g.split, Split::ListOnly));
-        let Some((path, shows)) = self.preview_target().filter(|_| shown) else {
+        let Some(target) = self.preview_target().filter(|_| shown) else {
             self.finder_preview.clear();
             if let Some(highlights) = &self.highlights {
                 highlights.forget(Asker::Preview);
             }
             return None;
         };
-        self.finder_preview.want(&path, shows)
+        self.finder_preview.want(target)
     }
 
     /// The open box's selection as the preview loads it: a project's path is absolute, a file's
-    /// relative to the browsed folder.
-    fn preview_target(&self) -> Option<(PathBuf, Shows)> {
+    /// and a folder's relative to the browsed folder; in the commit box, what Enter would compare
+    /// (the selected row, or the run from the mark to it).
+    fn preview_target(&self) -> Option<Target> {
         let finder = self.finder.as_ref()?;
-        let rel = finder.selected()?;
-        if finder.kind == FinderKind::Project {
-            return Some((PathBuf::from(rel), Shows::Project));
+        let root = self.explorer_root()?;
+        if finder.kind == FinderKind::Commit {
+            let (newer, older) = finder.picked_rows()?;
+            let span = span_of(newer, older);
+            return Some(Target::Changes { root, span });
         }
-        Some((self.explorer_root()?.join(rel), Shows::File))
+        let rel = finder.selected()?;
+        let target = match finder.kind {
+            FinderKind::Project => Target::Folder(PathBuf::from(rel)),
+            FinderKind::Folder => Target::Folder(root.join(rel)),
+            FinderKind::File | FinderKind::Commit => Target::File(root.join(rel)),
+        };
+        Some(target)
     }
 
-    /// The preview thread loaded a file or a project's folder: kept if it answers the newest
-    /// request.
+    /// The preview thread loaded a file, a folder or a list of changes: kept if it answers the
+    /// newest request.
     pub fn take_preview(&mut self, request: Request, content: Content) -> bool {
         self.finder_preview.take(request, content)
     }
 
-    /// The browsed folder changed on disk: the preview's file is loaded again when the folders
-    /// were read again (it may be gone) or its contents changed.
+    /// The browsed folder changed on disk: the preview is loaded again when the folders were read
+    /// again (a file or folder may be gone), a file's contents changed, or the work tree's changes
+    /// may differ. Changes between two commits never do.
     pub fn preview_stale(&mut self, stale: &Stale) {
         let Some(root) = self.explorer_root() else {
             return;
         };
-        let changed = |path: &Path| {
-            let rel = path.strip_prefix(&root).ok().and_then(Path::to_str);
-            let covered = stale
-                .changes
-                .as_ref()
-                .zip(rel)
-                .is_some_and(|(changes, rel)| changes.covers(rel));
-            stale.tree || covered
+        let changed = |target: &Target| match target {
+            Target::File(path) => {
+                let rel = path.strip_prefix(&root).ok().and_then(Path::to_str);
+                let covered = stale
+                    .changes
+                    .as_ref()
+                    .zip(rel)
+                    .is_some_and(|(changes, rel)| changes.covers(rel));
+                stale.tree || covered
+            }
+            Target::Folder(_) => stale.tree,
+            Target::Changes { span, .. } => {
+                span.tip.is_none() && (stale.tree || stale.changes.is_some())
+            }
         };
         self.finder_preview.forget(changed);
     }
 
-    /// The open box over the body: the file and project boxes with room for a preview, the others
-    /// list only.
+    /// The open box over the body, with a preview pane when the screen has room for one.
     fn finder_box(&self) -> Option<Geometry> {
-        let preview = self
-            .finder
-            .as_ref()
-            .is_some_and(|f| matches!(f.kind, FinderKind::File | FinderKind::Project));
-        finder_geometry(self.cols, self.screen_rows(), preview)
+        finder_geometry(self.cols, self.screen_rows())
     }
 
-    /// Whether the open box has a preview pane (the file box, with room for one).
+    /// Whether the open box has a preview pane (when the screen has room for one).
     pub(super) fn shows_preview(&self) -> bool {
         self.mode == Mode::Finder
             && self
@@ -1172,28 +1185,15 @@ impl Viewer {
         );
     }
 
-    /// The preview pane's rows: the file's path (dim), then the file's top, laid out at the
-    /// pane's width, or a project's folder drawn as the explorer draws it. Empty until the first
-    /// load lands.
+    /// The preview pane's rows: a heading (dim), the path or what is compared, then the file's
+    /// top laid out at the pane's width, a folder drawn as the explorer draws it, or the files a
+    /// pick in the commit box would compare. Empty until the first load lands.
     fn preview_rows(&mut self, width: usize, height: usize) -> Vec<Vec<Segment>> {
         self.lay_out_preview(width);
-        let Some(path) = self.finder_preview.shown() else {
+        let Some(target) = self.finder_preview.shown() else {
             return Vec::new();
         };
-        let projects = self
-            .finder
-            .as_ref()
-            .is_some_and(|f| f.kind == FinderKind::Project);
-        let name = match self.explorer_root() {
-            _ if projects => from_home(&path.to_string_lossy(), self.home.as_deref()),
-            Some(root) => path
-                .strip_prefix(&root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned(),
-            None => path.to_string_lossy().into_owned(),
-        };
-        let name = one_line(&name);
+        let name = one_line(&self.preview_heading(target));
         let room = width.saturating_sub(2 * PREVIEW_MARGIN).max(1);
         let heading = format!("{}{}", " ".repeat(PREVIEW_MARGIN), fit_tail(&name, room));
         let mut rows = vec![vec![seg(heading, &theme::FINDER_PATH)]];
@@ -1211,9 +1211,40 @@ impl Viewer {
             );
             return rows;
         }
+        if let Some(list) = self.finder_preview.changes() {
+            rows.extend((top..end).map(|i| change_row(list, i, width)));
+            return rows;
+        }
         let lines = self.finder_preview.rows();
         rows.extend(lines[top..end].iter().map(|line| line.segs.clone()));
         rows
+    }
+
+    /// The preview's heading: a project's path from home, a file's or folder's from the browsed
+    /// folder, or what a pick in the commit box compares.
+    fn preview_heading(&self, target: &Target) -> String {
+        let path = match target {
+            Target::Changes { span, .. } => {
+                return match &span.label {
+                    Some(label) => format!("changes in {label}"),
+                    None => "changes against HEAD".to_string(),
+                };
+            }
+            Target::File(path) | Target::Folder(path) => path,
+        };
+        let projects = self
+            .finder
+            .as_ref()
+            .is_some_and(|f| f.kind == FinderKind::Project);
+        match self.explorer_root() {
+            _ if projects => from_home(&path.to_string_lossy(), self.home.as_deref()),
+            Some(root) => path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned(),
+            None => path.to_string_lossy().into_owned(),
+        }
     }
 
     /// Highlighting progressed: the preview, when its pane shows, is laid out again now rather
@@ -1565,6 +1596,30 @@ fn commit_row(row: &CommitRow, marker: &str, selected: bool) -> Vec<Segment> {
     segs.into_iter()
         .map(|s| seg(s.text, &theme::OUTLINE_SELECTED))
         .collect()
+}
+
+/// Row `i` of the commit box's preview, `width` cells: a changed file's letter in its colour, its
+/// path (cut at the front to keep the name) and the lines it adds and removes; past the files, a
+/// note that the list was cut short.
+fn change_row(list: &ChangeList, i: usize, width: usize) -> Vec<Segment> {
+    let margin = " ".repeat(PREVIEW_MARGIN);
+    let Some(file) = list.files.get(i) else {
+        let note = format!("{margin}more changes not listed");
+        return fit_row(vec![seg(note, &theme::EXPLORER_NOTE)], width);
+    };
+    let letter = seg(
+        format!("{margin}{} ", file.kind.letter()),
+        &theme::explorer_status(file.kind),
+    );
+    let counts = file.lines.map(line_count_segments).unwrap_or_default();
+    let room = width
+        .saturating_sub(text_width(&letter.text))
+        .saturating_sub(segments_width(&counts))
+        .saturating_sub(PREVIEW_MARGIN);
+    let path = seg(fit_tail(&one_line(&file.path), room), &theme::FINDER_NAME);
+    let mut segs = vec![letter, path];
+    segs.extend(counts);
+    fit_row(segs, width)
 }
 
 /// A row cut with '…' or padded to exactly `width` cells, the padding in the last segment's style

@@ -1,12 +1,11 @@
-// The find box's preview, as the viewer keeps it: which file was last asked for, the newest load
-// that answered, and its rows at the pane's width (a project's folder rows are drawn as they are,
-// with nothing to lay out). Loading is the run loop's (on the preview
-// thread); a load that lands after a newer request was made is dropped, so a slow file never
-// replaces the one selected since. Laying out is the viewer's, done once per file and width.
-use std::path::{Path, PathBuf};
-
+// The find box's preview, as the viewer keeps it: what was last asked for, the newest load that
+// answered, and its rows at the pane's width (a folder's rows and a list of changes are drawn as
+// they are, with nothing to lay out). Loading is the run loop's (on the preview thread); a load
+// that lands after a newer request was made is dropped, so a slow file never replaces the one
+// selected since. Laying out is the viewer's, done once per file and width.
 use crate::document::Doc;
-use crate::explorer::preview::{Content, Request, Shows};
+use crate::explorer::preview::{Content, Request, Target};
+use crate::explorer::status::ChangeList;
 use crate::explorer::tree::TreeRow;
 use crate::layout::Line;
 
@@ -14,10 +13,10 @@ use crate::layout::Line;
 pub struct FinderPreview {
     /// Bumped for each request; only a load carrying the latest is kept.
     generation: u64,
-    /// The file the latest request is for; None once forgotten, so it is asked for again.
-    asked: Option<PathBuf>,
+    /// What the latest request is for; None once forgotten, so it is asked for again.
+    asked: Option<Target>,
     /// The newest load kept, shown until the next one lands.
-    shown: Option<(PathBuf, Content)>,
+    shown: Option<(Target, Content)>,
     /// The shown document laid out, and the width it was laid out at; None until (laid out again).
     rows: Option<(usize, Vec<Line>)>,
     /// The first of the rows shown: 0 for a file newly shown, kept when the same file is loaded
@@ -26,24 +25,23 @@ pub struct FinderPreview {
 }
 
 impl FinderPreview {
-    /// A request for `path`, unless it is the path asked for last.
-    pub fn want(&mut self, path: &Path, shows: Shows) -> Option<Request> {
-        if self.asked.as_deref() == Some(path) {
+    /// A request for `target`, unless it is the one asked for last.
+    pub fn want(&mut self, target: Target) -> Option<Request> {
+        if self.asked.as_ref() == Some(&target) {
             return None;
         }
         self.generation += 1;
-        self.asked = Some(path.to_path_buf());
+        self.asked = Some(target.clone());
         Some(Request {
             generation: self.generation,
-            path: path.to_path_buf(),
-            shows,
+            target,
         })
     }
 
-    /// The file asked for, if it is `path`'s: the next `want` asks for it again (it changed on
-    /// disk). What is shown stays until the new load lands.
-    pub fn forget(&mut self, path: impl Fn(&Path) -> bool) {
-        if self.asked.as_deref().is_some_and(path) {
+    /// What was asked for, if `stale` says it changed on disk: the next `want` asks for it again.
+    /// What is shown stays until the new load lands.
+    pub fn forget(&mut self, stale: impl Fn(&Target) -> bool) {
+        if self.asked.as_ref().is_some_and(stale) {
             self.asked = None;
         }
     }
@@ -62,17 +60,17 @@ impl FinderPreview {
         if request.generation != self.generation || self.asked.is_none() {
             return false;
         }
-        if self.shown() != Some(request.path.as_path()) {
+        if self.shown() != Some(&request.target) {
             self.top = 0;
         }
-        self.shown = Some((request.path, content));
+        self.shown = Some((request.target, content));
         self.rows = None;
         true
     }
 
-    /// The file shown, if a load has landed.
-    pub fn shown(&self) -> Option<&Path> {
-        self.shown.as_ref().map(|(path, _)| path.as_path())
+    /// What is shown, if a load has landed.
+    pub fn shown(&self) -> Option<&Target> {
+        self.shown.as_ref().map(|(target, _)| target)
     }
 
     /// The shown document, when it has no rows at `width` yet: it is to be laid out.
@@ -84,7 +82,7 @@ impl FinderPreview {
         (!current).then_some(&loaded.doc)
     }
 
-    /// The shown folder's rows, when a project's folder is shown.
+    /// The shown folder's rows, when a folder is shown.
     pub fn tree(&self) -> Option<&[TreeRow]> {
         match &self.shown {
             Some((_, Content::Tree(rows))) => Some(rows),
@@ -92,9 +90,24 @@ impl FinderPreview {
         }
     }
 
-    /// How many rows the shown preview has: the folder's, else the document's as laid out.
+    /// The shown changes, when the commit box's pick is shown.
+    pub fn changes(&self) -> Option<&ChangeList> {
+        match &self.shown {
+            Some((_, Content::Changes(list))) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// How many rows the shown preview has: the folder's, the changed files (and a note when the
+    /// list was cut short), else the document's as laid out.
     pub fn len(&self) -> usize {
-        self.tree().map_or(self.rows().len(), <[TreeRow]>::len)
+        if let Some(rows) = self.tree() {
+            return rows.len();
+        }
+        if let Some(list) = self.changes() {
+            return list.files.len() + usize::from(list.partial);
+        }
+        self.rows().len()
     }
 
     /// The shown file's rows, laid out at `width`.
@@ -130,6 +143,11 @@ impl FinderPreview {
 mod tests {
     use super::*;
     use crate::explorer::load;
+    use std::path::PathBuf;
+
+    fn file(path: &str) -> Target {
+        Target::File(PathBuf::from(path))
+    }
 
     fn notice(message: &str) -> Content {
         Content::Doc(load::notice(message))
@@ -138,41 +156,24 @@ mod tests {
     #[test]
     fn a_file_is_asked_for_once_and_a_stale_load_is_dropped() {
         let mut preview = FinderPreview::default();
-        let a = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked");
-        assert!(
-            preview.want(Path::new("/r/a.md"), Shows::File).is_none(),
-            "asked already"
-        );
-        let b = preview
-            .want(Path::new("/r/b.md"), Shows::File)
-            .expect("another file");
+        let a = preview.want(file("/r/a.md")).expect("asked");
+        assert!(preview.want(file("/r/a.md")).is_none(), "asked already");
+        let b = preview.want(file("/r/b.md")).expect("another file");
         assert!(!preview.take(a, notice("a")), "a newer request was made");
         assert!(preview.shown.is_none());
         assert!(preview.take(b, notice("b")));
-        assert_eq!(
-            preview.shown.as_ref().map(|(p, _)| p.as_path()),
-            Some(Path::new("/r/b.md"))
-        );
+        assert_eq!(preview.shown(), Some(&file("/r/b.md")));
     }
 
     #[test]
     fn a_forgotten_file_is_asked_for_again_and_its_old_load_kept_meanwhile() {
         let mut preview = FinderPreview::default();
-        let first = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked");
+        let first = preview.want(file("/r/a.md")).expect("asked");
         preview.take(first, notice("old"));
-        preview.forget(|p| p == Path::new("/r/other.md"));
-        assert!(
-            preview.want(Path::new("/r/a.md"), Shows::File).is_none(),
-            "not this file"
-        );
-        preview.forget(|p| p == Path::new("/r/a.md"));
-        let again = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked again");
+        preview.forget(|t| *t == file("/r/other.md"));
+        assert!(preview.want(file("/r/a.md")).is_none(), "not this file");
+        preview.forget(|t| *t == file("/r/a.md"));
+        let again = preview.want(file("/r/a.md")).expect("asked again");
         assert!(preview.shown.is_some(), "kept until the new load lands");
         assert!(preview.take(again, notice("new")));
     }
@@ -181,9 +182,7 @@ mod tests {
     fn rows_are_laid_out_once_per_file_and_width() {
         let mut preview = FinderPreview::default();
         assert!(preview.to_lay_out(40).is_none(), "nothing shown yet");
-        let a = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked");
+        let a = preview.want(file("/r/a.md")).expect("asked");
         preview.take(a, notice("a"));
         assert!(preview.to_lay_out(40).is_some());
         preview.keep_rows(40, Vec::new());
@@ -192,9 +191,7 @@ mod tests {
         preview.relayout();
         assert!(preview.to_lay_out(40).is_some(), "highlighting progressed");
         preview.keep_rows(40, Vec::new());
-        let b = preview
-            .want(Path::new("/r/b.md"), Shows::File)
-            .expect("asked");
+        let b = preview.want(file("/r/b.md")).expect("asked");
         preview.take(b, notice("b"));
         assert!(preview.to_lay_out(40).is_some(), "another file landed");
     }
@@ -202,9 +199,7 @@ mod tests {
     #[test]
     fn scrolling_is_clamped_kept_for_the_same_file_and_reset_for_another() {
         let mut preview = FinderPreview::default();
-        let a = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked");
+        let a = preview.want(file("/r/a.md")).expect("asked");
         preview.take(a, notice("a"));
         preview.scroll(-1, 10);
         assert_eq!(preview.top(), 0, "not above the first row");
@@ -214,14 +209,10 @@ mod tests {
         assert_eq!(preview.top(), 7);
         // Loaded again after a change on disk: the same place.
         preview.forget(|_| true);
-        let again = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked again");
+        let again = preview.want(file("/r/a.md")).expect("asked again");
         preview.take(again, notice("a, changed"));
         assert_eq!(preview.top(), 7);
-        let b = preview
-            .want(Path::new("/r/b.md"), Shows::File)
-            .expect("asked");
+        let b = preview.want(file("/r/b.md")).expect("asked");
         preview.take(b, notice("b"));
         assert_eq!(preview.top(), 0, "another file starts at its top");
     }
@@ -229,14 +220,12 @@ mod tests {
     #[test]
     fn a_load_landing_after_the_box_closed_is_dropped() {
         let mut preview = FinderPreview::default();
-        let a = preview
-            .want(Path::new("/r/a.md"), Shows::File)
-            .expect("asked");
+        let a = preview.want(file("/r/a.md")).expect("asked");
         preview.clear();
         assert!(!preview.take(a, notice("a")));
         assert!(preview.shown.is_none());
         assert!(
-            preview.want(Path::new("/r/a.md"), Shows::File).is_some(),
+            preview.want(file("/r/a.md")).is_some(),
             "asked again on reopening"
         );
     }

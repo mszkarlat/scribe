@@ -156,7 +156,7 @@ fn diff_banner(span: Option<&str>, count: Option<ChangeCount>) -> String {
 }
 
 /// " +12 -3": the lines added in the added colour, those removed in the deleted one.
-fn line_count_segments(lines: LineCount) -> Vec<Segment> {
+pub fn line_count_segments(lines: LineCount) -> Vec<Segment> {
     vec![
         seg(
             format!(" +{}", group_thousands(lines.added)),

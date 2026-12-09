@@ -1,41 +1,45 @@
-// The preview thread: loads the file (or, in the project box, the project's root folder) selected
-// in the find box off the main thread, so moving through the list never waits on a read, a parse
-// or git. Requests queued while one loads are skipped but for the newest: holding a key down
-// loads the file it stops on, not each it passes.
-use std::path::PathBuf;
+// The preview thread: loads what the find box's selection shows off the main thread (a file, a
+// folder's top rows, or the changes a pick in the commit box would compare), so moving through the
+// list never waits on a read, a parse or git. Requests queued while one loads are skipped but for
+// the newest: holding a key down loads the entry it stops on, not each it passes.
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 
 use crate::highlight::Highlighter;
 
-use super::load::{Loaded, preview_file};
-use super::projects::preview_project;
-use super::tree::TreeRow;
+use super::commits::Span;
+use super::load::{Loaded, notice, preview_file};
+use super::status::{ChangeList, Pathspec, changed_files};
+use super::tree::{DiskFs, FileTree, TreeRow};
 
-/// What a preview shows of its path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shows {
+/// What a preview shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
     /// The file, laid out as it would open.
-    File,
-    /// The project's root folder, as the explorer lists it.
-    Project,
+    File(PathBuf),
+    /// The folder's top level, as the explorer lists it (`l`, and a project in `p`).
+    Folder(PathBuf),
+    /// What the commit box's pick would compare under the browsed folder `root`.
+    Changes { root: PathBuf, span: Span },
 }
 
-/// What the thread sends back: a document to lay out, or a folder's rows to draw as the explorer
-/// does.
+/// What the thread sends back: a document to lay out, a folder's rows to draw as the explorer
+/// does, or the files a span changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Doc(Loaded),
     Tree(Vec<TreeRow>),
+    Changes(ChangeList),
 }
 
-/// A path to load, numbered: the viewer keeps only the result of its newest request.
+/// A target to load, numbered: the viewer keeps only the result of its newest request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub generation: u64,
-    pub path: PathBuf,
-    pub shows: Shows,
+    pub target: Target,
 }
 
 /// Start the thread; send it requests. `deliver` receives each load and returns false once
@@ -47,11 +51,12 @@ pub fn spawn(
     let (tx, rx) = mpsc::channel::<Request>();
     thread::spawn(move || {
         while let Some(request) = next(&rx) {
-            let content = match request.shows {
-                Shows::File => Content::Doc(preview_file(&request.path, |ext| {
-                    highlighter.knows_extension(ext)
-                })),
-                Shows::Project => preview_project(&request.path),
+            let content = match &request.target {
+                Target::File(path) => {
+                    Content::Doc(preview_file(path, |ext| highlighter.knows_extension(ext)))
+                }
+                Target::Folder(path) => preview_folder(path),
+                Target::Changes { root, span } => preview_changes(root, span),
             };
             if !deliver(request, content) {
                 return;
@@ -59,6 +64,30 @@ pub fn spawn(
         }
     });
     tx
+}
+
+/// A folder's top level as the explorer lists it (folders first, a chain of single folders one
+/// row), nothing opened and no git run, so it costs one folder read and a peek into each folder.
+/// An empty folder is a notice.
+pub fn preview_folder(root: &Path) -> Content {
+    let mut tree = FileTree::new(root.to_path_buf(), Box::new(DiskFs));
+    let rows = tree.rows().to_vec();
+    if rows.is_empty() {
+        return Content::Doc(notice("empty folder"));
+    }
+    Content::Tree(rows)
+}
+
+/// The files `span` changes under `root`, as a pick would list them; a notice when there are none
+/// or git fails. Not cancelled: a newer request waits for it to finish.
+pub fn preview_changes(root: &Path, span: &Span) -> Content {
+    let cancel = AtomicBool::new(false);
+    match changed_files(root, span, &Pathspec::All, &cancel) {
+        Ok(Some(list)) if list.files.is_empty() => Content::Doc(notice("no changes")),
+        Ok(Some(list)) => Content::Changes(list),
+        Ok(None) => Content::Doc(notice("not in a git work tree")),
+        Err(e) => Content::Doc(notice(&e.to_string())),
+    }
 }
 
 /// The newest request, waiting for one when none is queued; None once the sender is gone and
@@ -80,8 +109,7 @@ mod tests {
     fn request(generation: u64) -> Request {
         Request {
             generation,
-            path: PathBuf::from(format!("{generation}.md")),
-            shows: Shows::File,
+            target: Target::File(PathBuf::from(format!("{generation}.md"))),
         }
     }
 
@@ -114,8 +142,7 @@ mod tests {
         });
         let sent = Request {
             generation: 7,
-            path: path.clone(),
-            shows: Shows::File,
+            target: Target::File(path.clone()),
         };
         requests.send(sent.clone()).unwrap();
         let (request, content) = got.recv().unwrap();
@@ -126,5 +153,74 @@ mod tests {
         assert!(loaded.text);
         assert_eq!(loaded.source, "fn main() {}\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_its_top_level_as_the_explorer_lists_it() {
+        use crate::explorer::tree::RowKind;
+        let (root, _) = crate::explorer::test_repo::temp_repo("folder-preview");
+        assert_eq!(preview_folder(&root), Content::Doc(notice("empty folder")));
+        std::fs::create_dir_all(root.join("docs/guide")).unwrap();
+        std::fs::write(root.join("docs/guide/a.md"), "").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+        std::fs::write(root.join(".gitignore"), "").unwrap();
+        let Content::Tree(rows) = preview_folder(&root) else {
+            panic!("a folder's rows");
+        };
+        let shown: Vec<(&str, RowKind, bool)> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.kind, r.open))
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("docs/guide", RowKind::Dir, false),
+                ("src", RowKind::Dir, false),
+                (".gitignore", RowKind::File, false),
+                ("README.md", RowKind::File, false),
+            ],
+            "folders first, a chain joined, nothing opened"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn changes_are_those_the_pick_would_compare() {
+        use crate::explorer::commits::{CommitRow, recent_commits, span_of};
+        use crate::explorer::status::ChangeKind;
+        let (root, git) = crate::explorer::test_repo::temp_repo("changes-preview");
+        std::fs::write(root.join("a.md"), "a\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        std::fs::write(root.join("a.md"), "a\nb\n").unwrap();
+        std::fs::write(root.join("new.md"), "n\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "two"]);
+        let commits = recent_commits(&root, &AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let newest = CommitRow::Commit(commits[0].clone());
+        let Content::Changes(list) = preview_changes(&root, &span_of(&newest, &newest)) else {
+            panic!("the newest commit's changes");
+        };
+        let files: Vec<(&str, ChangeKind)> = list
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind))
+            .collect();
+        assert_eq!(
+            files,
+            vec![("a.md", ChangeKind::M), ("new.md", ChangeKind::A)]
+        );
+        let clean = span_of(&CommitRow::WorkTree, &CommitRow::WorkTree);
+        assert_eq!(
+            preview_changes(&root, &clean),
+            Content::Doc(notice("no changes")),
+            "nothing uncommitted"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

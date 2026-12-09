@@ -434,7 +434,7 @@ struct Session {
     project_roots: Vec<PathBuf>,
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
-    /// Browse mode: the preview thread, loading the find box's selected file.
+    /// Browse mode: the preview thread, loading what the find box's selection shows.
     previews: Option<Sender<Request>>,
     probe: Probe,
     probe_state: ProbeState,
@@ -863,7 +863,7 @@ impl Session {
         Ok(Flow::Go { paint: false })
     }
 
-    /// Hand the preview thread the find box's selected file, when it shows one not asked for yet.
+    /// Hand the preview thread what the find box's selection shows, when not asked for yet.
     fn request_preview(&mut self) {
         let Some(previews) = self.previews.as_ref() else {
             return;

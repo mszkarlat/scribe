@@ -3103,7 +3103,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::notice;
-        use crate::explorer::preview::Content;
+        use crate::explorer::preview::{Content, Target};
         use crate::explorer::status::Pathspec;
         use crate::explorer::watch::Stale;
         use std::collections::BTreeSet;
@@ -3125,11 +3125,11 @@ mod tests {
         assert!(v.request_preview().is_none());
         v.resize(200, 50);
         let first = v.request_preview().expect("the top match");
-        assert_eq!(first.path, root.join("a.md"));
+        assert_eq!(first.target, Target::File(root.join("a.md")));
         assert!(v.request_preview().is_none(), "asked already");
         v.handle(&Key::named("down"), Instant::now());
         let second = v.request_preview().expect("the selection moved");
-        assert_eq!(second.path, root.join("b.md"));
+        assert_eq!(second.target, Target::File(root.join("b.md")));
         assert!(!v.take_preview(first, Content::Doc(notice("a"))), "stale");
         assert!(v.take_preview(second, Content::Doc(notice("b"))));
         // Another file changed on disk: not asked again; this one: asked again.
@@ -3140,12 +3140,18 @@ mod tests {
         v.preview_stale(&changed("a.md"));
         assert!(v.request_preview().is_none());
         v.preview_stale(&changed("b.md"));
-        assert_eq!(v.request_preview().map(|r| r.path), Some(root.join("b.md")));
+        assert_eq!(
+            v.request_preview().map(|r| r.target),
+            Some(Target::File(root.join("b.md")))
+        );
         // Closed: nothing asked for; reopened, the top match is asked for again.
         v.handle(&Key::named("escape"), Instant::now());
         assert!(v.request_preview().is_none());
         v.handle(&Key::named("o"), Instant::now());
-        assert_eq!(v.request_preview().map(|r| r.path), Some(root.join("a.md")));
+        assert_eq!(
+            v.request_preview().map(|r| r.target),
+            Some(Target::File(root.join("a.md")))
+        );
     }
 
     #[test]
@@ -3153,7 +3159,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::from_source;
-        use crate::explorer::preview::Content;
+        use crate::explorer::preview::{Content, Target};
         let (root, _git) = temp_repo("preview-drawn");
         let mut v = browsed_with_ignored(&root, None);
         v.resize(200, 50);
@@ -3170,7 +3176,9 @@ mod tests {
             Ok(Listed::new(list, FinderKind::File)),
         );
         let request = v.request_preview().expect("the top match");
-        let path = request.path.clone();
+        let Target::File(path) = request.target.clone() else {
+            panic!("a file");
+        };
         let source = format!("A paragraph long enough to wrap: {}\n", "word ".repeat(40));
         let bytes = source.len() as u64;
         let loaded = from_source(&path, source, bytes, |_| false);
@@ -3210,7 +3218,7 @@ mod tests {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
         use crate::explorer::load::from_source;
-        use crate::explorer::preview::Content;
+        use crate::explorer::preview::{Content, Target};
         use crate::term::input::Mods;
         let now = Instant::now();
         let (root, _git) = temp_repo("preview-scroll");
@@ -3229,7 +3237,9 @@ mod tests {
             Ok(Listed::new(list, FinderKind::File)),
         );
         let request = v.request_preview().expect("the top match");
-        let path = request.path.clone();
+        let Target::File(path) = request.target.clone() else {
+            panic!("a file");
+        };
         // Paragraphs a blank row apart, under the layout's own blank first row.
         let source: String = (0..60).map(|i| format!("Para {i:02}\n\n")).collect();
         let bytes = source.len() as u64;
@@ -3495,8 +3505,7 @@ mod tests {
     fn p_lists_the_projects_previews_one_and_browses_the_one_picked() {
         use crate::explorer::files::{FileList, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
-        use crate::explorer::preview::Shows;
-        use crate::explorer::projects::preview_project;
+        use crate::explorer::preview::{Target, preview_folder};
         let (root, _git) = temp_repo("project-box");
         let project = root.join("code/app");
         std::fs::create_dir_all(project.join("src")).unwrap();
@@ -3534,11 +3543,8 @@ mod tests {
         v.handle(&Key::named("a"), now);
         v.handle(&Key::named("p"), now);
         let request = v.request_preview().expect("the project's preview");
-        assert_eq!(
-            (request.path.clone(), request.shows),
-            (project.clone(), Shows::Project)
-        );
-        assert!(v.take_preview(request, preview_project(&project)));
+        assert_eq!(request.target, Target::Folder(project.clone()));
+        assert!(v.take_preview(request, preview_folder(&project)));
         assert!(
             shown(&mut v, "▸ src"),
             "the root drawn as the explorer draws it"
@@ -3638,6 +3644,93 @@ mod tests {
         }
         v.handle(&Key::named("enter"), now);
         assert_eq!(v.git.span.label.as_deref(), Some("bbbbbbb"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_folder_box_previews_the_selected_folders_top_level() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        use crate::explorer::preview::{Target, preview_folder};
+        let (root, _git) = temp_repo("folder-box-preview");
+        std::fs::create_dir_all(root.join("docs/api")).unwrap();
+        std::fs::write(root.join("docs/guide.md"), "").unwrap();
+        let now = Instant::now();
+        let mut v = browsed_with_ignored(&root, None);
+        v.resize(200, 50);
+        v.handle(&Key::named("l"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            paths: vec!["docs/guide.md".to_string()],
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files(
+            FileScope::Usual,
+            &ticket,
+            Ok(Listed::new(list, FinderKind::Folder)),
+        );
+        let request = v.request_preview().expect("the top match");
+        assert_eq!(request.target, Target::Folder(root.join("docs")));
+        assert!(v.take_preview(request, preview_folder(&root.join("docs"))));
+        let body = v.frame(now).body;
+        let shown = |text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(shown("▸ api"), "the folder drawn as the explorer draws it");
+        assert!(shown("  guide.md"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_commit_box_previews_what_enter_would_compare() {
+        use crate::explorer::pane::Explorer;
+        use crate::explorer::preview::{Content, Target};
+        use crate::explorer::status::{ChangeKind, ChangeList, ChangedFile, LineCount};
+        let (root, _git) = temp_repo("commit-box-preview");
+        let now = Instant::now();
+        let mut v = viewer(5);
+        let explorer = Explorer::new(root.clone(), false);
+        v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
+        v.resize(200, 50);
+        v.handle(&Key::named("b"), now);
+        let generation = commits_generation(&mut v);
+        let commits = vec![test_commit('a', "alpha"), test_commit('b', "bravo")];
+        v.take_commits(generation, Ok(Some(commits)), now);
+        let label = |v: &mut Viewer| match v.request_preview().map(|r| r.target) {
+            Some(Target::Changes { span, .. }) => span.label,
+            other => panic!("asked for {other:?}"),
+        };
+        assert_eq!(label(&mut v), None, "the work tree against HEAD");
+        v.handle(&Key::named("down"), now);
+        let request = v.request_preview().expect("a commit selected");
+        let Target::Changes { root: at, span } = &request.target else {
+            panic!("a commit's changes");
+        };
+        assert_eq!((at, span.label.as_deref()), (&root, Some("aaaaaaa")));
+        assert!(v.request_preview().is_none(), "asked already");
+        let list = ChangeList {
+            base: None,
+            files: vec![ChangedFile {
+                path: "docs/a.md".into(),
+                kind: ChangeKind::M,
+                base_path: Some("docs/a.md".into()),
+                repo_path: "docs/a.md".into(),
+                lines: Some(LineCount {
+                    added: 2,
+                    removed: 1,
+                }),
+            }],
+            partial: true,
+        };
+        assert!(v.take_preview(request, Content::Changes(list)));
+        let body = v.frame(now).body;
+        let shown = |text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(shown("changes in aaaaaaa"), "the heading");
+        assert!(shown(" M docs/a.md +2 -1"), "the letter, path and counts");
+        assert!(shown("more changes not listed"));
+        // A run marked: the preview follows the mark as Enter would.
+        v.handle(&Key::named(" "), now);
+        v.handle(&Key::named("down"), now);
+        assert_eq!(label(&mut v).as_deref(), Some("bbbbbbb to aaaaaaa"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -3908,12 +4001,12 @@ mod tests {
     }
 
     #[test]
-    fn the_finder_fills_a_large_screen_with_a_preview_pane_for_files_only() {
+    fn the_finder_fills_a_large_screen_with_a_preview_pane() {
         use crate::explorer::finder::{Finder, FinderKind};
         let now = Instant::now();
         let mut v = viewer(5);
         v.resize(200, 50);
-        for (kind, divided) in [(FinderKind::File, true), (FinderKind::Folder, false)] {
+        for kind in [FinderKind::File, FinderKind::Folder, FinderKind::Commit] {
             v.finder = Some(Finder::new(kind));
             v.mode = Mode::Finder;
             let body = v.frame(now).body;
@@ -3924,7 +4017,7 @@ mod tests {
                 "{kind:?}: {top}"
             );
             assert!(bottom.starts_with("  ╰"), "{kind:?}: {bottom}");
-            assert_eq!(top.contains('┬'), divided, "{kind:?}: {top}");
+            assert!(top.contains('┬'), "{kind:?}: {top}");
             assert_eq!(
                 text_width(&top),
                 198,

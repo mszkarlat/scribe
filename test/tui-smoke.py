@@ -1154,6 +1154,12 @@ if section('browse'):
     checks['find box: the wheel over the preview scrolls it'] = previewed('SCROLL-02') and not previewed('SCROLL-01')
     for _ in range(2): key(b'\x1b[1;2A', 0.1)
     checks['find box: Shift-up scrolls it back'] = previewed('SCROLL-01') and not previewed('SCROLL-00')
+    # The folder box previews the selected folder as the explorer lists it.
+    key(b'\x1b', 0.2); key(b'l', 0.3)
+    for c in b'sub': key(bytes([c]), 0.01)
+    checks['folder box: the preview lists the selected folder'] = until(lambda: previewed('inner.md')) and any('┬' in r for r in screen_rows())
+    key(b'\x1b', 0.2); key(b'o', 0.3)
+    for c in b'long': key(bytes([c]), 0.01)
     resize(24, 80)
     drain(0.5)
     checks['find box: 80 x 24 lists without a preview'] = not any('┬' in r for r in screen_rows()) and row_of('long.md') >= 0 and row_of('SCROLL-') < 0
@@ -1354,6 +1360,18 @@ if section('git'):
     checks['git: a picked run lists what changed across it'] = row_of('README.md') >= 0 and row_of('doc.md') >= 0 and row_of('gone.md') < 0 and any(' to ' in r and picked() for r in screen_rows())
     key(b'a', 0.8)
     checks['git: a leaves it, the file read from disk again'] = row_of('README.md') >= 0 and not picked() and until(lambda: row_of('DISK-ONLY') >= 0)
+    key(b'\x1b', 0.2)
+    stop()
+
+    # b on a large screen: the preview lists what Enter would compare, the work tree first.
+    def changes_pane():
+        return [r.split('│')[-2] for r in screen_rows() if r.count('│') >= 3]
+    def in_changes(text): return any(text in p for p in changes_pane())
+    nav_run([gdir, '--no-restore'], rows=50, cols=200)
+    key(b'b', 0.8)
+    checks['git: b previews the uncommitted changes'] = until(lambda: in_changes('changes against HEAD')) and in_changes('M doc.md')
+    key(b'\x1b[B', 0.2)
+    checks['git: the preview follows the selected commit'] = until(lambda: in_changes('A added.md')) and in_changes('D gone.md') and in_changes('changes in ')
     key(b'\x1b', 0.2)
     stop()
 
