@@ -380,10 +380,12 @@ impl Finder {
         self.scroll = self.scroll.min(self.matches.len().saturating_sub(visible));
     }
 
-    /// A query without a `/` narrows by file name, so `src` does not list every file under
-    /// `src/`; one with a `/` narrows by the whole path relative to the browsed folder, a leading
-    /// `/` dropped (the paths have none). A commit's line is not a path: matched whole, as typed,
-    /// and kept newest first. Paths are ranked, so `src` lists `src` before `functions/src`.
+    /// A query without a `/` narrows by file name; in the file box, files whose folders hold it
+    /// follow every name match, so `.androidkeys` finds the files in `.androidkeys/` without
+    /// `src` burying `main.rs` under every file in `src/`. One with a `/` narrows by the whole
+    /// path relative to the browsed folder, a leading `/` dropped (the paths have none). A
+    /// commit's line is not a path: matched whole, as typed, and kept newest first. Paths are
+    /// ranked, so `src` lists `src` before `functions/src`.
     fn filter(&mut self) {
         self.sel = 0;
         self.scroll = 0;
@@ -398,16 +400,24 @@ impl Finder {
             FinderKind::Project => self.query.as_str(),
         };
         let needle = fold_name(query);
-        let haystack = if self.query.contains('/') {
+        let by_path = self.query.contains('/');
+        let haystack = if by_path {
             &search.paths
         } else {
             &search.names
         };
-        self.matches = if self.kind == FinderKind::Commit || needle.is_empty() {
-            listed_matches(haystack, &needle)
+        if self.kind == FinderKind::Commit || needle.is_empty() {
+            self.matches = listed_matches(haystack, &needle);
+            return;
+        }
+        // Only the file box looks in the folders: the cd box's names are the folders already,
+        // and a project's path is mostly the folders above it.
+        let folders = if self.kind == FinderKind::File && !by_path {
+            Some(search.paths.as_slice())
         } else {
-            ranked_matches(haystack, &search.shapes, &needle)
+            None
         };
+        self.matches = ranked_matches(haystack, folders, &search.shapes, &needle);
     }
 }
 
@@ -421,13 +431,26 @@ fn listed_matches(texts: &[String], needle: &str) -> Vec<usize> {
         .collect()
 }
 
-/// The indices of the texts holding `needle`, closest first. This runs on every key typed, over
-/// up to `FILE_LIMIT` paths, so the keys are plain integers: sorting them is what keeps it quick.
-fn ranked_matches(texts: &[String], shapes: &[u64], needle: &str) -> Vec<usize> {
+/// The indices of the texts holding `needle`, closest first, then, given `folders` (each text's
+/// whole path), of those whose path alone holds it. This runs on every key typed, over up to
+/// `FILE_LIMIT` paths, so the keys are plain integers: sorting them is what keeps it quick.
+fn ranked_matches(
+    texts: &[String],
+    folders: Option<&[String]>,
+    shapes: &[u64],
+    needle: &str,
+) -> Vec<usize> {
     let mut keys = Vec::new();
     for (i, text) in texts.iter().enumerate() {
         if text.contains(needle) {
             keys.push(sort_key(closeness(text, needle), shapes[i], i));
+            continue;
+        }
+        let Some(folders) = folders else {
+            continue;
+        };
+        if folders[i].contains(needle) {
+            keys.push(sort_key(Closeness::Folder, shapes[i], i));
         }
     }
     keys.sort_unstable();
@@ -447,6 +470,8 @@ enum Closeness {
     /// After another separator such as `-`, `_` or `.`.
     Word,
     Inside,
+    /// Not in the file's name but in a folder above it.
+    Folder,
 }
 
 /// Where `needle`, which `text` contains, sits in it. Both are folded.
@@ -712,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn narrows_by_file_name_ignoring_case_not_by_folder() {
+    fn narrows_by_file_name_ignoring_case_folders_after() {
         let mut f = Finder::new(FinderKind::File);
         f.set_list(files(&["docs/guide.md", "guides/a.md", "GUIDE-2.md"]));
         f.set_query("guide");
@@ -721,9 +746,9 @@ mod tests {
             .iter()
             .map(|&i| f.list().unwrap().paths[i].as_str())
             .collect();
-        assert_eq!(found, ["docs/guide.md", "GUIDE-2.md"]);
+        assert_eq!(found, ["docs/guide.md", "GUIDE-2.md", "guides/a.md"]);
         f.move_by(5);
-        assert_eq!(f.selected(), Some("GUIDE-2.md"));
+        assert_eq!(f.selected(), Some("guides/a.md"));
     }
 
     #[test]
@@ -744,8 +769,30 @@ mod tests {
         assert_eq!(found(&f), ["guides/a.md"]);
         f.set_query("/");
         assert_eq!(found(&f).len(), 3);
-        f.set_query("docs");
-        assert_eq!(found(&f), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_name_query_finds_the_files_in_a_matching_folder_after_the_names() {
+        let mut f = Finder::new(FinderKind::File);
+        f.set_list(files(&[
+            "deep/.androidkeys/b.jks",
+            ".androidkeys/a.jks",
+            "notes/androidkeys.md",
+            "src/main.rs",
+        ]));
+        f.set_query(".androidkeys");
+        assert_eq!(found(&f), [".androidkeys/a.jks", "deep/.androidkeys/b.jks"]);
+        f.set_query("androidkeys");
+        assert_eq!(
+            found(&f),
+            [
+                "notes/androidkeys.md",
+                ".androidkeys/a.jks",
+                "deep/.androidkeys/b.jks"
+            ]
+        );
+        f.set_query("main");
+        assert_eq!(found(&f), ["src/main.rs"]);
     }
 
     #[test]
