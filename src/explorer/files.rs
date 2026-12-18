@@ -417,8 +417,12 @@ pub(super) fn safe_git(root: &Path) -> Command {
             "core.hooksPath=/dev/null",
         ])
         .current_dir(root)
-        // A partial clone must not fetch missing objects from the network.
+        // A partial clone must not fetch missing objects: a fetch runs the repo's
+        // `core.sshCommand`, `remote.*.uploadpack` or an `ext::` URL. A git older than 2.45
+        // ignores `GIT_NO_LAZY_FETCH`, so no transport is allowed either (local paths and
+        // `file://` included); the variable overrides every `protocol.*` key in the repo's config.
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -955,6 +959,52 @@ mod tests {
             .map(|p| p.strip_prefix(&base).unwrap_or(p).to_string())
             .collect();
         (paths, list.partial)
+    }
+
+    #[test]
+    fn a_partial_clone_fetches_nothing_from_a_git_that_ignores_no_lazy_fetch() {
+        let (dir, git) = crate::explorer::test_repo::temp_repo("lazyfetch");
+        std::fs::write(dir.join("a.md"), "one\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        let blob = Command::new("git")
+            .args(["rev-parse", "HEAD:a.md"])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+            .stdout;
+        let blob = String::from_utf8(blob).unwrap();
+        let blob = blob.trim();
+        std::fs::remove_file(dir.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        // A promisor remote at a local path whose upload-pack command is the payload, with every
+        // protocol allowed by the repo's own config.
+        let marker = dir.join("ran");
+        let remote = dir.join("remote");
+        std::fs::create_dir(&remote).unwrap();
+        git(&["-C", "remote", "init", "-q", "--bare"]);
+        git(&["config", "core.repositoryformatversion", "1"]);
+        let config = format!(
+            "[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = {}\n\
+             \tpromisor = true\n\tuploadpack = touch {}; git-upload-pack\n[protocol]\n\
+             \tallow = always\n",
+            remote.display(),
+            marker.display()
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, config.as_bytes()).unwrap();
+        // As a git older than `GIT_NO_LAZY_FETCH` runs it.
+        let output = safe_git(&dir)
+            .env_remove("GIT_NO_LAZY_FETCH")
+            .args(["cat-file", "blob", blob])
+            .output()
+            .unwrap();
+        assert!(!marker.exists(), "the repository's upload-pack ran");
+        assert!(!output.status.success());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
