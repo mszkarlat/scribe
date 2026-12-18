@@ -17,6 +17,8 @@ install-path = "CARGO_HOME"
 hosting = "github"
 # Whether to install an updater program
 install-updater = false
+# Dry run only: build and check every archive on a PR without publishing. Revert before merging
+pr-run-mode = "upload"
 # The Homebrew tap the formula is published to (`brew install mszkarlat/tap/scribe`); publishing
 # needs the HOMEBREW_TAP_TOKEN secret and the mszkarlat/homebrew-tap repository
 tap = "mszkarlat/homebrew-tap"
