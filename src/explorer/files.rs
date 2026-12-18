@@ -11,6 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::document::read::{Regular, read_regular};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListedFrom {
     Git,
@@ -196,19 +198,34 @@ fn staged_paths(entries: &[String], gone: &HashSet<&String>) -> Vec<String> {
 /// would scan the whole work tree and hold every path for a box perhaps never opened.
 pub const PREFETCH_INDEX_LIMIT: u64 = 6 * 1024 * 1024;
 
+/// The largest `.git` file git reads (`read_gitfile_gently`'s limit): past it git stops with
+/// "too large to be a .git file".
+const MAX_GIT_FILE: u64 = 1024 * 1024;
+
 /// The size of the git index of the work tree holding `root`, found from `root` upward without
 /// running git: `.git` is a folder, or in a linked worktree or submodule a file naming one
-/// (`gitdir: <path>`). A repo with nothing staged yet has no index: size 0.
+/// (`gitdir: <path>`). A repo with nothing staged yet has no index: size 0. As in git, symlinks
+/// are followed and a `.git` that is neither a folder nor a regular file (a FIFO, a link to
+/// `/dev/zero`) is passed over for the folder above; a `.git` file is read without blocking and
+/// only up to git's own limit, so a hostile one can neither hang nor exhaust the prefetch.
 pub fn index_size(root: &Path) -> io::Result<u64> {
     let dot_git = root
         .ancestors()
         .map(|folder| folder.join(GIT_STORE))
-        .find(|candidate| candidate.exists())
+        .find(|candidate| candidate.is_dir() || candidate.is_file())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no .git above the folder"))?;
     let git_dir = if dot_git.is_dir() {
         dot_git
     } else {
-        let text = std::fs::read_to_string(&dot_git)?;
+        let text = match read_regular(&dot_git, MAX_GIT_FILE)? {
+            Regular::Text { source, .. } => source,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a .git that is not a small regular file",
+                ));
+            }
+        };
         let named = gitdir_of(&text).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "a .git file without gitdir")
         })?;
