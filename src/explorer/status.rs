@@ -528,11 +528,19 @@ fn new_file_lines(path: &Path, budget: &mut u64) -> Option<LineCount> {
 }
 
 /// The filter drivers git's config names (`filter.<name>.<setting>`), from every config file
-/// git reads; reading the config runs nothing.
+/// git reads; reading the config runs nothing. A list cut short (past `FILE_LIMIT` keys or the
+/// byte cap) may leave a driver out, one that would then run: such a repository is not listed.
 fn filter_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
     let args = ["config", "-z", "--name-only", "--get-regexp", "^filter\\."];
     // Exit 1: no filter is configured.
     let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0, 1])?;
+    if run.partial {
+        return Err(ListError::Git(
+            "the repository names more filter drivers than scribe can read to switch off: its \
+             changes are not listed"
+                .into(),
+        ));
+    }
     Ok(parse_filter_names(&run.entries))
 }
 
@@ -1272,6 +1280,43 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter driver")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn filter_drivers_past_the_listing_limit_stop_the_listing() {
+        let (dir, git) = temp_repo("manyfilters");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        // More `filter.*` keys than are read, then the driver that runs a program.
+        let marker = dir.join("ran");
+        let mut config = String::from("[filter \"a\"]\n");
+        for i in 0..=FILE_LIMIT {
+            config.push_str(&format!("\tk{i} = x\n"));
+        }
+        config.push_str(&format!(
+            "[filter \"evil\"]\n\tclean = touch {}; cat\n",
+            marker.display()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, config.as_bytes()).unwrap();
+        std::fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+        // Same content, a newer timestamp: git would run the clean filter to compare it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        let result = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
+        assert!(!marker.exists(), "the repository's filter ran");
+        assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter drivers")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
