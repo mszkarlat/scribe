@@ -10,7 +10,7 @@
 // open descriptor per file under it. See ARCHITECTURE.md (Choices).
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,12 +18,16 @@ use std::time::{Duration, Instant};
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use super::files::{Ignored, ignored_at, run_git};
+use super::files::{Ignored, ListError, ignored_at, run_git};
 use super::status::Pathspec;
 
 /// Events are gathered this long after the first, then reported once: a save by rename (the file
 /// gone for a moment) is over by then, and a burst of writes costs one listing.
 const SETTLE: Duration = Duration::from_millis(200);
+
+/// Longest the repository's git folders are looked for: `git rev-parse` is instant, but a FIFO in
+/// a hostile repository's config holds it for ever, and the watcher thread with it.
+const GIT_DIRS_WITHIN: Duration = Duration::from_secs(5);
 
 /// What changes on disk made out of date.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -220,7 +224,7 @@ fn start(
 }
 
 /// The repository's git folder and, for a worktree, the shared one, canonical, the longest first;
-/// none outside a repository.
+/// none outside a repository. An error when git takes longer than `GIT_DIRS_WITHIN` (it is killed).
 fn git_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
     let args = [
         "rev-parse",
@@ -228,7 +232,35 @@ fn git_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
         "--git-dir",
         "--git-common-dir",
     ];
-    let run = run_git(root, &args, 1, &AtomicBool::new(false), &[0]).map_err(|e| e.to_string())?;
+    let expired = AtomicBool::new(false);
+    let done = AtomicBool::new(false);
+    let run = thread::scope(|scope| {
+        let timer = scope.spawn(|| {
+            let until = Instant::now() + GIT_DIRS_WITHIN;
+            while !done.load(Ordering::SeqCst) {
+                let now = Instant::now();
+                if now >= until {
+                    expired.store(true, Ordering::SeqCst);
+                    return;
+                }
+                thread::park_timeout(until - now);
+            }
+        });
+        let run = run_git(root, &args, 1, &expired, &[0]);
+        done.store(true, Ordering::SeqCst);
+        timer.thread().unpark();
+        run
+    });
+    let run = match run {
+        // Only the deadline stops it.
+        Err(ListError::Cancelled) => {
+            return Err(format!(
+                "git rev-parse took over {} s",
+                GIT_DIRS_WITHIN.as_secs()
+            ));
+        }
+        other => other.map_err(|e| e.to_string())?,
+    };
     let Some(run) = run else {
         return Ok(Vec::new());
     };
@@ -574,6 +606,32 @@ mod tests {
         recent_commits(&root, &cancel).unwrap();
         FileTree::new(root.clone(), Box::new(DiskFs)).rows();
         assert_eq!(next(&rx, Duration::from_secs(2)), None);
+        drop(watcher);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_git_stuck_on_a_fifo_is_a_problem_within_the_deadline() {
+        use crate::explorer::test_repo::{make_fifo, release_fifo, temp_repo};
+        let (root, git) = temp_repo("tree-watch-fifo");
+        git(&["init", "-q"]);
+        // Every git run in the repository reads its config, and blocks for ever on a FIFO there.
+        let fifo = root.join("included");
+        make_fifo(&fifo);
+        let config = root.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(&format!("[include]\n\tpath = {}\n", fifo.display()));
+        std::fs::write(&config, text).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let watcher = watch_tree(move |e| tx.send(e).is_ok());
+        watcher.follow(root.clone(), HashSet::new());
+        let event = next(&rx, GIT_DIRS_WITHIN + Duration::from_secs(5));
+        let held = release_fifo(&fifo);
+        assert!(
+            matches!(&event, Some(TreeEvent::Problem(m)) if m.contains("rev-parse")),
+            "{event:?}"
+        );
+        assert!(!held, "git was killed and reaped");
         drop(watcher);
         std::fs::remove_dir_all(&root).unwrap();
     }

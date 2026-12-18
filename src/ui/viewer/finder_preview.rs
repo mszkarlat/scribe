@@ -68,6 +68,11 @@ impl FinderPreview {
         true
     }
 
+    /// Whether anything is asked for.
+    pub fn asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
     /// What is shown, if a load has landed.
     pub fn shown(&self) -> Option<&Target> {
         self.shown.as_ref().map(|(target, _)| target)

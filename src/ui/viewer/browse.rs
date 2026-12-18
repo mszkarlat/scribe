@@ -1024,6 +1024,11 @@ impl Viewer {
         self.finder_preview.want(target)
     }
 
+    /// Whether a preview is asked for: false once the box closes or shows no preview pane.
+    pub fn preview_wanted(&self) -> bool {
+        self.finder_preview.asked()
+    }
+
     /// The open box's selection as the preview loads it: a project's path is absolute, a file's
     /// and a folder's relative to the browsed folder; in the commit box, what Enter would compare
     /// (the selected row, or the run from the mark to it).
