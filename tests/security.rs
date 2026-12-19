@@ -104,8 +104,7 @@ fn joins_soft_line_breaks_in_linear_time_and_keeps_the_surrounding_text() {
 
 #[test]
 fn lists_a_sequence_diagram_in_linear_time_and_still_reads_every_arrow() {
-    // Within the 50,000 characters a diagram is listed at.
-    let long = format!("sequenceDiagram\na-{}!", "x".repeat(49_000));
+    let long = format!("sequenceDiagram\na-{}!", "x".repeat(100_000));
     assert!(ms(|| drop(diagram_listing(&long))) < 1000);
     let listing =
         diagram_listing("sequenceDiagram\nA->>B: hi\nA-xB: no\nA-)B: async\nA-->>B: back").unwrap();
@@ -533,6 +532,30 @@ fn lists_no_fence_over_50_000_characters() {
     assert!(long.chars().count() > 50_000);
     assert!(diagram_listing(&long).is_none());
     assert!(diagram_listing("stateDiagram-v2\na --> b").is_some());
+    let flowchart = format!("flowchart TD\n{}", "a --> b\n".repeat(7_000));
+    assert!(diagram_listing(&flowchart).is_none());
+}
+
+#[test]
+fn lists_a_c4_or_sequence_diagram_past_50_000_characters_in_linear_time() {
+    // Their listings are linear, so a long one is still listed rather than shown as source.
+    let c4 = format!(
+        "C4Context\n{}",
+        (0..20_000)
+            .map(|i| format!("System(s{i}, \"System {i}\")\n"))
+            .collect::<String>()
+    );
+    assert!(c4.chars().count() > 200_000);
+    let sequence = format!("sequenceDiagram\n{}", "A->>B: hi\n".repeat(20_000));
+    let mut listed = (false, false);
+    let took = ms(|| {
+        listed = (
+            diagram_listing(&c4).is_some(),
+            diagram_listing(&sequence).is_some(),
+        )
+    });
+    assert_eq!(listed, (true, true));
+    assert!(took < 2000, "{took} ms");
 }
 
 #[test]

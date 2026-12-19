@@ -37,27 +37,32 @@ fn plain(s: impl Into<String>) -> Segment {
 }
 
 /// `s` padded with spaces to `width` characters.
+/// `source`, or None when it is longer than a diagram is rendered.
+fn within_cap(source: &str) -> Option<&str> {
+    if source.chars().count() > MAX_SOURCE_CHARS {
+        return None;
+    }
+    Some(source)
+}
+
 fn pad_end(s: &str, width: usize) -> String {
     format!("{s}{}", " ".repeat(width.saturating_sub(s.chars().count())))
 }
 
 /// A listing for the diagram, or None when its type has none (the source is shown instead), it
-/// does not parse, or it is longer than a diagram is rendered: listing a flowchart or state
-/// diagram costs time quadratic in its size (mermaid-rs-renderer's parse included), on the main
-/// thread at every layout.
+/// does not parse, or it is a flowchart or state diagram longer than a diagram is rendered:
+/// listing those costs time quadratic in their size (mermaid-rs-renderer's parse included), on
+/// the main thread at every layout. C4 and sequence listings are linear, so have no cap.
 pub fn diagram_listing(source: &str) -> Option<Listing> {
-    if source.chars().count() > MAX_SOURCE_CHARS {
-        return None;
-    }
     let detected = detect_diagram(source);
     match detected.kind {
         DiagramType::State => Some(Listing {
             title: "state diagram".into(),
-            lines: state_listing(source)?,
+            lines: state_listing(within_cap(source)?)?,
         }),
         DiagramType::Flowchart => Some(Listing {
             title: "flowchart".into(),
-            lines: flowchart_listing(source)?,
+            lines: flowchart_listing(within_cap(source)?)?,
         }),
         DiagramType::C4 => {
             let kind = detected.c4_kind.unwrap_or_else(|| "C4".into());
