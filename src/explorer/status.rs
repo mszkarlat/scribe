@@ -327,13 +327,23 @@ fn drop_touched_binaries(
 /// `-c` settings that set every filter driver git's config names to nothing. `git status` and
 /// `git diff` run a clean filter on a file whose timestamp changed: a browsed repository's own
 /// config must not run a program. A driver whose name holds `=` cannot be set from `-c` (git
-/// splits the setting at its first `=`): such a repository is not listed at all.
+/// splits the setting at its first `=`): such a repository is not listed at all. Nor is one
+/// naming a driver in bytes that are not UTF-8: git's output is read as text, each such byte
+/// becoming U+FFFD, so the setting would name another driver and leave the real one to run.
 fn blank_filter_args(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
     let mut args: Vec<String> = Vec::new();
     for name in filter_names(root, cancel)? {
         if name.contains('=') {
             return Err(ListError::Git(
                 "the repository names a filter driver with \"=\" in it, which scribe cannot \
+                 switch off: its changes are not listed"
+                    .into(),
+            ));
+        }
+        // Every byte that is not UTF-8 was read as U+FFFD; a name spelled with it is refused too.
+        if name.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(ListError::Git(
+                "the repository names a filter driver that is not UTF-8, which scribe cannot \
                  switch off: its changes are not listed"
                     .into(),
             ));
@@ -1299,6 +1309,37 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter driver")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_filter_driver_named_in_bytes_that_are_not_utf8_stops_the_listing() {
+        let (dir, git) = temp_repo("bytefilter");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        // The driver's name holds 0xff: read as text it would become U+FFFD, another driver.
+        std::fs::write(dir.join(".gitattributes"), b"* filter=x\xffy\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        let marker = dir.join("ran");
+        let mut config = b"[filter \"x\xffy\"]\n".to_vec();
+        config.extend_from_slice(format!("\tclean = touch {}; cat\n", marker.display()).as_bytes());
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, &config).unwrap();
+        // Same content, a newer timestamp: git would run the clean filter to compare it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        let result = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
+        assert!(!marker.exists(), "the repository's filter ran");
+        assert!(matches!(result, Err(ListError::Git(m)) if m.contains("UTF-8")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
