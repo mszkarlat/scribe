@@ -544,8 +544,10 @@ fn filter_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListErr
     Ok(parse_filter_names(&run.entries))
 }
 
-/// `filter.<name>.<setting>` keys as driver names, each once. A name may itself hold dots.
+/// `filter.<name>.<setting>` keys as driver names, each once, in the order first named. A name may
+/// itself hold dots. Linear: a config may name up to `FILE_LIMIT` drivers.
 fn parse_filter_names(keys: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut names: Vec<String> = Vec::new();
     for key in keys {
         let Some(rest) = key.strip_prefix("filter.") else {
@@ -554,7 +556,7 @@ fn parse_filter_names(keys: &[String]) -> Vec<String> {
         let Some((name, _)) = rest.rsplit_once('.') else {
             continue;
         };
-        if !names.iter().any(|n| n == name) {
+        if seen.insert(name) {
             names.push(name.to_string());
         }
     }
@@ -925,6 +927,23 @@ mod tests {
                 "filter.a.b.smudge"
             ])),
             ["lfs", "a.b"]
+        );
+    }
+
+    #[test]
+    fn filter_names_at_the_limit_are_read_in_linear_time() {
+        // Distinct names of one length sharing a long prefix: a scan of the names found so far
+        // per key took about a minute here, even optimized.
+        let keys: Vec<String> = (0..FILE_LIMIT)
+            .map(|i| format!("filter.{}{i:06}.clean", "p".repeat(32)))
+            .collect();
+        let start = std::time::Instant::now();
+        let names = parse_filter_names(&keys);
+        assert_eq!(names.len(), FILE_LIMIT);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
         );
     }
 
