@@ -104,7 +104,8 @@ fn joins_soft_line_breaks_in_linear_time_and_keeps_the_surrounding_text() {
 
 #[test]
 fn lists_a_sequence_diagram_in_linear_time_and_still_reads_every_arrow() {
-    let long = format!("sequenceDiagram\na-{}!", "x".repeat(100_000));
+    // Within the 50,000 characters a diagram is listed at.
+    let long = format!("sequenceDiagram\na-{}!", "x".repeat(49_000));
     assert!(ms(|| drop(diagram_listing(&long))) < 1000);
     let listing =
         diagram_listing("sequenceDiagram\nA->>B: hi\nA-xB: no\nA-)B: async\nA-->>B: back").unwrap();
@@ -523,6 +524,15 @@ fn refuses_a_fence_over_50_000_characters_without_queueing_it() {
         DiagramStatus::Failed(error) => assert!(error.contains("50000 characters"), "{error}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn lists_no_fence_over_50_000_characters() {
+    // A flowchart or state diagram costs time quadratic in its size to list, at every layout.
+    let long = format!("stateDiagram-v2\n{}", "a --> b\n".repeat(7_000));
+    assert!(long.chars().count() > 50_000);
+    assert!(diagram_listing(&long).is_none());
+    assert!(diagram_listing("stateDiagram-v2\na --> b").is_some());
 }
 
 #[test]
