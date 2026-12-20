@@ -586,9 +586,9 @@ if section('line-numbers'):
     code = os.path.join(tmpdir, 'numbered.txt')
     with open(code, 'w') as f: f.write(''.join(f'value {i:03d}\n' for i in range(1, 201)))
     nav_run([code, '--no-restore'])
-    checks['line numbers: a code file opens numbered'] = body_rows()[1].startswith('   1 │  value 001')
+    checks['line numbers: a code file opens numbered'] = body_rows()[1].startswith('    1 │  value 001')
     typed(':50\r')
-    checks['line numbers: :50 puts line 50 at the top'] = body_rows()[0].startswith('  50 │  value 050')
+    checks['line numbers: :50 puts line 50 at the top'] = body_rows()[0].startswith('   50 │  value 050')
     typed(':999\r')
     checks['line numbers: past the end goes to the last line and says so'] = any('200 │  value 200' in r for r in body_rows()) and 'past the end' in screen_rows()[-1]
     typed(':7')
@@ -596,7 +596,7 @@ if section('line-numbers'):
     key(b'\x1b', 0.2)
     checks['line numbers: Esc cancels the jump'] = any('200 │  value 200' in r for r in body_rows())
     typed(':1\r')
-    mouse(0, 9, 3); mouse(32, 13, 3); mouse(0, 13, 3, release=True); drain(0.3)
+    mouse(0, 10, 3); mouse(32, 14, 3); mouse(0, 14, 3, release=True); drain(0.3)
     checks['line numbers: a drag copies the text without its number'] = copies()[-1:] == ['value']
     shown = list(body_rows())
     key(b'L', 0.3)
