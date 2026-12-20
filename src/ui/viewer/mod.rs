@@ -371,6 +371,9 @@ pub struct Viewer {
     diff_tints: Option<theme::DiffTints>,
     /// The status bar's background; None when the terminal did not report its own.
     status_surface: Option<Style>,
+    /// The change `{` / `}` last went to, laid under its rows: a faint surface over the
+    /// terminal's background, or `theme::CHANGE_CURRENT` when it did not say.
+    current_change: Style,
     /// The folder browsed before the last re-root (`cd -`).
     previous_root: Option<PathBuf>,
     command: command::CommandState,
@@ -477,6 +480,7 @@ impl Viewer {
             background: None,
             diff_tints: None,
             status_surface: None,
+            current_change: theme::CHANGE_CURRENT,
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
@@ -522,6 +526,10 @@ impl Viewer {
         };
         // The same colour `diff_tints` read: a bad one was reported just above.
         self.status_surface = theme::status_surface(bg.as_deref()).ok().flatten();
+        self.current_change = theme::current_change(bg.as_deref())
+            .ok()
+            .flatten()
+            .unwrap_or(theme::CHANGE_CURRENT);
         self.background = bg;
         // `d` lays the old lines out red without a tint, in their colours with one.
         let relayout = self.git.head_marks && tints != self.diff_tints;
@@ -2298,7 +2306,7 @@ impl Viewer {
             marks.push(Mark {
                 start: 0,
                 end: line.width,
-                style: theme::CHANGE_CURRENT,
+                style: self.current_change.clone(),
             });
         }
         let on_line: Vec<usize> = self
