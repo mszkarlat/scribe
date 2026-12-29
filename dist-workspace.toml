@@ -32,9 +32,11 @@ global-artifacts-jobs = ["./linux-glibc-check"]
 x86_64-unknown-linux-gnu = "2.34"
 aarch64-unknown-linux-gnu = "2.34"
 
-# dist 0.33.1 builds Apple silicon on macos-14, which GitHub has retired: the job is cancelled at once
+# dist 0.33.1 builds Apple silicon on macos-14, which GitHub has retired: the job is cancelled at once.
+# macos-15 had no free runner for an hour, each job cancelled after 15 minutes in the queue; macos-26
+# had one at once. The binary still runs on macOS 11 and later (Rust sets that, not the runner)
 [dist.github-custom-runners.aarch64-apple-darwin]
-runner = "macos-15"
+runner = "macos-26"
 
 [dist.github-custom-runners.x86_64-unknown-linux-gnu]
 runner = "ubuntu-22.04"
