@@ -164,7 +164,7 @@ A flag can only turn a preference off. In `[keys]` a key is one character, `spac
 
 ## Performance
 
-Measured with `bench/bench.py` on an idle M-series MacBook on 2026-10-30 (`bench/results/2026-10-30.json`).
+Measured with `bench/bench.py` on an idle M-series MacBook on 2026-10-30 (`bench/results/2026-10-30.json`), except the live reload row, measured on 2026-12-29.
 
 | What | Goal | Measured |
 |---|---|---|
@@ -173,7 +173,7 @@ Measured with `bench/bench.py` on an idle M-series MacBook on 2026-10-30 (`bench
 | Open a 48 KB TypeScript file | under 60 ms; keys never wait for colour | first frame in 6 ms, fully coloured in 134 ms |
 | Draw the first new diagram (not cached) | under 300 ms | 59 ms |
 | Scroll one line in a 4 MB markdown file | under 2 ms | 0.4 ms typically; **58 ms** at worst while code blocks colour in |
-| Show an append to the file on disk | under 30 ms | **32 ms** |
+| Show an append to the file on disk | under 30 ms | about 20 ms; other saves, which have no goal of their own, take about 40 ms |
 | Open a 64 MB code file | under 1.5 s, scroll under 5 ms, memory under 4× the file | opens in 1.3 s, but scrolling takes up to 1 s while it colours, and memory peaks at **2.3 GB** (36×) |
 | Release binary (macOS arm64) | under 15 MB | 12.3 MB |
 
