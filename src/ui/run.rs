@@ -1258,12 +1258,17 @@ impl Session {
             // A walk's files so far go to the box as they double, so it fills while deeper
             // folders are read; each costs a copy, so not at every depth.
             let mut pace = Pace::new();
-            let mut progress = |paths: &[String]| {
-                if !pace.due(paths.len()) {
+            let mut progress = |paths: &[String], folders: &[String]| {
+                let shown = match kind {
+                    FinderKind::Folder => folders.len(),
+                    _ => paths.len(),
+                };
+                if !pace.due(shown) {
                     return;
                 }
                 let list = FileList {
                     paths: paths.to_vec(),
+                    folders: folders.to_vec(),
                     from: ListedFrom::Walk,
                     partial: false,
                 };
@@ -1300,6 +1305,7 @@ impl Session {
                     return;
                 }
                 let list = FileList {
+                    folders: Vec::new(),
                     paths: paths.to_vec(),
                     from: ListedFrom::Walk,
                     partial: false,

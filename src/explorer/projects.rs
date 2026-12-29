@@ -73,6 +73,7 @@ mod tests {
 
     fn listed(paths: &[&str]) -> Listed {
         let list = FileList {
+            folders: Vec::new(),
             paths: paths.iter().map(|p| p.to_string()).collect(),
             from: ListedFrom::Walk,
             partial: false,

@@ -24,20 +24,22 @@ pub fn fold_name(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
 
-/// Every folder that holds a listed file, as relative `/`-separated paths, each once, in the order
-/// first met. A folder with no listed file in it is not offered.
+/// Every folder a walk met, then every folder that holds a listed file, as relative `/`-separated
+/// paths, each once. A walk names its folders, so an empty or unreadable one is offered; git names
+/// only files, so in its list a folder with no listed file in it is not.
 pub fn folder_list(list: &FileList) -> FileList {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut paths: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = list.folders.iter().map(String::as_str).collect();
+    let mut paths: Vec<String> = list.folders.clone();
     for path in &list.paths {
         for (at, _) in path.match_indices('/') {
             let folder = &path[..at];
-            if seen.insert(folder.to_string()) {
+            if seen.insert(folder) {
                 paths.push(folder.to_string());
             }
         }
     }
     FileList {
+        folders: Vec::new(),
         paths,
         from: list.from,
         partial: list.partial,
@@ -86,6 +88,7 @@ impl SearchList {
         let names: Vec<String> = paths.iter().map(|line| fold_name(line)).collect();
         SearchList {
             list: Arc::new(FileList {
+                folders: Vec::new(),
                 paths,
                 from: ListedFrom::Git,
                 partial,
@@ -106,6 +109,7 @@ impl Drop for SearchList {
             return;
         }
         let empty = FileList {
+            folders: Vec::new(),
             paths: Vec::new(),
             from: self.list.from,
             partial: self.list.partial,
@@ -543,6 +547,7 @@ mod tests {
 
     fn list(paths: &[&str]) -> FileList {
         FileList {
+            folders: Vec::new(),
             paths: paths.iter().map(|p| p.to_string()).collect(),
             from: ListedFrom::Walk,
             partial: false,
@@ -853,6 +858,26 @@ mod tests {
         ]));
         assert_eq!(folders.paths, ["docs", "docs/deep", "src"]);
         assert_eq!(fold_name("Cafe\u{301}"), "café");
+    }
+
+    #[test]
+    fn a_walks_folders_come_first_each_once_whatever_they_hold() {
+        let mut walked = list(&["etc/hosts", "etc/ssh/config", "opt/tools/bin/x"]);
+        walked.folders = ["empty", "etc", "opt", "etc/ssh", "opt/tools"]
+            .map(String::from)
+            .to_vec();
+        // `opt/tools/bin`: a folder known only by its file is still offered.
+        assert_eq!(
+            folder_list(&walked).paths,
+            [
+                "empty",
+                "etc",
+                "opt",
+                "etc/ssh",
+                "opt/tools",
+                "opt/tools/bin"
+            ]
+        );
     }
 
     #[test]

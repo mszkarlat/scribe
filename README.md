@@ -87,7 +87,7 @@ The explorer lists every file and folder, hidden ones included; in a git repo wh
 | `j` `k` `J` `K` `g` `G` | move the cursor; the file under it is shown at once |
 | `→` `Enter` `space` | open or close a folder; on a file, move the keys to it |
 | `←` | close a folder, or go to its parent |
-| `l` | `cd` into any folder below, picked from a narrowing list, closest first (`Tab` in it: also ignored folders). With room for a preview (as in `o`), it shows the selected folder's top level as the explorer draws it. |
+| `l` | `cd` into any folder below, picked from a narrowing list, closest first (`Tab` in it: also ignored folders). Before you type, the folders nearest the top come first. In a git repo it lists the folders that hold a file git lists; elsewhere every folder, empty and unreadable ones too, outside the `skip-folders`, symlinks not followed. With room for a preview (as in `o`), it shows the selected folder's top level as the explorer draws it. |
 | `h` | `cd ..` |
 | `r` | read the folders again and reload the file |
 | `c` | list only the files that differ from `HEAD` (staged, unstaged and untracked), each with `M` `A` `D` or `R`; deleted files stay listed, dimmed. `a` or `Esc` lists every file again |

@@ -23,6 +23,9 @@ pub enum ListedFrom {
 pub struct FileList {
     /// Paths relative to the browsed folder, `/`-separated.
     pub paths: Vec<String>,
+    /// Every folder a walk met, empty and unreadable ones included, shallowest first. Empty when git
+    /// listed the files: it knows no folders, only those its files are in.
+    pub folders: Vec<String>,
     pub from: ListedFrom,
     /// The limit was reached: there are more files than listed.
     pub partial: bool,
@@ -99,7 +102,7 @@ pub fn list_files(
     skip: &[String],
     cancel: &AtomicBool,
     limit: usize,
-    progress: &mut dyn FnMut(&[String]),
+    progress: &mut dyn FnMut(&[String], &[String]),
 ) -> Result<FileList, ListError> {
     if scope == FileScope::All {
         return walk_files(root, limit, &[], cancel, progress);
@@ -165,6 +168,7 @@ pub fn git_files(
     let partial = staged.partial || others.partial || paths.len() > limit;
     paths.truncate(limit);
     Ok(Some(FileList {
+        folders: Vec::new(),
         paths,
         from: ListedFrom::Git,
         partial,
@@ -635,16 +639,18 @@ fn run(
 /// Folders named `.git` or in `skip` are not entered, at any depth. One depth at a time, its
 /// folders read on several threads (reading a folder is mostly waiting on the disk) and their
 /// files taken in folder order: the same list, in the same order, as reading them one by one.
-/// After each depth `progress` gets the files listed so far: the shallowest, which the finder
-/// ranks first, so a box can show them while deeper folders are read.
+/// The folders met are listed too, whatever they hold and whether or not they can be read.
+/// After each depth `progress` gets the files and the folders listed so far: the shallowest, which
+/// the finder ranks first, so a box can show them while deeper folders are read.
 pub fn walk_files(
     root: &Path,
     limit: usize,
     skip: &[String],
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&[String]),
+    progress: &mut dyn FnMut(&[String], &[String]),
 ) -> Result<FileList, ListError> {
     let mut paths: Vec<String> = Vec::new();
+    let mut all_folders: Vec<String> = Vec::new();
     let mut level: Vec<String> = vec![String::new()];
     while !level.is_empty() {
         check(cancel)?;
@@ -654,9 +660,11 @@ pub fn walk_files(
         let mut next: Vec<String> = Vec::new();
         // Folders past the last one read hold no file the limit leaves room for.
         for folder in folders.into_iter().flatten() {
+            all_folders.extend(folder.dirs.iter().cloned());
             for file in folder.files {
                 if paths.len() >= limit {
                     return Ok(FileList {
+                        folders: all_folders,
                         paths,
                         from: ListedFrom::Walk,
                         partial: true,
@@ -668,10 +676,11 @@ pub fn walk_files(
         }
         level = next;
         if !level.is_empty() {
-            progress(&paths);
+            progress(&paths, &all_folders);
         }
     }
     Ok(FileList {
+        folders: all_folders,
         paths,
         from: ListedFrom::Walk,
         partial: false,
@@ -871,6 +880,7 @@ pub fn walk_repos(
             for (rel, place) in level.iter().zip(places) {
                 if read >= limit {
                     return Ok(FileList {
+                        folders: Vec::new(),
                         paths: found,
                         from: ListedFrom::Walk,
                         partial: true,
@@ -899,6 +909,7 @@ pub fn walk_repos(
         }
     }
     Ok(FileList {
+        folders: Vec::new(),
         paths: found,
         from: ListedFrom::Walk,
         partial: false,

@@ -1677,6 +1677,7 @@ mod tests {
                 None,
             );
             let files = FileList {
+                folders: Vec::new(),
                 paths: vec!["a.md".to_string(), "b.md".to_string()],
                 from: ListedFrom::Walk,
                 partial,
