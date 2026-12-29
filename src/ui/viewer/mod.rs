@@ -3013,6 +3013,7 @@ mod tests {
             "the prefetch is the box's listing"
         );
         let files = FileList {
+            folders: Vec::new(),
             paths: vec!["a.md".to_string(), "b.md".to_string()],
             from: ListedFrom::Git,
             partial: false,
@@ -3072,6 +3073,7 @@ mod tests {
         use crate::explorer::finder::{FinderKind, Listed};
         let listed = |paths: &[&str]| {
             let list = FileList {
+                folders: Vec::new(),
                 paths: paths.iter().map(|p| p.to_string()).collect(),
                 from: ListedFrom::Walk,
                 partial: false,
@@ -3107,6 +3109,34 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_that_fails_part_way_hides_none_of_the_matches_it_found() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        let (root, _git) = temp_repo("walk-fails");
+        let now = Instant::now();
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("l"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            folders: vec!["opt".to_string()],
+            paths: Vec::new(),
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files_so_far(
+            FileScope::Usual,
+            &ticket,
+            Listed::new(list, FinderKind::Folder),
+        );
+        v.take_files(FileScope::Usual, &ticket, Err("disk trouble".into()));
+        let body = v.frame(now).body;
+        let shown = |text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(shown(" opt"), "the match keeps its row");
+        assert!(shown("disk trouble"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_file_box_asks_for_its_selection_only_with_a_preview_pane() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};
@@ -3120,6 +3150,7 @@ mod tests {
         v.handle(&Key::named("o"), Instant::now());
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: vec!["a.md".to_string(), "b.md".to_string()],
             from: ListedFrom::Walk,
             partial: false,
@@ -3174,6 +3205,7 @@ mod tests {
         v.handle(&Key::named("o"), Instant::now());
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: vec!["docs/guide.md".to_string()],
             from: ListedFrom::Walk,
             partial: false,
@@ -3235,6 +3267,7 @@ mod tests {
         v.handle(&Key::named("o"), now);
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: vec!["long.md".to_string()],
             from: ListedFrom::Walk,
             partial: false,
@@ -3307,6 +3340,7 @@ mod tests {
         v.handle(&Key::named("o"), now);
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: vec!["a.md".into(), "b.md".into(), "c.md".into()],
             from: ListedFrom::Walk,
             partial: false,
@@ -3363,6 +3397,7 @@ mod tests {
         v.handle(&Key::named("o"), now);
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: (0..40).map(|i| format!("f{i:02}.md")).collect(),
             from: ListedFrom::Walk,
             partial: false,
@@ -3435,6 +3470,7 @@ mod tests {
         v.set_source_of(Some(root.join("a.md")), false, Some(explorer), Some(30));
         let list = |paths: &[&str]| {
             let files = FileList {
+                folders: Vec::new(),
                 paths: paths.iter().map(|p| p.to_string()).collect(),
                 from: ListedFrom::Git,
                 partial: false,
@@ -3524,6 +3560,7 @@ mod tests {
         v.resize(200, 50);
         let listed = |paths: &[&std::path::Path]| {
             let list = FileList {
+                folders: Vec::new(),
                 paths: paths
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
@@ -3638,6 +3675,7 @@ mod tests {
         ];
         v.take_commits(generation, Ok(Some(commits)), now);
         let files = FileList {
+            folders: Vec::new(),
             paths: vec!["x.md".into(), "y.md".into()],
             from: ListedFrom::Git,
             partial: false,
@@ -3669,6 +3707,7 @@ mod tests {
         v.handle(&Key::named("l"), now);
         let (ticket, ..) = v.request_files().expect("a walk");
         let list = FileList {
+            folders: Vec::new(),
             paths: vec!["docs/guide.md".to_string()],
             from: ListedFrom::Walk,
             partial: false,

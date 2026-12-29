@@ -23,6 +23,9 @@ pub enum ListedFrom {
 pub struct FileList {
     /// Paths relative to the browsed folder, `/`-separated.
     pub paths: Vec<String>,
+    /// Every folder a walk met, empty and unreadable ones included, shallowest first. Empty when git
+    /// listed the files: it knows no folders, only those its files are in.
+    pub folders: Vec<String>,
     pub from: ListedFrom,
     /// The limit was reached: there are more files than listed.
     pub partial: bool,
@@ -99,7 +102,7 @@ pub fn list_files(
     skip: &[String],
     cancel: &AtomicBool,
     limit: usize,
-    progress: &mut dyn FnMut(&[String]),
+    progress: &mut dyn FnMut(&[String], &[String]),
 ) -> Result<FileList, ListError> {
     if scope == FileScope::All {
         return walk_files(root, limit, &[], cancel, progress);
@@ -165,6 +168,7 @@ pub fn git_files(
     let partial = staged.partial || others.partial || paths.len() > limit;
     paths.truncate(limit);
     Ok(Some(FileList {
+        folders: Vec::new(),
         paths,
         from: ListedFrom::Git,
         partial,
@@ -635,16 +639,18 @@ fn run(
 /// Folders named `.git` or in `skip` are not entered, at any depth. One depth at a time, its
 /// folders read on several threads (reading a folder is mostly waiting on the disk) and their
 /// files taken in folder order: the same list, in the same order, as reading them one by one.
-/// After each depth `progress` gets the files listed so far: the shallowest, which the finder
-/// ranks first, so a box can show them while deeper folders are read.
+/// The folders met are listed too, whatever they hold and whether or not they can be read.
+/// After each depth `progress` gets the files and the folders listed so far: the shallowest, which
+/// the finder ranks first, so a box can show them while deeper folders are read.
 pub fn walk_files(
     root: &Path,
     limit: usize,
     skip: &[String],
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(&[String]),
+    progress: &mut dyn FnMut(&[String], &[String]),
 ) -> Result<FileList, ListError> {
     let mut paths: Vec<String> = Vec::new();
+    let mut all_folders: Vec<String> = Vec::new();
     let mut level: Vec<String> = vec![String::new()];
     while !level.is_empty() {
         check(cancel)?;
@@ -654,9 +660,11 @@ pub fn walk_files(
         let mut next: Vec<String> = Vec::new();
         // Folders past the last one read hold no file the limit leaves room for.
         for folder in folders.into_iter().flatten() {
+            all_folders.extend(folder.dirs.iter().cloned());
             for file in folder.files {
                 if paths.len() >= limit {
                     return Ok(FileList {
+                        folders: all_folders,
                         paths,
                         from: ListedFrom::Walk,
                         partial: true,
@@ -668,10 +676,11 @@ pub fn walk_files(
         }
         level = next;
         if !level.is_empty() {
-            progress(&paths);
+            progress(&paths, &all_folders);
         }
     }
     Ok(FileList {
+        folders: all_folders,
         paths,
         from: ListedFrom::Walk,
         partial: false,
@@ -776,18 +785,18 @@ fn read_dir_sorted(root: &Path, rel: &str) -> Result<Option<Vec<std::fs::DirEntr
         Ok(entries) => entries,
         // The browsed folder itself unreadable or gone is a fault, reported in the box.
         Err(e) if rel.is_empty() => return Err(ListError::Io(e)),
-        // A folder below it unreadable, or gone since its parent was read, has no files to find.
+        // This process is out of files or memory: every folder would fail, so the list would lie.
         Err(e)
             if matches!(
-                e.kind(),
-                io::ErrorKind::PermissionDenied
-                    | io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
+                e.raw_os_error(),
+                Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
             ) =>
         {
-            return Ok(None);
+            return Err(ListError::Io(e));
         }
-        Err(e) => return Err(ListError::Io(e)),
+        // Any other error is that folder's own: unreadable, gone since its parent was read, or odd
+        // (on Linux an exited process's `/proc/<pid>/net` is EINVAL). One must not cost the rest.
+        Err(_) => return Ok(None),
     };
     entries.sort_by_key(|e| e.file_name());
     Ok(Some(entries))
@@ -814,7 +823,10 @@ fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         let path = child_path(rel, &name);
-        let kind = e.file_type()?;
+        // Gone since the folder was read, where the filesystem needs a second look for the kind.
+        let Ok(kind) = e.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             if name != GIT_STORE && !skip.contains(&name) {
                 folder.dirs.push(path);
@@ -871,6 +883,7 @@ pub fn walk_repos(
             for (rel, place) in level.iter().zip(places) {
                 if read >= limit {
                     return Ok(FileList {
+                        folders: Vec::new(),
                         paths: found,
                         from: ListedFrom::Walk,
                         partial: true,
@@ -899,6 +912,7 @@ pub fn walk_repos(
         }
     }
     Ok(FileList {
+        folders: Vec::new(),
         paths: found,
         from: ListedFrom::Walk,
         partial: false,
@@ -921,7 +935,7 @@ fn read_place(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Place>, 
             continue;
         }
         // `file_type` does not follow a symlink: a link to a folder is not a folder here.
-        if e.file_type()?.is_dir() {
+        if e.file_type().is_ok_and(|kind| kind.is_dir()) {
             dirs.push(child_path(rel, &name));
         }
     }

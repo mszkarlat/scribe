@@ -511,7 +511,7 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     assert_eq!(
@@ -537,7 +537,7 @@ fn a_refresh_never_stops_a_file_listing_and_a_stale_list_is_listed_again() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     e.take_files(
@@ -775,7 +775,7 @@ fn in_a_git_repo_lists_what_git_does() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     assert_eq!(walked.paths, ["pkg/readme.md"]);
@@ -786,7 +786,7 @@ fn in_a_git_repo_lists_what_git_does() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap()
     .paths;
@@ -821,7 +821,7 @@ fn reports_a_browsed_folder_that_is_gone() {
         &[],
         &no_cancel(),
         FILE_LIMIT,
-        &mut |_| {},
+        &mut |_, _| {},
     );
     assert!(matches!(result, Err(ListError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
 }
@@ -844,7 +844,7 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
         &skip,
         &no_cancel(),
         1000,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     assert_eq!(
@@ -865,13 +865,13 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
         &skip,
         &no_cancel(),
         1000,
-        &mut |_| {},
+        &mut |_, _| {},
     )
     .unwrap();
     assert!(all.paths.contains(&"node_modules/x.md".to_string()));
     assert!(all.paths.contains(&"docs/.cache/y.md".to_string()));
     assert!(!all.paths.iter().any(|p| p.starts_with(".git/")));
-    let cut = walk_files(&f.root, 3, &skip, &no_cancel(), &mut |_| {}).unwrap();
+    let cut = walk_files(&f.root, 3, &skip, &no_cancel(), &mut |_, _| {}).unwrap();
     assert_eq!(
         (cut.paths.as_slice(), cut.partial),
         (
@@ -881,9 +881,66 @@ fn outside_a_repo_walks_skipping_git_and_the_skipped_folders_up_to_the_limit() {
     );
     // Stopped (scribe quitting): the walk ends instead of reading on.
     assert!(matches!(
-        walk_files(&f.root, 1000, &skip, &AtomicBool::new(true), &mut |_| {}),
+        walk_files(&f.root, 1000, &skip, &AtomicBool::new(true), &mut |_, _| {}),
         Err(ListError::Cancelled)
     ));
+}
+
+#[test]
+fn a_walk_lists_every_folder_shallowest_first_whatever_it_holds() {
+    use std::os::unix::fs::PermissionsExt;
+    // As `/` on a server: `opt` holds only folders, its first file deep down.
+    let f = Fixture::new("walk-folders");
+    let root = f.path("top");
+    for dir in ["empty", "etc/ssh", "locked", "opt/tools/bin", "skipped/in"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for file in ["etc/hosts", "etc/ssh/config", "opt/tools/bin/x"] {
+        std::fs::write(root.join(file), "").unwrap();
+    }
+    let locked = root.join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let skip = ["skipped".to_string()];
+    let mut first: Option<Vec<String>> = None;
+    let list = walk_files(&root, 1000, &skip, &no_cancel(), &mut |_, folders| {
+        first.get_or_insert_with(|| folders.to_vec());
+    });
+    // Readable again before any assertion, so the fixture can be removed.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let top = ["empty", "etc", "locked", "opt"];
+    assert_eq!(first.unwrap(), top, "the top folders are known at once");
+    let folders = list.unwrap().folders;
+    assert_eq!(folders[..4], top);
+    assert_eq!(folders[4..], ["etc/ssh", "opt/tools", "opt/tools/bin"]);
+    // The limit on files cuts what is read, not the folders already met.
+    let cut = walk_files(&root, 0, &skip, &no_cancel(), &mut |_, _| {}).unwrap();
+    assert!(cut.partial);
+    assert_eq!(cut.folders[..4], top);
+}
+
+/// Browsing `/`: an exited process not yet waited for has a `net` folder that cannot be read
+/// (EINVAL, not one of the usual errors). It must not end the walk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_an_odd_error_does_not_end_the_walk() {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let proc = PathBuf::from(format!("/proc/{}", child.id()));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let odd = loop {
+        let error = std::fs::read_dir(proc.join("net"))
+            .and_then(|read| read.collect::<io::Result<Vec<_>>>())
+            .err();
+        if error.is_some() || std::time::Instant::now() > until {
+            break error;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let list = walk_files(&proc, 100_000, &[], &no_cancel(), &mut |_, _| {});
+    child.wait().unwrap();
+    assert_eq!(odd.and_then(|e| e.raw_os_error()), Some(libc::EINVAL));
+    let list = list.unwrap();
+    assert!(list.folders.contains(&"net".to_string()));
+    assert!(list.paths.contains(&"status".to_string()));
 }
 
 #[test]
@@ -909,7 +966,7 @@ fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
     let total = expected.len();
     // After each depth but the last, the files so far: the start of the whole list.
     let mut seen: Vec<usize> = Vec::new();
-    let whole = walk_files(&root, total, &[], &no_cancel(), &mut |paths| {
+    let whole = walk_files(&root, total, &[], &no_cancel(), &mut |paths, _| {
         assert_eq!(paths, &expected[..paths.len()]);
         seen.push(paths.len());
     })
@@ -932,7 +989,7 @@ fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
         total,
         total + 1,
     ] {
-        let list = walk_files(&root, limit, &[], &no_cancel(), &mut |_| {}).unwrap();
+        let list = walk_files(&root, limit, &[], &no_cancel(), &mut |_, _| {}).unwrap();
         let kept = limit.min(total);
         assert_eq!(list.paths, expected[..kept], "limit {limit}");
         assert_eq!(list.partial, limit < total, "limit {limit}");
