@@ -4,7 +4,8 @@
 # Intel macOS one passed at 0668a89; only Apple silicon is left to build.
 name: Dry run without storage
 on:
-  pull_request:
+  push:
+    branches: [ci/release-dry-run]
 
 permissions:
   contents: read
@@ -14,13 +15,15 @@ env:
 
 jobs:
   macos:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.target }} on ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
             runner: macos-15
+          - target: aarch64-apple-darwin
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -41,6 +44,7 @@ jobs:
           tar -xJf "scribe-${{ matrix.target }}.tar.xz" -C unpacked
           bin=$(find unpacked -type f -name scribe)
           file "$bin"
+          otool -l "$bin" | grep -A4 LC_BUILD_VERSION
           "$bin" --version
           "$bin" --health
           printf '# Check\n\nA paragraph.\n' > check.md
