@@ -282,6 +282,9 @@ impl Viewer {
             .and_then(|p| self.committed_copy(p))
             .map(|c| c.rev);
         self.git.drop_landing_unless(path.as_deref());
+        if self.command.opened != path {
+            self.command.opened = None;
+        }
         self.path = path;
         self.doc = loaded.doc;
         self.source = loaded.source;
@@ -568,6 +571,7 @@ impl Viewer {
             self.previous_root = Some(explorer.root().to_path_buf());
         }
         explorer.set_root(root);
+        self.command.opened = None;
         self.meta_cache.clear();
         let first = explorer.initial_file();
         if let Some(first) = &first {
@@ -1376,6 +1380,7 @@ impl Viewer {
             self.say_browsing(&path, now);
             return outcome;
         }
+        self.command.opened = Some(path.clone());
         // A file with no changes, picked while only changed files are listed: list every file.
         let unchanged = self
             .explorer

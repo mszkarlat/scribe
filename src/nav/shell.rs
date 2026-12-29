@@ -37,7 +37,7 @@ fn parent(path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// The folder a shell or command starts in: the browsed folder, wherever the explorer's cursor
+/// The folder a shell or command starts in when no file was opened with `o`: the browsed folder, wherever the explorer's cursor
 /// is; with none, the shown file's folder, else the working folder.
 pub fn shell_folder(place: &ShellPlace) -> PathBuf {
     if let Some(root) = &place.root {

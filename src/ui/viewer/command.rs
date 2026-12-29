@@ -1,7 +1,7 @@
-// The `!` prompt: run a shell command line in the folder being browsed, which the prompt names
-// (`$f` the row under the explorer's cursor, else the file shown), its output in a panel, `cd`
-// followed; Enter on an empty prompt hands the terminal to $SHELL. Tab completes programs and
-// file names.
+// The `!` prompt: run a shell command line in the folder being browsed, or that of a file opened
+// with `o`, which the prompt names (`$f` the row under the explorer's cursor, else the file
+// shown), its output in a panel, `cd` followed; Enter on an empty prompt hands the terminal to
+// $SHELL. Tab completes programs and file names.
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -24,6 +24,9 @@ use super::{Mode, Outcome, Viewer};
 pub(crate) struct CommandState {
     pub text: String,
     pub matches: Vec<String>,
+    /// The file picked in the find box (`o`): commands run in its folder until another file is
+    /// shown or another folder browsed.
+    pub opened: Option<PathBuf>,
     /// The command running, its line, and the folder it started in.
     pub running: Option<(RunningCommand, String, PathBuf)>,
     /// A finished command's output: its title and lines.
@@ -40,8 +43,15 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// Where a command or shell starts: the browsed folder, else the shown file's.
+    /// Where a command or shell starts: the folder of a file opened with `o` while it is
+    /// shown, else the browsed folder, else the shown file's.
     fn command_folder(&self) -> PathBuf {
+        if let Some(opened) = &self.command.opened
+            && self.path.as_ref() == Some(opened)
+            && let Some(folder) = opened.parent()
+        {
+            return folder.to_path_buf();
+        }
         shell_folder(&ShellPlace {
             root: self.explorer_root(),
             shown: self.shown_absolute(),

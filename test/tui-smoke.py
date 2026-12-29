@@ -1513,6 +1513,19 @@ if section('command'):
     key(b'\t', 0.5)
     checks['command: Tab completes in the browsed folder with the cursor on a subfolder'] = '/cmd $ cat README.md' in screen_rows()[-1]
     key(b'\x1b', 0.3)
+    key(b'o', 0.5)  # the find box: commands follow to the folder of the file opened
+    for c in b'INNER': key(bytes([c]), 0.05)
+    key(b'\r', 1.0)
+    key(b'!', 0.2)
+    checks['command: after o, the prompt names the opened file\'s folder'] = '/inner $ ' in screen_rows()[-1]
+    for c in b'pwd': key(bytes([c]), 0.01)
+    key(b'\r', 1.0)
+    checks['command: after o, commands run in the opened file\'s folder'] = '/cmd/inner' in screen_rows()[-1]
+    key(b'\t', 0.3)  # back to the explorer: another file shown, commands run in the browsed folder
+    key(b'G', 0.5)
+    key(b'!', 0.2)
+    checks['command: showing another file goes back to the browsed folder'] = '/cmd $ ' in screen_rows()[-1]
+    key(b'\x1b', 0.3)
     key(b'l', 0.5)  # the cd box: commands follow to the folder picked
     for c in b'inner': key(bytes([c]), 0.05)
     key(b'\r', 1.0)
