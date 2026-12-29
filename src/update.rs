@@ -1,8 +1,9 @@
-// The "new version available" notice: at most once a day the viewer asks GitHub, in the background,
-// for the latest release's number, and when it is newer than this build says so once the viewer has
-// left the screen, with the command that updates this copy. scribe never updates itself. A check
+// New versions. `scribe update` installs the latest release over a copy the shell installer made. The
+// "new version available" notice: at most once a day the viewer asks GitHub, in the background, for
+// the latest release's number, and when it is newer than this build says so once the viewer has left
+// the screen, with the command that updates this copy. scribe updates only when asked to. A check
 // that fails (offline, no curl) says nothing. `update-check = false` in the config turns it off.
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,6 +19,9 @@ use crate::atomic::{ensure_dir, write_file_atomic};
 /// redirect is read: no page is fetched, and GitHub's API (60 requests an hour) is not used.
 const LATEST: &str = "https://github.com/mszkarlat/scribe/releases/latest";
 const RELEASE_TAG: &str = "https://github.com/mszkarlat/scribe/releases/tag/v";
+
+/// Where a release's files are: this + its version + `/` + the file.
+const RELEASE_DOWNLOAD: &str = "https://github.com/mszkarlat/scribe/releases/download/v";
 
 const DAY_SECS: u64 = 24 * 60 * 60;
 
@@ -60,11 +64,11 @@ fn day_passed(then: u64, now: u64) -> bool {
 }
 
 /// How this copy was installed, as far as its place on disk proves it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Installed {
     Homebrew,
-    /// By the release's shell installer.
-    Script,
+    /// By the release's shell installer, into this folder's `bin`.
+    Script(PathBuf),
     /// By cargo, by hand, or not known.
     Other,
 }
@@ -84,11 +88,11 @@ fn installed(exe: &Path, receipt: Option<&str>, cargo_list: Option<&str>) -> Ins
     let prefix = receipt
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
         .and_then(|json| Some(PathBuf::from(json.get("install_prefix")?.as_str()?)))
-        .map(|prefix| prefix.canonicalize().unwrap_or(prefix));
-    if !by_cargo && prefix.is_some_and(|prefix| exe.parent() == Some(&prefix.join("bin"))) {
-        return Installed::Script;
-    }
-    Installed::Other
+        .filter(|prefix| {
+            let real = prefix.canonicalize().unwrap_or_else(|_| prefix.clone());
+            !by_cargo && exe.parent() == Some(&real.join("bin"))
+        });
+    prefix.map_or(Installed::Other, Installed::Script)
 }
 
 /// How this process's binary was installed; `config_dir` is where the installer puts its receipt.
@@ -104,15 +108,84 @@ fn installed_here(config_dir: &Path) -> Installed {
     installed(&exe, receipt.as_deref(), cargo_list.as_deref())
 }
 
-fn notice(latest: Version, current: Version, installed: Installed) -> String {
+fn notice(latest: Version, current: Version, installed: &Installed) -> String {
     let how = match installed {
         Installed::Homebrew => "To update: brew upgrade mszkarlat/tap/scribe".to_string(),
-        Installed::Script => {
-            format!("To update: curl -fsSL {LATEST}/download/scribe-installer.sh | sh")
-        }
+        Installed::Script(_) => "To update: scribe update".to_string(),
         Installed::Other => format!("Get it from {RELEASE_TAG}{latest}"),
     };
     format!("scribe {latest} is available (this is {current}).\n{how}")
+}
+
+/// `scribe update`: install the latest release over this copy when the shell installer put it
+/// there, by running that release's installer for the same folder. Ok says what was done; Err why
+/// nothing was, with the command or link to use for a copy scribe must not replace (Homebrew's,
+/// cargo's).
+pub fn update_now(config_dir: &Path) -> Result<String, String> {
+    let running = env!("CARGO_PKG_VERSION");
+    let current = Version::parse(running)
+        .ok_or_else(|| format!("scribe: this build's version, {running}, is not a release's"))?;
+    let latest = ask_github().ok_or(
+        "scribe: cannot find the latest release: GitHub did not answer (scribe asks it through curl)",
+    )?;
+    if latest <= current {
+        return Ok(format!(
+            "scribe {current} is up to date (the latest release is {latest})."
+        ));
+    }
+    let installed = installed_here(config_dir);
+    let Installed::Script(prefix) = &installed else {
+        return Err(notice(latest, current, &installed));
+    };
+    run_installer(latest, prefix).map_err(|e| format!("scribe: not updated: {e}"))?;
+    // The installer's word is not enough: ask the copy now in place.
+    let binary = prefix.join("bin").join("scribe");
+    let answer = Command::new(&binary)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("scribe: the new {} does not run: {e}", binary.display()))?;
+    if String::from_utf8_lossy(&answer.stdout).trim() != format!("scribe {latest}") {
+        return Err(format!(
+            "scribe: the installer ended, but {} is not scribe {latest}",
+            binary.display()
+        ));
+    }
+    Ok(format!("Updated scribe {current} to {latest}."))
+}
+
+/// Download the release's installer whole, so one cut short is never run, then run it. Its output
+/// is the user's to see.
+fn run_installer(version: Version, prefix: &Path) -> Result<(), String> {
+    let url = format!("{RELEASE_DOWNLOAD}{version}/scribe-installer.sh");
+    let script = Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--proto", "=https", "--max-time", "60", &url])
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("curl: {e}"))?;
+    if !script.status.success() || script.stdout.is_empty() {
+        return Err(format!("cannot download {url}"));
+    }
+    let mut sh = Command::new("sh")
+        // The folder this copy is in, whatever $CARGO_HOME says now.
+        .env("SCRIBE_INSTALL_DIR", prefix)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("sh: {e}"))?;
+    let written = sh
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(&script.stdout));
+    let status = sh.wait().map_err(|e| format!("sh: {e}"))?;
+    if !status.success() {
+        return Err(format!("the installer failed ({status})"));
+    }
+    match written {
+        // An installer that ends before its last byte is read has still succeeded.
+        Some(Err(e)) if e.kind() != io::ErrorKind::BrokenPipe => Err(format!("sh: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// The version in the address GitHub redirects `LATEST` to.
@@ -189,7 +262,7 @@ impl UpdateCheck {
         }
         Ok(newer
             .zip(current)
-            .map(|(latest, current)| notice(latest, current, installed_here(config_dir))))
+            .map(|(latest, current)| notice(latest, current, &installed_here(config_dir))))
     }
 }
 
@@ -280,17 +353,18 @@ mod tests {
     fn the_command_fits_how_this_copy_was_installed() {
         let receipt = r#"{"install_prefix":"/no/such/home/.cargo","version":"0.1.0"}"#;
         let cargo = "[v1]\n\"scribe 0.1.0 (path+file:///src/scribe)\" = [\"scribe\"]\n";
+        let by_script = || Installed::Script("/no/such/home/.cargo".into());
         let script = Path::new("/no/such/home/.cargo/bin/scribe");
         let brew = Path::new("/opt/homebrew/Cellar/scribe/0.1.0/bin/scribe");
         assert_eq!(installed(brew, Some(receipt), None), Installed::Homebrew);
-        assert_eq!(installed(script, Some(receipt), None), Installed::Script);
+        assert_eq!(installed(script, Some(receipt), None), by_script());
         assert_eq!(
             installed(
                 script,
                 Some(receipt),
                 Some("[v1]\n\"ripgrep 14.0.0 (x)\" = [\"rg\"]\n")
             ),
-            Installed::Script
+            by_script()
         );
         assert_eq!(
             installed(script, Some(receipt), Some(cargo)),
@@ -301,8 +375,10 @@ mod tests {
             installed(Path::new("/src/target/debug/scribe"), Some(receipt), None),
             Installed::Other
         );
-        assert!(notice(V2, V1, Installed::Homebrew).ends_with("brew upgrade mszkarlat/tap/scribe"));
-        assert!(notice(V2, V1, Installed::Script).ends_with("/download/scribe-installer.sh | sh"));
-        assert!(notice(V2, V1, Installed::Other).ends_with("/releases/tag/v0.2.0"));
+        assert!(
+            notice(V2, V1, &Installed::Homebrew).ends_with("brew upgrade mszkarlat/tap/scribe")
+        );
+        assert!(notice(V2, V1, &by_script()).ends_with("To update: scribe update"));
+        assert!(notice(V2, V1, &Installed::Other).ends_with("/releases/tag/v0.2.0"));
     }
 }

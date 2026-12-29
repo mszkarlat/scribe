@@ -117,7 +117,15 @@ Mermaid fences (flowchart, state, sequence, class, ER, C4 and more) render as im
 
 ## New versions
 
-At most once a day, while you read, scribe asks GitHub for the number of its latest release. When a newer one is out, it says so after you quit, at most once a day, with the command that updates your copy (Homebrew or the shell installer) or a link to the release. It never updates itself. The request goes through `curl` and carries nothing about you or your files; offline, or without `curl`, nothing is said. `update-check = false` in the config file turns it off. Piped output never checks.
+At most once a day, while you read, scribe asks GitHub for the number of its latest release. When a newer one is out, it says so after you quit, at most once a day, with the command that updates your copy. It updates only when you tell it to:
+
+- **Shell installer:** `scribe update` runs the latest release's installer again, for the folder your copy is in.
+- **Homebrew:** `brew upgrade mszkarlat/tap/scribe`.
+- **Anything else** (`cargo install`, a build): from the release page.
+
+`scribe update` never replaces a Homebrew or cargo copy: it says which command or link to use. To open a file or folder named `update`, write `scribe ./update`.
+
+The daily request goes through `curl` and carries nothing about you or your files; offline, or without `curl`, nothing is said. `update-check = false` in the config file turns it off. Piped output never checks.
 
 ## Clipboard and positions
 
