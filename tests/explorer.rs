@@ -918,6 +918,31 @@ fn a_walk_lists_every_folder_shallowest_first_whatever_it_holds() {
     assert_eq!(cut.folders[..4], top);
 }
 
+/// Browsing `/`: an exited process not yet waited for has a `net` folder that cannot be read
+/// (EINVAL, not one of the usual errors). It must not end the walk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_an_odd_error_does_not_end_the_walk() {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let proc = PathBuf::from(format!("/proc/{}", child.id()));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let odd = loop {
+        let error = std::fs::read_dir(proc.join("net"))
+            .and_then(|read| read.collect::<io::Result<Vec<_>>>())
+            .err();
+        if error.is_some() || std::time::Instant::now() > until {
+            break error;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let list = walk_files(&proc, 100_000, &[], &no_cancel(), &mut |_, _| {});
+    child.wait().unwrap();
+    assert_eq!(odd.and_then(|e| e.raw_os_error()), Some(libc::EINVAL));
+    let list = list.unwrap();
+    assert!(list.folders.contains(&"net".to_string()));
+    assert!(list.paths.contains(&"status".to_string()));
+}
+
 #[test]
 fn a_wide_walk_lists_depth_by_depth_in_name_order_however_it_is_cut() {
     // Thirty folders at one depth: read on several threads, taken in name order.

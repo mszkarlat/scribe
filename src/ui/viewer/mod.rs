@@ -3109,6 +3109,34 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_that_fails_part_way_hides_none_of_the_matches_it_found() {
+        use crate::explorer::files::{FileList, FileScope, ListedFrom};
+        use crate::explorer::finder::{FinderKind, Listed};
+        let (root, _git) = temp_repo("walk-fails");
+        let now = Instant::now();
+        let mut v = browsed_with_ignored(&root, None);
+        v.handle(&Key::named("l"), now);
+        let (ticket, ..) = v.request_files().expect("a walk");
+        let list = FileList {
+            folders: vec!["opt".to_string()],
+            paths: Vec::new(),
+            from: ListedFrom::Walk,
+            partial: false,
+        };
+        v.take_files_so_far(
+            FileScope::Usual,
+            &ticket,
+            Listed::new(list, FinderKind::Folder),
+        );
+        v.take_files(FileScope::Usual, &ticket, Err("disk trouble".into()));
+        let body = v.frame(now).body;
+        let shown = |text: &str| body.iter().any(|r| row_text(r).contains(text));
+        assert!(shown(" opt"), "the match keeps its row");
+        assert!(shown("disk trouble"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_file_box_asks_for_its_selection_only_with_a_preview_pane() {
         use crate::explorer::files::{FileList, FileScope, ListedFrom};
         use crate::explorer::finder::{FinderKind, Listed};

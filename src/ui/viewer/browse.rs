@@ -1477,6 +1477,7 @@ impl Viewer {
         let (scroll, sel) = (finder.scroll, finder.sel);
         for k in 0..visible {
             if k == 0
+                && finder.matches.is_empty()
                 && let Some(e) = &finder.error
             {
                 rows.push(line(&format!(" {}", one_line(e)), &theme::HELP_BOX));
@@ -1510,7 +1511,13 @@ impl Viewer {
             (FinderKind::File, false) => " ↑/↓ move  Enter open  Tab also ignored  Esc close",
             (FinderKind::File, true) => " ↑/↓ move  Enter open  Tab usual files  Esc close",
         };
-        rows.push(line(footer, &theme::HELP_BOX));
+        // With matches listed the error takes the footer, never a match's row.
+        match &finder.error {
+            Some(e) if !finder.matches.is_empty() => {
+                rows.push(line(&format!(" {}", one_line(e)), &theme::HELP_BOX));
+            }
+            _ => rows.push(line(footer, &theme::HELP_BOX)),
+        }
         rows
     }
 }

@@ -4,6 +4,7 @@
 
 - **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait (on macOS, a save that only adds to the end), and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
 - **`cd` box (`l`):** outside a git repo every folder is listed, those nearest the top first. A folder with no file directly in it (such as `/opt`) came after the subfolders of others, and an empty or unreadable one was missing.
+- **Searching from `/`:** one folder that cannot be read no longer stops the `o`, `l` and `p` boxes with `Invalid argument (os error 22)`; on Linux an exited process's folder in `/proc` did. An error no longer covers the top match.
 
 ## 0.1.0
 

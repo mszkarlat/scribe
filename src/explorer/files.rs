@@ -785,18 +785,18 @@ fn read_dir_sorted(root: &Path, rel: &str) -> Result<Option<Vec<std::fs::DirEntr
         Ok(entries) => entries,
         // The browsed folder itself unreadable or gone is a fault, reported in the box.
         Err(e) if rel.is_empty() => return Err(ListError::Io(e)),
-        // A folder below it unreadable, or gone since its parent was read, has no files to find.
+        // This process is out of files or memory: every folder would fail, so the list would lie.
         Err(e)
             if matches!(
-                e.kind(),
-                io::ErrorKind::PermissionDenied
-                    | io::ErrorKind::NotFound
-                    | io::ErrorKind::NotADirectory
+                e.raw_os_error(),
+                Some(libc::EMFILE | libc::ENFILE | libc::ENOMEM)
             ) =>
         {
-            return Ok(None);
+            return Err(ListError::Io(e));
         }
-        Err(e) => return Err(ListError::Io(e)),
+        // Any other error is that folder's own: unreadable, gone since its parent was read, or odd
+        // (on Linux an exited process's `/proc/<pid>/net` is EINVAL). One must not cost the rest.
+        Err(_) => return Ok(None),
     };
     entries.sort_by_key(|e| e.file_name());
     Ok(Some(entries))
@@ -823,7 +823,10 @@ fn read_folder(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Folder>
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         let path = child_path(rel, &name);
-        let kind = e.file_type()?;
+        // Gone since the folder was read, where the filesystem needs a second look for the kind.
+        let Ok(kind) = e.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             if name != GIT_STORE && !skip.contains(&name) {
                 folder.dirs.push(path);
@@ -932,7 +935,7 @@ fn read_place(root: &Path, rel: &str, skip: &[String]) -> Result<Option<Place>, 
             continue;
         }
         // `file_type` does not follow a symlink: a link to a folder is not a folder here.
-        if e.file_type()?.is_dir() {
+        if e.file_type().is_ok_and(|kind| kind.is_dir()) {
             dirs.push(child_path(rel, &name));
         }
     }
