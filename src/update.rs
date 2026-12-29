@@ -46,6 +46,43 @@ impl std::fmt::Display for Version {
     }
 }
 
+/// This build's own version: a release's (`0.2.0`) or a pre-release's (`0.2.0-rc.1`), which is older
+/// than the release it leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Build {
+    text: &'static str,
+    version: Version,
+    pre_release: bool,
+}
+
+impl Build {
+    fn parse(text: &'static str) -> Option<Build> {
+        let (number, pre_release) = match text.split_once('-') {
+            Some((number, _)) => (number, true),
+            None => (text, false),
+        };
+        Some(Build {
+            text,
+            version: Version::parse(number)?,
+            pre_release,
+        })
+    }
+
+    fn running() -> Option<Build> {
+        Build::parse(env!("CARGO_PKG_VERSION"))
+    }
+
+    fn older_than(&self, release: Version) -> bool {
+        self.version < release || (self.pre_release && self.version == release)
+    }
+}
+
+impl std::fmt::Display for Build {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.text)
+    }
+}
+
 /// What is remembered between runs, in `update.json` in the state folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -108,7 +145,7 @@ fn installed_here(config_dir: &Path) -> Installed {
     installed(&exe, receipt.as_deref(), cargo_list.as_deref())
 }
 
-fn notice(latest: Version, current: Version, installed: &Installed) -> String {
+fn notice(latest: Version, current: Build, installed: &Installed) -> String {
     let how = match installed {
         Installed::Homebrew => "To update: brew upgrade mszkarlat/tap/scribe".to_string(),
         Installed::Script(_) => "To update: scribe update".to_string(),
@@ -122,13 +159,14 @@ fn notice(latest: Version, current: Version, installed: &Installed) -> String {
 /// nothing was, with the command or link to use for a copy scribe must not replace (Homebrew's,
 /// cargo's).
 pub fn update_now(config_dir: &Path) -> Result<String, String> {
-    let running = env!("CARGO_PKG_VERSION");
-    let current = Version::parse(running)
-        .ok_or_else(|| format!("scribe: this build's version, {running}, is not a release's"))?;
+    let current = Build::running().ok_or_else(|| {
+        let running = env!("CARGO_PKG_VERSION");
+        format!("scribe: cannot read this build's version, {running}")
+    })?;
     let latest = ask_github().ok_or(
         "scribe: cannot find the latest release: GitHub did not answer (scribe asks it through curl)",
     )?;
-    if latest <= current {
+    if !current.older_than(latest) {
         return Ok(format!(
             "scribe {current} is up to date (the latest release is {latest})."
         ));
@@ -251,7 +289,7 @@ impl UpdateCheck {
     /// again. Err when what was found cannot be remembered.
     pub fn finish(self, config_dir: &Path) -> io::Result<Option<String>> {
         let answer = self.answer.and_then(|rx| rx.try_recv().ok());
-        let current = Version::parse(env!("CARGO_PKG_VERSION"));
+        let current = Build::running();
         let (after, newer) = settle(&self.remembered, answer, current, now_secs());
         if after != self.remembered {
             if let Some(dir) = self.path.parent() {
@@ -271,7 +309,7 @@ impl UpdateCheck {
 fn settle(
     before: &Remembered,
     answer: Option<Option<Version>>,
-    current: Option<Version>,
+    current: Option<Build>,
     now: u64,
 ) -> (Remembered, Option<Version>) {
     let mut after = before.clone();
@@ -281,7 +319,7 @@ fn settle(
         after.latest = found.map(|v| v.to_string()).or(after.latest);
     }
     let latest = after.latest.as_deref().and_then(Version::parse);
-    let newer = latest.filter(|latest| current.is_some_and(|current| *latest > current));
+    let newer = latest.filter(|latest| current.is_some_and(|current| current.older_than(*latest)));
     let due = newer.filter(|_| day_passed(after.shown, now));
     if due.is_some() {
         after.shown = now;
@@ -293,8 +331,11 @@ fn settle(
 mod tests {
     use super::*;
 
-    const V1: Version = Version(0, 1, 0);
     const V2: Version = Version(0, 2, 0);
+
+    fn build(text: &'static str) -> Build {
+        Build::parse(text).unwrap()
+    }
 
     #[test]
     fn versions_compare_as_numbers_and_only_plain_ones_parse() {
@@ -310,7 +351,25 @@ mod tests {
         ] {
             assert_eq!(Version::parse(bad), None, "{bad:?}");
         }
-        assert!(Version::parse(env!("CARGO_PKG_VERSION")).is_some());
+        assert!(Build::running().is_some());
+    }
+
+    #[test]
+    fn a_pre_release_is_older_than_its_release_and_newer_than_the_one_before() {
+        let candidate = build("0.2.0-rc.1");
+        assert!(candidate.older_than(V2));
+        assert!(!candidate.older_than(Version(0, 1, 9)));
+        assert!(candidate.older_than(Version(0, 2, 1)));
+        assert!(!build("0.2.0").older_than(V2));
+        assert_eq!(Build::parse("next-rc.1"), None);
+
+        let found = Some(Some(V2));
+        let (_, told) = settle(&Remembered::default(), found, Some(candidate), DAY_SECS);
+        assert_eq!(told, Some(V2));
+        assert!(
+            notice(V2, candidate, &Installed::Homebrew)
+                .starts_with("scribe 0.2.0 is available (this is 0.2.0-rc.1).")
+        );
     }
 
     #[test]
@@ -328,24 +387,35 @@ mod tests {
     #[test]
     fn a_newer_release_is_told_of_once_a_day_until_updated() {
         let now = 10 * DAY_SECS;
-        let (found, told) = settle(&Remembered::default(), Some(Some(V2)), Some(V1), now);
+        let (found, told) = settle(
+            &Remembered::default(),
+            Some(Some(V2)),
+            Some(build("0.1.0")),
+            now,
+        );
         assert_eq!(told, Some(V2));
         assert_eq!((found.checked, found.shown), (now, now));
         assert_eq!(
-            settle(&found, None, Some(V1), now + 60),
+            settle(&found, None, Some(build("0.1.0")), now + 60),
             (found.clone(), None)
         );
         // A day later, offline: still told, from what was found before.
-        let (later, told) = settle(&found, Some(None), Some(V1), now + DAY_SECS);
+        let (later, told) = settle(&found, Some(None), Some(build("0.1.0")), now + DAY_SECS);
         assert_eq!((told, later.checked), (Some(V2), now + DAY_SECS));
         // Updated: nothing more to say.
-        assert_eq!(settle(&later, None, Some(V2), now + 3 * DAY_SECS).1, None);
+        assert_eq!(
+            settle(&later, None, Some(build("0.2.0")), now + 3 * DAY_SECS).1,
+            None
+        );
     }
 
     #[test]
     fn no_answer_yet_leaves_the_check_due() {
         let before = Remembered::default();
-        assert_eq!(settle(&before, None, Some(V1), DAY_SECS), (before, None));
+        assert_eq!(
+            settle(&before, None, Some(build("0.1.0")), DAY_SECS),
+            (before, None)
+        );
         assert!(day_passed(100, 50), "the clock was set back");
     }
 
@@ -376,9 +446,10 @@ mod tests {
             Installed::Other
         );
         assert!(
-            notice(V2, V1, &Installed::Homebrew).ends_with("brew upgrade mszkarlat/tap/scribe")
+            notice(V2, build("0.1.0"), &Installed::Homebrew)
+                .ends_with("brew upgrade mszkarlat/tap/scribe")
         );
-        assert!(notice(V2, V1, &by_script()).ends_with("To update: scribe update"));
-        assert!(notice(V2, V1, &Installed::Other).ends_with("/releases/tag/v0.2.0"));
+        assert!(notice(V2, build("0.1.0"), &by_script()).ends_with("To update: scribe update"));
+        assert!(notice(V2, build("0.1.0"), &Installed::Other).ends_with("/releases/tag/v0.2.0"));
     }
 }
