@@ -1505,9 +1505,10 @@ if section('command'):
     checks['command: cd - goes back'] = row_of('cmd/') >= 0 and row_of('CMD-README') >= 0
     key(b'g', 0.3)  # the cursor on the inner/ folder row: commands still run in the browsed folder
     key(b'!', 0.2)
-    for c in b'pwd': key(bytes([c]), 0.01)
+    # The last part only: on macOS the temp folder's whole path is cut off by the status bar.
+    for c in b'basename "$PWD"': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
-    checks['command: runs in the browsed folder with the cursor on a subfolder'] = '/cmd ' in screen_rows()[-1] and '/inner' not in screen_rows()[-1]
+    checks['command: runs in the browsed folder with the cursor on a subfolder'] = ' cmd ' in screen_rows()[-1]
     key(b'!', 0.2)
     for c in b'cat REA': key(bytes([c]), 0.01)
     key(b'\t', 0.5)
@@ -1518,9 +1519,9 @@ if section('command'):
     key(b'\r', 1.0)
     key(b'!', 0.2)
     checks['command: after o, the prompt names the opened file\'s folder'] = '/inner $ ' in screen_rows()[-1]
-    for c in b'pwd': key(bytes([c]), 0.01)
+    for c in b'basename "$PWD"': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
-    checks['command: after o, commands run in the opened file\'s folder'] = '/cmd/inner' in screen_rows()[-1]
+    checks['command: after o, commands run in the opened file\'s folder'] = ' inner ' in screen_rows()[-1]
     key(b'\t', 0.3)  # back to the explorer: another file shown, commands run in the browsed folder
     key(b'G', 0.5)
     key(b'!', 0.2)
@@ -1531,9 +1532,9 @@ if section('command'):
     key(b'\r', 1.0)
     key(b'!', 0.2)
     checks['command: after l, the prompt names the folder picked'] = '/inner $ ' in screen_rows()[-1]
-    for c in b'pwd': key(bytes([c]), 0.01)
+    for c in b'basename "$PWD"': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
-    checks['command: after l, commands run in the folder picked'] = '/cmd/inner' in screen_rows()[-1]
+    checks['command: after l, commands run in the folder picked'] = ' inner ' in screen_rows()[-1]
     key(b'!', 0.2)
     for c in b'cd -': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
