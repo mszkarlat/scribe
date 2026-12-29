@@ -32,6 +32,10 @@ global-artifacts-jobs = ["./linux-glibc-check"]
 x86_64-unknown-linux-gnu = "2.34"
 aarch64-unknown-linux-gnu = "2.34"
 
+# dist 0.33.1 builds Apple silicon on macos-14, which GitHub has retired: the job is cancelled at once
+[dist.github-custom-runners.aarch64-apple-darwin]
+runner = "macos-15"
+
 [dist.github-custom-runners.x86_64-unknown-linux-gnu]
 runner = "ubuntu-22.04"
 container = { image = "quay.io/pypa/manylinux_2_34_x86_64", host = "x86_64-unknown-linux-gnu" }
