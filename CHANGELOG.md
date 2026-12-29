@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait, and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
+- **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait (on macOS, a save that only adds to the end), and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
 
 ## 0.1.0
 

@@ -6,7 +6,9 @@
 // the new one is watched again before it is read. While the file is missing it is looked for
 // every 500 ms, so one put back later (a checkout) is seen.
 //
-// After a quiet spell, a save is read as soon as its writer closes the file (`Touch::Written`).
+// After a quiet spell, a save is read as soon as its writer closes the file (`Touch::Written`). On
+// macOS the same event also comes when a save empties the file first, so there only text added to
+// what is on screen is taken at once, and anything else is read again after the wait below.
 // Any other first event is read 25 ms later (each event meanwhile starting that wait again), so a
 // file written in a few quick chunks is not read half way; events after that read are debounced
 // (read 50 ms after the last one). A removal is read 200 ms later, or 25 ms when a file is already
@@ -31,6 +33,10 @@ const EMPTY_RETRY: Duration = Duration::from_millis(150);
 /// How often a file that is gone (or cannot be read) is looked for while nothing watches it.
 const MISSING_POLL: Duration = Duration::from_millis(500);
 
+/// Whether `Touch::Written` proves that the writer is done. inotify has an event for the close;
+/// FSEvents reports new contents at the close, but also when opening the file empties it.
+const CLOSE_IS_CERTAIN: bool = !cfg!(target_os = "macos");
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WatchEvent {
     /// The file's new contents.
@@ -42,7 +48,8 @@ pub enum WatchEvent {
 /// What an event says happened to the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Touch {
-    /// Its writer closed it: the contents are whole.
+    /// Its writer closed it: the contents are whole (on macOS, unless it was only emptied so far;
+    /// see `CLOSE_IS_CERTAIN`).
     Written,
     /// It may have changed, and may still be being written.
     Changed,
@@ -89,13 +96,13 @@ fn read_problem(e: &io::Error) -> String {
 /// What an event means for the file; None when it cannot have changed it. Opening or reading is
 /// not a change: inotify (Linux) reports the watcher's own reads as opens, and counting them would
 /// read the file again forever. inotify says when a writer closes the file; FSEvents (macOS)
-/// reports changed contents only then.
+/// reports changed contents then, and when the file is emptied.
 fn touch(kind: &EventKind) -> Option<Touch> {
     match kind {
         EventKind::Access(AccessKind::Close(AccessMode::Write)) => Some(Touch::Written),
         EventKind::Access(_) => None,
         EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => Some(Touch::Removed),
-        EventKind::Modify(ModifyKind::Data(_)) if cfg!(target_os = "macos") => Some(Touch::Written),
+        EventKind::Modify(ModifyKind::Data(_)) if !CLOSE_IS_CERTAIN => Some(Touch::Written),
         _ => Some(Touch::Changed),
     }
 }
@@ -137,6 +144,8 @@ pub fn watch_file(
         let mut problem_reported = false;
         // The first read after a quiet spell is pending: events meanwhile restart its short wait.
         let mut settling = false;
+        // The pending read was set off by the writer closing the file, without the short wait.
+        let mut at_close = false;
         let mut last_touch: Option<Instant> = None;
         // Read once at the start.
         let mut due: Option<Instant> = Some(Instant::now() + DEBOUNCE);
@@ -180,8 +189,14 @@ pub fn watch_file(
                         }
                         // About to be read: the other events of the same save do not delay it.
                         Some(at) if at <= now => Some(at),
-                        Some(_) if settling && touch == Touch::Written => Some(now),
-                        None if quiet && touch == Touch::Written => Some(now),
+                        Some(_) if settling && touch == Touch::Written => {
+                            at_close = true;
+                            Some(now)
+                        }
+                        None if quiet && touch == Touch::Written => {
+                            at_close = true;
+                            Some(now)
+                        }
                         None if quiet => {
                             settling = true;
                             Some(now + SETTLE)
@@ -206,6 +221,7 @@ pub fn watch_file(
             // The quiet time is over: read.
             due = None;
             settling = false;
+            let early = std::mem::take(&mut at_close) && !CLOSE_IS_CERTAIN;
             if !watching {
                 match inner.watch(&path, RecursiveMode::NonRecursive) {
                     Ok(()) => watching = true,
@@ -253,6 +269,12 @@ pub fn watch_file(
             };
             missing_retried = false;
             problem_reported = false;
+            // Perhaps emptied and still being written, unless it only adds to what is on screen.
+            if early && !last.as_deref().is_some_and(|l| source.starts_with(l)) {
+                settling = true;
+                due = Some(Instant::now() + SETTLE);
+                continue;
+            }
             if source.is_empty() && last.as_deref() != Some("") && !retried {
                 retried = true;
                 due = Some(Instant::now() + EMPTY_RETRY);
@@ -284,7 +306,7 @@ mod tests {
         assert_eq!(touch(&read), None);
         let closed = EventKind::Access(AccessKind::Close(AccessMode::Write));
         assert_eq!(touch(&closed), Some(Touch::Written));
-        // FSEvents reports new contents once the writer has closed the file, inotify at each write.
+        // FSEvents has no event for the close alone, inotify reports each write as well.
         let modified = EventKind::Modify(ModifyKind::Data(DataChange::Any));
         let expected = if cfg!(target_os = "macos") {
             Touch::Written
@@ -342,6 +364,23 @@ mod tests {
             out.write_all(end.as_bytes()).unwrap();
         });
         assert_eq!(reports, whole_saves());
+        if CLOSE_IS_CERTAIN {
+            assert!(quickest < SETTLE, "{quickest:?}");
+        }
+    }
+
+    #[test]
+    fn an_append_is_read_without_the_short_wait() {
+        let (reports, quickest) = watch_saves("append", |file, text| {
+            use std::io::Write as _;
+            let mut out = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+            out.write_all(text.as_bytes()).unwrap();
+        });
+        let mut shown = "old\n".to_string();
+        for (i, report) in reports.into_iter().enumerate() {
+            shown += &format!("start {i}\nend {i}\n");
+            assert_eq!(report, WatchEvent::Changed(shown.clone()));
+        }
         assert!(quickest < SETTLE, "{quickest:?}");
     }
 
