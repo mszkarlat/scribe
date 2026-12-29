@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait, and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
+
 ## 0.1.0
 
 First release: a terminal markdown reader, one Rust binary with nothing to install.
