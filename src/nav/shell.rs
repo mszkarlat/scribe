@@ -22,23 +22,12 @@ pub fn shell_command(shell: Option<&str>) -> ShellCommand {
     ShellCommand { file, name }
 }
 
-/// What the explorer row under the cursor is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CursorKind {
-    Dir,
-    File,
-    /// A folder that could not be read.
-    Error,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellPlace {
-    /// The explorer row under the cursor, when the explorer has the keys.
-    pub cursor: Option<(PathBuf, CursorKind)>,
-    /// The absolute path of the file shown, if any.
-    pub shown: Option<PathBuf>,
     /// The folder being browsed, in browse mode.
     pub root: Option<PathBuf>,
+    /// The absolute path of the file shown, if any.
+    pub shown: Option<PathBuf>,
     pub cwd: PathBuf,
 }
 
@@ -48,21 +37,16 @@ fn parent(path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// The folder a shell or command starts in: the folder under the explorer's cursor (a file's or
-/// an unreadable folder's parent), else the shown file's folder, else the browsed folder, else
-/// the working folder.
+/// The folder a shell or command starts in: the browsed folder, wherever the explorer's cursor
+/// is; with none, the shown file's folder, else the working folder.
 pub fn shell_folder(place: &ShellPlace) -> PathBuf {
-    if let Some((path, kind)) = &place.cursor {
-        return if *kind == CursorKind::Dir {
-            path.clone()
-        } else {
-            parent(path)
-        };
+    if let Some(root) = &place.root {
+        return root.clone();
     }
-    if let Some(shown) = &place.shown {
-        return parent(shown);
+    match &place.shown {
+        Some(shown) => parent(shown),
+        None => place.cwd.clone(),
     }
-    place.root.clone().unwrap_or_else(|| place.cwd.clone())
 }
 
 /// The status after the shell returns, or None for a normal exit. A shell's exit status is that
@@ -106,54 +90,18 @@ mod tests {
         );
     }
 
-    fn place() -> ShellPlace {
-        ShellPlace {
-            cursor: None,
-            shown: None,
-            root: None,
-            cwd: "/work".into(),
-        }
-    }
-
     #[test]
-    fn starts_under_the_cursor_or_in_the_parent_of_a_file_or_an_unreadable_folder() {
-        let at = |path: &str, kind| ShellPlace {
-            cursor: Some((path.into(), kind)),
-            shown: Some("/r/a.md".into()),
-            ..place()
+    fn starts_in_the_browsed_folder_then_the_shown_files_then_the_working_folder() {
+        let place = |root: Option<&str>, shown: Option<&str>| {
+            shell_folder(&ShellPlace {
+                root: root.map(PathBuf::from),
+                shown: shown.map(PathBuf::from),
+                cwd: "/work".into(),
+            })
         };
-        assert_eq!(
-            shell_folder(&at("/r/docs", CursorKind::Dir)),
-            Path::new("/r/docs")
-        );
-        assert_eq!(
-            shell_folder(&at("/r/docs/a.md", CursorKind::File)),
-            Path::new("/r/docs")
-        );
-        assert_eq!(
-            shell_folder(&at("/r/locked", CursorKind::Error)),
-            Path::new("/r")
-        );
-    }
-
-    #[test]
-    fn falls_back_to_the_shown_file_then_the_browsed_folder_then_the_working_folder() {
-        assert_eq!(
-            shell_folder(&ShellPlace {
-                shown: Some("/r/docs/a.md".into()),
-                root: Some("/r".into()),
-                ..place()
-            }),
-            Path::new("/r/docs")
-        );
-        assert_eq!(
-            shell_folder(&ShellPlace {
-                root: Some("/r".into()),
-                ..place()
-            }),
-            Path::new("/r")
-        );
-        assert_eq!(shell_folder(&place()), Path::new("/work"));
+        assert_eq!(place(Some("/r"), Some("/r/docs/a.md")), Path::new("/r"));
+        assert_eq!(place(None, Some("/r/docs/a.md")), Path::new("/r/docs"));
+        assert_eq!(place(None, None), Path::new("/work"));
     }
 
     #[test]

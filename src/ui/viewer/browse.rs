@@ -1522,8 +1522,8 @@ impl Viewer {
     }
 }
 
-/// An absolute path as the project box shows it: the home folder as `~`.
-fn from_home(path: &str, home: Option<&Path>) -> String {
+/// An absolute path as the project box and the `!` prompt show it: the home folder as `~`.
+pub(super) fn from_home(path: &str, home: Option<&Path>) -> String {
     let Some(home) = home.and_then(Path::to_str) else {
         return path.to_string();
     };

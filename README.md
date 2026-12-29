@@ -103,7 +103,7 @@ The status bar has its own shade: the terminal's background moved 15% toward whi
 
 ### Running commands
 
-`!` opens a `$ ` prompt; `Tab` completes a program or file name. The command runs with `sh` in the folder under the explorer's cursor, with `$f` set (in the environment, never pasted) to the path under it: `rm -r "$f"` deletes the highlighted row. It gets no terminal, so anything that asks a question fails at once; `Esc` stops it. Output shows in the status bar or a panel; then the folders are read again and the file reloaded if it changed. A command that ends in another folder (`cd ../other`) makes the explorer browse it; `cd -` goes back. `Enter` on an empty prompt opens your `$SHELL`.
+`!` opens a prompt that names the folder the command runs in (`~/code/scribe $ `); `Tab` completes a program or file name. That is the folder you are browsing, wherever the explorer's cursor is, so it follows `l`, `h` and `p`; with a single file open it is the file's folder. The command runs with `sh`, with `$f` set (in the environment, never pasted) to the path under the explorer's cursor: `rm -r "$f"` deletes the highlighted row. It gets no terminal, so anything that asks a question fails at once; `Esc` stops it. Output shows in the status bar or a panel; then the folders are read again and the file reloaded if it changed. A command that ends in another folder (`cd ../other`) makes the explorer browse it; `cd -` goes back. `Enter` on an empty prompt opens your `$SHELL` in the same folder.
 
 ## Live reload and change markers
 
