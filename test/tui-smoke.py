@@ -34,7 +34,7 @@ def resolve_cmd(words):
 SCRIBE = resolve_cmd(shlex.split(os.environ.get('SCRIBE_CMD', 'target/debug/scribe')))
 
 ALL_SECTIONS = ['viewer', 'reload', 'diagrams', 'small-diagram', 'slow-probe', 'no-images', 'navigation',
-                'numbers', 'line-numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command']
+                'numbers', 'line-numbers', 'restore', 'editor', 'review', 'changes', 'browse', 'git', 'stdin', 'command', 'update']
 wanted = [s for s in os.environ.get('SMOKE_SECTIONS', '').split(',') if s]
 unknown = [s for s in wanted if s not in ALL_SECTIONS]
 if unknown:
@@ -51,7 +51,14 @@ shutil.copy(src, file)
 # copies through OSC 52 only (never the real clipboard tool), so the test writes nothing outside the temp dir.
 state = os.path.join(tmpdir, 'state')
 cache = os.path.join(tmpdir, 'cache')
-base_env = dict(os.environ, XDG_STATE_HOME=state, XDG_CACHE_HOME=cache, XDG_CONFIG_HOME=os.path.join(tmpdir, 'config'), SCRIBE_CLIPBOARD='osc52')
+# `curl` is a fake: it answers with $FAKE_LATEST (nothing by default), so no run asks GitHub for a newer version.
+fake_bin = os.path.join(tmpdir, 'bin')
+os.makedirs(fake_bin)
+with open(os.path.join(fake_bin, 'curl'), 'w') as f:
+    f.write('#!/bin/sh\necho "$@" >> "$FAKE_CURL_LOG"\nprintf %s "$FAKE_LATEST"\n')
+os.chmod(os.path.join(fake_bin, 'curl'), 0o755)
+curl_log = os.path.join(tmpdir, 'curl.log')
+base_env = dict(os.environ, PATH=fake_bin + os.pathsep + os.environ['PATH'], FAKE_CURL_LOG=curl_log, FAKE_LATEST='', XDG_STATE_HOME=state, XDG_CACHE_HOME=cache, XDG_CONFIG_HOME=os.path.join(tmpdir, 'config'), SCRIBE_CLIPBOARD='osc52')
 
 # ---- the emulated terminal ----
 
@@ -682,6 +689,26 @@ if section('restore'):
     nav_run([nav, '--no-restore', '--no-mouse'], wait=0.8)
     checks['--no-mouse: no mouse tracking enabled'] = b'\x1b[?1002h' not in out and b'\x1b[?1000h' not in out and b'\x1b[?1006h' not in out
     nav_quit()
+
+# ---- update: the new version notice, after quitting, once a day; update-check = false ----
+if section('update'):
+    def asked(): return open(curl_log).read().count('releases/latest') if os.path.exists(curl_log) else 0
+    def update_env(name, **extra):
+        return dict(base_env, XDG_STATE_HOME=os.path.join(tmpdir, name), FAKE_LATEST='https://github.com/mszkarlat/scribe/releases/tag/v99.0.0', **extra)
+    told = b'scribe 99.0.0 is available'
+    before = asked()
+    nav_run([nav], env=update_env('update-state'))
+    checks['update: nothing is said while reading'] = told not in out
+    ok = nav_quit(); drain(0.2)
+    checks['update: the notice comes after the alternate screen is left'] = ok and out.find(told) > out.rfind(b'\x1b[?1049l') > 0
+    checks['update: a copy of unknown origin gets the release link'] = b'releases/tag/v99.0.0' in out
+    nav_run([nav], env=update_env('update-state')); nav_quit(); drain(0.2)
+    checks['update: the same day neither asks nor tells again'] = told not in out and asked() == before + 1
+    uconf = os.path.join(tmpdir, 'update-config')
+    os.makedirs(os.path.join(uconf, 'scribe'))
+    with open(os.path.join(uconf, 'scribe', 'config.toml'), 'w') as f: f.write('update-check = false\n')
+    nav_run([nav], env=update_env('update-off', XDG_CONFIG_HOME=uconf)); nav_quit(); drain(0.2)
+    checks['update: update-check = false never asks'] = told not in out and asked() == before + 1
 
 # ---- editor: `e` runs $EDITOR (a fake script) on the file at the line being read ----
 if section('editor'):

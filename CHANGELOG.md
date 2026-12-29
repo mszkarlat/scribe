@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New version notice:** when a newer release is out, scribe says so after you quit, at most once a day, with the command that updates your copy. It asks GitHub at most once a day, through `curl`; `update-check = false` in the config turns it off.
 - **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait (on macOS, a save that only adds to the end), and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
 - **PuTTY and mRemoteNG:** no more rows left on screen when moving between files. PuTTY up to 0.78 at least prints the query scribe asks about images with as text, which scrolled the screen by a row; the query now goes out before the first frame and is wiped.
 

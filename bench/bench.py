@@ -72,6 +72,10 @@ class Context:
         home = self.work / "xdg" / str(self._sessions)
         env = dict(os.environ)
         env["XDG_STATE_HOME"] = str(home / "state")
+        # Checked just now: no run asks GitHub for a newer version (a build without the check ignores this).
+        state = home / "state" / "scribe"
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "update.json").write_text(json.dumps({"checked": int(time.time())}))
         env["XDG_CACHE_HOME"] = str(home / "cache")
         env["XDG_CONFIG_HOME"] = str(home / "config")
         env["SCRIBE_CLIPBOARD"] = "osc52"

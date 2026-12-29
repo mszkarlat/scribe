@@ -25,7 +25,13 @@ fn spawn_under_terminal(args: &[&str]) -> Child {
         .collect();
     env.push(CString::new("TERM=xterm-256color").unwrap());
     let config_home = std::env::temp_dir().join(format!("scribe-terminal-{}", std::process::id()));
-    std::fs::create_dir_all(&config_home).unwrap();
+    std::fs::create_dir_all(config_home.join("scribe")).unwrap();
+    // No test asks GitHub for a newer version.
+    std::fs::write(
+        config_home.join("scribe/config.toml"),
+        "update-check = false\n",
+    )
+    .unwrap();
     env.push(CString::new(format!("XDG_CONFIG_HOME={}", config_home.display())).unwrap());
     let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|arg| arg.as_ptr()).collect();
     argv_ptrs.push(std::ptr::null());
