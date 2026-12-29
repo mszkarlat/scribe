@@ -12,4 +12,5 @@ pub mod nav;
 pub mod style;
 pub mod term;
 pub mod ui;
+pub mod update;
 pub mod watch;

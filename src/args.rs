@@ -49,6 +49,8 @@ pub enum Parsed {
     Config,
     /// `--health`: check what scribe needs and uses, and print it.
     Health,
+    /// `scribe update`: install the latest release over this copy.
+    Update,
     /// A usage error: print the message to stderr and exit with status 2.
     Error(String),
 }
@@ -71,8 +73,12 @@ fn parse_width(value: Option<&str>) -> Result<usize, String> {
 
 /// Parse argv (without the program name). `--` ends the options: what follows is the file, even
 /// if it starts with `-`. One file only: a second one is an error rather than silently replacing
-/// the first. A missing file is left to the caller.
+/// the first. A missing file is left to the caller. `update` alone is the command, also where a
+/// file has that name: `./update` or `-- update` shows the file.
 pub fn parse_args(argv: &[String]) -> Parsed {
+    if argv == ["update"] {
+        return Parsed::Update;
+    }
     let mut a = Args::default();
     let mut options = true;
     let mut i = 0;
@@ -148,6 +154,20 @@ mod tests {
         assert_eq!(a.file.as_deref(), Some("a.md"));
         assert_eq!(a.width, Some(60));
         assert!(!a.mouse);
+    }
+
+    #[test]
+    fn update_alone_is_the_command_and_a_file_of_that_name_can_be_shown() {
+        assert_eq!(parse(&["update"]), Parsed::Update);
+        for (args, file) in [
+            (&["./update"][..], "./update"),
+            (&["--", "update"], "update"),
+        ] {
+            let Parsed::Run(a) = parse(args) else {
+                panic!("expected run")
+            };
+            assert_eq!(a.file.as_deref(), Some(file));
+        }
     }
 
     #[test]

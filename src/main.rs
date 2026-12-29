@@ -14,8 +14,10 @@ use scribe::health::{gather_facts, health_checks, health_exit_code, health_repor
 use scribe::highlight::Highlighter;
 use scribe::layout::{Highlighted, LayoutOptions, layout};
 use scribe::nav::editor::{editor_command, editor_string};
+use scribe::nav::state::state_dir;
 use scribe::style::text::sanitise;
 use scribe::ui::run::{Leftovers, Start, ViewerOptions, run_viewer};
+use scribe::update::{UpdateCheck, update_now};
 
 /// A failure to report and exit with: file names and system messages are sanitised, so no byte
 /// of them reaches the terminal raw.
@@ -86,6 +88,7 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
         Parsed::Error(message) => return Err(Failure::new(format!("{message}\n\n{USAGE}"), 2)),
         Parsed::Config => return edit_config(),
         Parsed::Health => return health(),
+        Parsed::Update => return update(),
     };
     // A broken config is never ignored: scribe stops and names what is wrong in it.
     let config_path = config_path_from_env()
@@ -177,6 +180,9 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
         images: args.images,
         cache: args.cache,
     };
+    // The notice goes to stderr once the viewer is gone: with no terminal there, nobody would see it.
+    let update = (config.update_check && io::stderr().is_terminal())
+        .then(|| UpdateCheck::start(&state_dir()));
     let leftovers = run_viewer(start, highlighter, &options)
         .map_err(|e| Failure::new(format!("scribe: {e}"), 1))?;
     for warning in &leftovers.warnings {
@@ -184,6 +190,17 @@ fn run(argv: &[String], started: Instant) -> Result<(), Failure> {
     }
     if args.timing {
         print_timings(started, parsed_at, &leftovers);
+    }
+    if let Some(update) = update {
+        let config_dir = config_path.parent().unwrap_or(Path::new(""));
+        match update.finish(config_dir) {
+            Ok(Some(notice)) => eprintln!("{notice}"),
+            Ok(None) => {}
+            Err(e) => eprintln!(
+                "scribe: cannot remember the check for a new version: {}",
+                sanitise(&e.to_string())
+            ),
+        }
     }
     Ok(())
 }
@@ -241,6 +258,16 @@ fn edit_config() -> Result<(), Failure> {
         Some(code) => Err(Failure::new("", u8::try_from(code).unwrap_or(1))),
         None => Err(Failure::new("scribe: the editor was killed", 1)),
     }
+}
+
+/// `scribe update`. The config is not loaded: a broken one does not stop an update.
+fn update() -> Result<(), Failure> {
+    let config_path = config_path_from_env()
+        .map_err(|e| Failure::new(format!("scribe: cannot find the config folder: {e}"), 1))?;
+    let config_dir = config_path.parent().unwrap_or(Path::new(""));
+    let done = update_now(config_dir).map_err(|e| Failure::new(e, 1))?;
+    println!("{done}");
+    Ok(())
 }
 
 /// `scribe --health`: print each check, then exit 1 when scribe cannot run, else 0.

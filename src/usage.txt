@@ -1,6 +1,7 @@
 usage: scribe [options] FILE
        scribe [options] [FOLDER]
        cat FILE | scribe [options] [-]
+       scribe update
 
   FOLDER (or no argument: the working folder) is browsed: an explorer on the left lists every
   file and folder, and the file under its cursor is shown on the right as it moves
@@ -11,6 +12,9 @@ usage: scribe [options] FILE
   plain text otherwise
 
   - (or no argument with something piped in) reads markdown from stdin; it is not watched
+
+  update installs the latest release over this copy, when the shell installer made it; for a Homebrew
+  or cargo copy it says how to update. A file or folder named update: scribe ./update
 
   --diff         start a folder in d: the files changed against git's HEAD, each with its changes marked
   --width N      wrap width when output is not a terminal (default: $COLUMNS or 80)
