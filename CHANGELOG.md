@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 First release: a terminal markdown reader, one Rust binary with nothing to install.
 
