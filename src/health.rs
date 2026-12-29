@@ -11,7 +11,7 @@ use crate::nav::clipboard::clipboard_tool;
 use crate::nav::editor::{editor_program, editor_string};
 use crate::nav::shell::shell_command;
 use crate::style::text::{Style, render_segments, seg};
-use crate::term::caps::{Caps, Probe, QUERY, ReplyKind};
+use crate::term::caps::{Caps, GRAPHICS_QUERY, Probe, QUERY, ReplyKind};
 use crate::term::input::{Key, KeyDecoder};
 
 /// Ok: works. Warn: missing, and what is lost. Fail: scribe cannot run. Look: only your eyes can tell.
@@ -293,7 +293,8 @@ fn probe_terminal() -> io::Result<Caps> {
 
 fn read_answers() -> io::Result<Caps> {
     let mut stdout = io::stdout();
-    stdout.write_all(QUERY.as_bytes())?;
+    // Wiped at once: a terminal that does not know the graphics query prints it as text.
+    stdout.write_all(format!("{GRAPHICS_QUERY}\r\x1b[K{QUERY}").as_bytes())?;
     stdout.flush()?;
     let mut stdin = io::stdin();
     let fd = stdin.as_raw_fd();

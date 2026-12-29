@@ -119,8 +119,11 @@ class Term:
         self.stream = pyte.ByteStream(self.screen)
         self.pending = b''
         self.history = []
+        self.prints_apc = False                      # as PuTTY up to 0.78: an APC string is text
     def feed(self, data):
-        text, self.pending = strip_strings(self.pending + data)
+        held = self.pending + data
+        if self.prints_apc: held = held.replace(b'\x1b_', b'')
+        text, self.pending = strip_strings(held)
         self.stream.feed(text)
         rows = self.screen.display
         if not self.history or self.history[-1] != rows: self.history.append(rows)
@@ -448,6 +451,24 @@ if section('no-images'):
     key(b'q', 0.5)
     waitpid(pid, 0)
     checks['--no-images shows text listing'] = seen('Context diagram · text') and seen('Relationships')
+
+    # A terminal that prints the graphics query as text (PuTTY 0.70 to 0.78, so mRemoteNG) shows what
+    # any other does, from the first frame and after moving to another file and back.
+    putty_dir = os.path.join(tmpdir, 'putty'); os.mkdir(putty_dir)
+    for name in 'ab':
+        with open(os.path.join(putty_dir, f'{name}.md'), 'w') as f:
+            f.write(f'# File {name}\n\n' + '\n\n'.join(f'{name} line {i}' for i in range(8)) + '\n')
+    shown = []
+    for prints_apc in (False, True):
+        spawn([putty_dir, '--no-restore'], 24, 90)
+        term.prints_apc = prints_apc
+        screens = []
+        drain(1.0); screens.append(screen_rows())
+        for k in (b'j', b'k'): key(k, 0.5); screens.append(screen_rows())
+        shown.append(screens)
+        stop()
+    checks['a terminal that prints the graphics query: files change with nothing left on screen'] = (
+        shown[0] == shown[1] and any('b line 7' in r for r in shown[1][1]))
 
 # ---- navigation: selection, search, outline, heading jumps, link hints, no-wrap ----
 if section('navigation'):

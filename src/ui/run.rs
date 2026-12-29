@@ -48,7 +48,9 @@ use crate::nav::shell::{shell_command, shell_outcome};
 use crate::nav::state::SavedPosition;
 use crate::nav::state::{load_saved_position, save_position, state_dir};
 use crate::style::text::sanitise;
-use crate::term::caps::{Caps, LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS};
+use crate::term::caps::{
+    Caps, GRAPHICS_QUERY, LATE_SETTLE_MS, Probe, QUERY, ReplyKind, TIMEOUT_MS,
+};
 use crate::term::child::ChildExit;
 use crate::term::child::{reclaim_foreground, run_in_terminal};
 use crate::term::input::{Key, KeyDecoder};
@@ -609,6 +611,7 @@ pub fn run_viewer(
         }
         session.start_jobs();
     }
+    session.ask_graphics()?;
     session.paint(Instant::now())?;
     session.marks.push(("first paint", Instant::now()));
     session.start_probe()?;
@@ -1030,7 +1033,16 @@ impl Session {
         draw(&mut self.terminal, &self.viewer.frame(now), &prefix)
     }
 
-    /// Ask the terminal what it can do: images, cell size, colours. Sent after the first paint.
+    /// Ask for images: before the first paint, on the screen still blank, at its top left. A
+    /// terminal that prints the query as text has it wiped before the frame goes out.
+    fn ask_graphics(&mut self) -> io::Result<()> {
+        self.terminal
+            .backend_mut()
+            .write_all(format!("\x1b[H{GRAPHICS_QUERY}\x1b[2J").as_bytes())
+    }
+
+    /// Ask the terminal the rest: cell size, colours, and that it is done. Sent after the first
+    /// paint; the answer about images is read with these.
     fn start_probe(&mut self) -> io::Result<()> {
         let backend = self.terminal.backend_mut();
         backend.write_all(QUERY.as_bytes())?;
