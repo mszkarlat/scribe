@@ -1462,7 +1462,7 @@ if section('stdin'):
     checks['shell: exit comes back to scribe'] = alive() and row_of('SHELL-STDIN') >= 0
     checks['shell run: exit status 0'] = nav_quit()
 
-# ---- command: the `!` prompt in browse mode: $f is the row under the cursor; scribe stays on screen ----
+# ---- command: the `!` prompt in browse mode: it runs in the browsed folder, $f is the row under the cursor; scribe stays on screen ----
 if section('command'):
     cdir = os.path.join(tmpdir, 'cmd')
     os.makedirs(cdir)
@@ -1471,7 +1471,7 @@ if section('command'):
     nav_run([cdir, '--no-restore'])
     key(b'G', 0.5)  # the cursor on zz-doomed.txt, the last row
     key(b'!', 0.2)
-    checks['command: ! opens a $ prompt'] = screen_rows()[-1].startswith('$ ')
+    checks['command: ! opens a $ prompt naming the browsed folder'] = '/cmd $ ' in screen_rows()[-1]
     for c in b'rm "$f"': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
     checks['command: rm "$f" deletes the row under the cursor'] = not os.path.exists(os.path.join(cdir, 'zz-doomed.txt'))
@@ -1491,7 +1491,7 @@ if section('command'):
     key(b'!', 0.2)
     for c in b'cat REA': key(bytes([c]), 0.01)
     key(b'\t', 0.5)
-    checks['command: Tab completes a file name'] = screen_rows()[-1].startswith('$ cat README.md ')
+    checks['command: Tab completes a file name'] = '/cmd $ cat README.md ' in screen_rows()[-1]
     key(b'\x1b', 0.3)
     os.makedirs(os.path.join(cdir, 'inner'))
     with open(os.path.join(cdir, 'inner', 'INNER.md'), 'w') as f: f.write('# INNER-DOC\n')
@@ -1503,15 +1503,40 @@ if section('command'):
     for c in b'cd -': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
     checks['command: cd - goes back'] = row_of('cmd/') >= 0 and row_of('CMD-README') >= 0
-    key(b'g', 0.3)  # the cursor on the inner/ folder row: commands start inside it
+    key(b'g', 0.3)  # the cursor on the inner/ folder row: commands still run in the browsed folder
     key(b'!', 0.2)
-    for c in b'cd ..': key(bytes([c]), 0.01)
+    for c in b'pwd': key(bytes([c]), 0.01)
     key(b'\r', 1.0)
+    checks['command: runs in the browsed folder with the cursor on a subfolder'] = '/cmd ' in screen_rows()[-1] and '/inner' not in screen_rows()[-1]
     key(b'!', 0.2)
     for c in b'cat REA': key(bytes([c]), 0.01)
     key(b'\t', 0.5)
-    checks['command: after cd .. from a folder, Tab completes in the browsed folder'] = screen_rows()[-1].startswith('$ cat README.md')
+    checks['command: Tab completes in the browsed folder with the cursor on a subfolder'] = '/cmd $ cat README.md' in screen_rows()[-1]
     key(b'\x1b', 0.3)
+    key(b'o', 0.5)  # the find box: commands follow to the folder of the file opened
+    for c in b'INNER': key(bytes([c]), 0.05)
+    key(b'\r', 1.0)
+    key(b'!', 0.2)
+    checks['command: after o, the prompt names the opened file\'s folder'] = '/inner $ ' in screen_rows()[-1]
+    for c in b'pwd': key(bytes([c]), 0.01)
+    key(b'\r', 1.0)
+    checks['command: after o, commands run in the opened file\'s folder'] = '/cmd/inner' in screen_rows()[-1]
+    key(b'\t', 0.3)  # back to the explorer: another file shown, commands run in the browsed folder
+    key(b'G', 0.5)
+    key(b'!', 0.2)
+    checks['command: showing another file goes back to the browsed folder'] = '/cmd $ ' in screen_rows()[-1]
+    key(b'\x1b', 0.3)
+    key(b'l', 0.5)  # the cd box: commands follow to the folder picked
+    for c in b'inner': key(bytes([c]), 0.05)
+    key(b'\r', 1.0)
+    key(b'!', 0.2)
+    checks['command: after l, the prompt names the folder picked'] = '/inner $ ' in screen_rows()[-1]
+    for c in b'pwd': key(bytes([c]), 0.01)
+    key(b'\r', 1.0)
+    checks['command: after l, commands run in the folder picked'] = '/cmd/inner' in screen_rows()[-1]
+    key(b'!', 0.2)
+    for c in b'cd -': key(bytes([c]), 0.01)
+    key(b'\r', 1.0)
     key(b'm', 0.5)  # the cursor on README.md: the info strip opens under the tree
     checks['m: the info strip shows the row under the cursor'] = row_of('-rw-r--r--') >= 0 and row_of(' bytes') >= 0
     key(b'k', 0.5)  # up onto the inner/ folder

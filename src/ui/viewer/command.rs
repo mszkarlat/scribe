@@ -1,20 +1,22 @@
-// The `!` prompt: run a shell command line in the folder under the explorer's cursor (`$f` the
-// row under it, else the file shown), its output in a panel, `cd` followed; Enter on an empty
-// prompt hands the terminal to $SHELL. Tab completes programs and file names.
+// The `!` prompt: run a shell command line in the folder being browsed, or that of a file opened
+// with `o`, which the prompt names (`$f` the row under the explorer's cursor, else the file
+// shown), its output in a panel, `cd` followed; Enter on an empty prompt hands the terminal to
+// $SHELL. Tab completes programs and file names.
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::explorer::tree::RowKind;
 use crate::nav::command::{
     CommandResult, RunningCommand, changed_folder, command_status, output_lines, output_title,
+    prompt_status,
 };
 use crate::nav::complete::{
     Candidate, command_candidates, complete_line, file_candidates, last_word,
 };
-use crate::nav::shell::{CursorKind, ShellPlace, shell_folder};
-use crate::style::text::sanitise;
+use crate::nav::shell::{ShellPlace, shell_folder};
+use crate::style::text::{Segment, sanitise};
 use crate::term::child::ChildExit;
 
+use super::browse::from_home;
 use super::{Mode, Outcome, Viewer};
 
 /// The prompt's state.
@@ -22,6 +24,9 @@ use super::{Mode, Outcome, Viewer};
 pub(crate) struct CommandState {
     pub text: String,
     pub matches: Vec<String>,
+    /// The file picked in the find box (`o`): commands run in its folder until another file is
+    /// shown or another folder browsed.
+    pub opened: Option<PathBuf>,
     /// The command running, its line, and the folder it started in.
     pub running: Option<(RunningCommand, String, PathBuf)>,
     /// A finished command's output: its title and lines.
@@ -38,10 +43,31 @@ impl Viewer {
         Outcome::Paint
     }
 
-    /// Where a command runs, and what `$f` is: the explorer row under the cursor (when the
-    /// explorer has the keys), else the file shown (when it is inside the browsed folder).
-    fn command_place(&mut self) -> (PathBuf, String) {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    /// Where a command or shell starts: the folder of a file opened with `o` while it is
+    /// shown, else the browsed folder, else the shown file's.
+    fn command_folder(&self) -> PathBuf {
+        if let Some(opened) = &self.command.opened
+            && self.path.as_ref() == Some(opened)
+            && let Some(folder) = opened.parent()
+        {
+            return folder.to_path_buf();
+        }
+        shell_folder(&ShellPlace {
+            root: self.explorer_root(),
+            shown: self.shown_absolute(),
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+        })
+    }
+
+    fn shown_absolute(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+    }
+
+    /// `$f`: the explorer row under the cursor (when the explorer has the keys), else the file
+    /// shown (when it is inside the browsed folder), else empty.
+    fn command_target(&mut self) -> String {
         let focused = self.explorer_focused && self.explorer_cols() > 0;
         let cursor = if focused {
             self.explorer.as_mut().and_then(|e| e.current())
@@ -49,32 +75,29 @@ impl Viewer {
             None
         };
         let root = self.explorer_root();
-        let shown = self
-            .path
-            .as_ref()
-            .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()));
-        let shown = shown.filter(|s| root.as_ref().is_none_or(|r| s.starts_with(r)));
-        let cursor = cursor.map(|row| {
-            let kind = match row.kind {
-                RowKind::Dir => CursorKind::Dir,
-                RowKind::File => CursorKind::File,
-                _ => CursorKind::Error,
-            };
-            (row.path, kind)
-        });
-        let target = cursor
-            .as_ref()
-            .map(|(p, _)| p.clone())
-            .or_else(|| shown.clone())
+        cursor
+            .map(|row| row.path)
+            .or_else(|| {
+                self.shown_absolute()
+                    .filter(|s| root.as_ref().is_none_or(|r| s.starts_with(r)))
+            })
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let folder = shell_folder(&ShellPlace {
-            cursor,
-            shown,
-            root,
-            cwd,
-        });
-        (folder, target)
+            .unwrap_or_default()
+    }
+
+    /// The status bar while the prompt is open or its command runs, led by the folder it runs in.
+    pub(super) fn command_status_bar(&self) -> Vec<Segment> {
+        let folder = match &self.command.running {
+            Some((_, _, started)) => started.clone(),
+            None => self.command_folder(),
+        };
+        prompt_status(
+            &from_home(&folder.to_string_lossy(), self.home.as_deref()),
+            &self.command.text,
+            &self.command.matches,
+            self.command.running.is_some(),
+            self.cols,
+        )
     }
 
     pub(super) fn command_key(
@@ -97,7 +120,7 @@ impl Viewer {
             "enter" => {
                 self.mode = Mode::Normal;
                 let line = self.command.text.trim().to_string();
-                let (folder, target) = self.command_place();
+                let folder = self.command_folder();
                 if line.is_empty() {
                     return Outcome::Shell(folder);
                 }
@@ -115,7 +138,7 @@ impl Viewer {
                 Outcome::RunCommand {
                     line,
                     folder,
-                    target,
+                    target: self.command_target(),
                 }
             }
             "backspace" => {
@@ -139,7 +162,7 @@ impl Viewer {
         let Some(word) = last_word(&self.command.text) else {
             return;
         };
-        let (folder, _) = self.command_place();
+        let folder = self.command_folder();
         let candidates = if word.command && !word.value.contains('/') {
             if self.command.programs.is_none() {
                 match command_candidates(std::env::var("PATH").ok().as_deref()) {

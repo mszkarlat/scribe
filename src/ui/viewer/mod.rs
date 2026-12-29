@@ -47,7 +47,7 @@ use crate::explorer::meta::Meta;
 use crate::explorer::modes;
 use crate::explorer::pane::Explorer;
 use crate::explorer::projects::Projects;
-use crate::nav::command::{output_rows, prompt_status};
+use crate::nav::command::output_rows;
 
 mod browse;
 use browse::Arrangement;
@@ -363,7 +363,7 @@ pub struct Viewer {
     finder_preview: finder_preview::FinderPreview,
     /// The project box's list, walked once a session and again each time it opens.
     projects: Projects,
-    /// The home folder, shown as `~` in the project box.
+    /// The home folder, shown as `~` in the project box and the `!` prompt.
     home: Option<PathBuf>,
     /// The terminal's background, for the explorer's darker tint.
     background: Option<String>,
@@ -592,7 +592,7 @@ impl Viewer {
         }
     }
 
-    /// The home folder, which the project box shows as `~`.
+    /// The home folder, which the project box and the `!` prompt show as `~`.
     pub fn set_home(&mut self, home: Option<PathBuf>) {
         self.home = home;
     }
@@ -2522,12 +2522,7 @@ impl Viewer {
             ((self.top as f64 / max_top as f64) * 100.0).round() as usize
         };
         if self.mode == Mode::Command {
-            return prompt_status(
-                &self.command.text,
-                &self.command.matches,
-                self.command.running.is_some(),
-                cols,
-            );
+            return self.command_status_bar();
         }
         let name = format!(" {} ", one_line(&self.shown_name()));
         let follow = match self.follow {
@@ -2995,6 +2990,37 @@ mod tests {
             .expect("the lookup is queued");
         v.take_ignored(&ticket, Ok(found)).expect("taken");
         v
+    }
+
+    #[test]
+    fn commands_run_in_the_browsed_folder_and_the_prompt_names_it() {
+        let (root, _git) = temp_repo("command-folder");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/in.md"), "# In\n").unwrap();
+        let mut v = browsed_with_ignored(&root, Some(HashSet::new()));
+        v.set_home(Some(root.clone()));
+        let now = Instant::now();
+        let run = |v: &mut Viewer| {
+            v.handle(&Key::named("!"), now);
+            let bar: String = v.status_bar(now).iter().map(|s| s.text.as_str()).collect();
+            v.handle(&Key::named("x"), now);
+            match v.handle(&Key::named("enter"), now) {
+                Outcome::RunCommand { folder, target, .. } => (bar, folder, target),
+                _ => panic!("the command runs"),
+            }
+        };
+        // The cursor on a subfolder: `$f` is it, the command runs in the folder browsed.
+        v.explorer_focused = true;
+        v.explorer.as_mut().unwrap().select(&root.join("sub"), None);
+        let (bar, folder, target) = run(&mut v);
+        assert!(bar.starts_with("~ $ "), "{bar}");
+        assert_eq!(folder, root);
+        assert_eq!(target, root.join("sub").to_string_lossy());
+        // Browsing another folder moves commands there.
+        v.reroot(root.join("sub"));
+        let (bar, folder, _) = run(&mut v);
+        assert!(bar.starts_with("~/sub $ "), "{bar}");
+        assert_eq!(folder, root.join("sub"));
     }
 
     #[test]

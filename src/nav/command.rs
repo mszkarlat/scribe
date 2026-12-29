@@ -322,13 +322,28 @@ pub fn one_line(text: &str) -> String {
     sanitise(text).replace(['\t', '\n', '\r'], "?")
 }
 
-/// The status bar while the `!` prompt is open. Typing: `$ ` and the end of the line (the plain
-/// cell after it is the cursor), then Tab's matches. Running: the command and how to stop it.
-pub fn prompt_status(text: &str, matches: &[String], running: bool, cols: usize) -> Vec<Segment> {
+/// The status bar while the `!` prompt is open: the folder the command runs in (its end, within a
+/// third of the row), then, typing, `$ ` and the end of the line (the plain cell after it is the
+/// cursor) and Tab's matches; running, the command and how to stop it.
+pub fn prompt_status(
+    folder: &str,
+    text: &str,
+    matches: &[String],
+    running: bool,
+    cols: usize,
+) -> Vec<Segment> {
+    let place = format!("{} $ ", fit_tail(&one_line(folder), cols / 3));
+    let room = cols.saturating_sub(text_width(&place));
     let shown = if running {
-        format!("$ {}", fit_text(&one_line(text), cols.saturating_sub(25)))
+        format!(
+            "{place}{}",
+            fit_text(&one_line(text), room.saturating_sub(23))
+        )
     } else {
-        format!("$ {}", fit_tail(&one_line(text), cols.saturating_sub(3)))
+        format!(
+            "{place}{}",
+            fit_tail(&one_line(text), room.saturating_sub(1))
+        )
     };
     let listed = matches
         .iter()
@@ -392,6 +407,25 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
+
+    fn prompt(folder: &str, text: &str, running: bool, cols: usize) -> String {
+        prompt_status(folder, text, &[], running, cols)
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn the_prompt_names_its_folder_and_keeps_room_for_the_command() {
+        assert_eq!(prompt("~/r", "ls", false, 16), "~/r $ ls        ");
+        assert!(prompt("~/r", "ls", true, 60).starts_with("~/r $ ls  running, Esc stops"));
+        // A long folder keeps its end, a long line the end being typed; the row stays one row.
+        let long = prompt("/a/very/long/path/to/scribe", &"x".repeat(80), false, 30);
+        assert!(long.starts_with("…to/scribe $ …xxx"), "{long}");
+        assert_eq!(text_width(&long), 30);
+        // A folder's name cannot write to the terminal.
+        assert!(!prompt("/a\n\x1b[2Jb", "", false, 40).contains(['\n', '\x1b']));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
