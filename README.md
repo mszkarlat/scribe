@@ -11,10 +11,16 @@ scribe is one Rust binary (about 12 MB) with no runtime to install.
 
 ## Install
 
-macOS or Linux; Windows is not supported. The shell installer picks the build for your system (macOS or Linux, arm64 or x86_64); on Linux it needs glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later):
+macOS or Linux; Windows is not supported. The shell installer picks the build for your system (macOS or Linux, arm64 or x86_64); on Linux it needs `xz` and glibc 2.34 or newer (RHEL 9, Debian 12, Ubuntu 22.04 and later):
 
 ```
 curl -fsSL https://github.com/mszkarlat/scribe/releases/latest/download/scribe-installer.sh | sh
+```
+
+It installs to `~/.cargo/bin`. If the shell then says `scribe: command not found`, open a new one, or run this in bash or zsh:
+
+```
+source ~/.cargo/env
 ```
 
 With Homebrew:
