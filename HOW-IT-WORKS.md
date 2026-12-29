@@ -143,7 +143,7 @@ sequenceDiagram
     participant V as Viewer
     E->>FS: save
     FS-->>W: notify event
-    W->>W: debounce 25 to 200 ms
+    W->>W: no wait once the writer closes the file (macOS: appends only), else 25 to 200 ms
     W->>FS: read_regular
     W->>L: Event Watch with generation and text
     L->>L: drop stale watcher generation
@@ -155,6 +155,7 @@ sequenceDiagram
 
 - The **reading anchor** (`nav::anchor`) records the 1-based source line and row offset at the top of the viewport. After a re-layout, `Viewer` restores the top row to the same content (or jumps to the bottom in follow mode `F`, or to the change in jump mode `z`).
 - Atomic rename saves (such as `vim`'s) briefly remove or replace the file. Only the file is watched (browse mode watches the folder separately, see §9). A watch that ends with the file renamed away is started again on the file at the path before it is read. If `read_regular` sees `NotFound` mid-save, the watcher retries once after 200 ms before reporting the file missing, then looks for it every 500 ms until it is back.
+- The file is read as soon as its writer closes it, so a save shows whole and without a wait. On macOS the event for that also comes when a save empties the file before writing, so there only an append is shown at once; any other change is read again 25 ms later. An event that does not say so is read 25 ms after the last one. A save that renames a finished file over the original is read after 25 ms, since the new file is there already.
 - Writes whose content matches what is already on screen are ignored. An empty read of a non-empty file is retried once after 150 ms so truncate-then-write editors do not flash blank.
 
 ## 7. Syntax highlighting
