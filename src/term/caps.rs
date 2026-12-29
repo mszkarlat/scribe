@@ -1,5 +1,5 @@
 // The terminal capability probe: Kitty graphics, the cell size in px, the foreground and
-// background colours. The viewer writes `QUERY`, hands every reply the key decoder separates out
+// background colours. The viewer writes `GRAPHICS_QUERY` and `QUERY`, hands every reply the key decoder separates out
 // to `reply`, and reads `result`. The decoder never types a reply, so the probe holds no input of
 // its own: a key pressed during the probe reaches the viewer as usual.
 
@@ -25,10 +25,13 @@ impl Default for Caps {
     }
 }
 
-/// The graphics query (no `q` key: q=1 or q=2 would suppress the OK reply we wait for), the cell
-/// size, the colours, and DA1 last: every terminal answers it, so its reply means "all in".
-pub const QUERY: &str =
-    "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
+/// The graphics query (no `q` key: q=1 or q=2 would suppress the OK reply we wait for). Terminals
+/// that do not know APC strings print it as text (PuTTY did up to 0.78 at least, and mRemoteNG
+/// embeds PuTTY), so it goes out before `QUERY`, only where that text can be wiped at once: after
+/// a frame it would scroll the screen, and every later frame would land a row off.
+pub const GRAPHICS_QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+/// The cell size, the colours, and DA1 last: every terminal answers it, so its reply means "all in".
+pub const QUERY: &str = "\x1b[16t\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[c";
 /// How long the probe waits for DA1 before going on without it (ms).
 pub const TIMEOUT_MS: u64 = 400;
 /// Late replies without a DA1 after them are taken this long after the last one (ms).
