@@ -1,6 +1,6 @@
 [package]
 name = "scribe"
-version = "0.2.0-rc.2"
+version = "0.2.0"
 edition = "2024"
 description = "A terminal markdown reader: glow-style rendering, framed code blocks, mermaid diagrams, live reload"
 license = "MIT"

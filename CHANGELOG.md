@@ -1,13 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
-- **`!` commands run in the folder you are browsing**, wherever the explorer's cursor is, and the prompt names it (`~/code/scribe $ `). Browsing another folder with `l`, `h`, `p` or a `cd` moves them there, and opening a file with `o` moves them to its folder while it is shown. They ran in the folder under the cursor before; `$f` is still the path under it.
-- **New version notice:** when a newer release is out, scribe says so after you quit, at most once a day, with the command that updates your copy. `scribe update` installs it for copies from the shell installer; for Homebrew and cargo copies it names the command or link to use. It asks GitHub at most once a day, through `curl`; `update-check = false` in the config turns it off.
-- **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait (on macOS, a save that only adds to the end), and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
-- **`cd` box (`l`):** outside a git repo every folder is listed, those nearest the top first. A folder with no file directly in it (such as `/opt`) came after the subfolders of others, and an empty or unreadable one was missing.
-- **Searching from `/`:** one folder that cannot be read no longer stops the `o`, `l` and `p` boxes with `Invalid argument (os error 22)`; on Linux an exited process's folder in `/proc` did. An error no longer covers the top match.
-- **PuTTY and mRemoteNG:** no more rows left on screen when moving between files. PuTTY up to 0.78 at least prints the query scribe asks about images with as text, which scrolled the screen by a row; the query now goes out before the first frame and is wiped.
+- **Commands (`!`) run in the folder you are browsing**, not the one under the explorer's cursor, and the prompt names it (`~/code/scribe $ `). They follow you through `l`, `h`, `p` and `cd`, and run in a file's folder after you open it with `o`, while it is shown. `$f` is still the path under the cursor.
+- **New versions:** when a newer release is out, scribe says so after you quit, at most once a day, with how to update your copy. `scribe update` updates a copy from the shell installer; Homebrew and cargo copies are left to their own tools. It asks GitHub at most once a day, through `curl`; `update-check = false` in the config turns it off. To open a file or folder named `update`, write `scribe ./update`.
+- **Live reload is faster:** a save shows as soon as its writer closes the file (on macOS, a save that only adds to the end), and one that renames a new file over the old one, as many editors do, no longer waits 200 ms.
+- **Finding folders (`l`):** outside a git repo every folder is listed, those nearest the top first; some, such as `/opt`, came far down the list, and empty or unreadable ones were missing.
+- **Fixed:** one folder that cannot be read no longer stops the `o`, `l` and `p` boxes with `Invalid argument (os error 22)`.
+- **Fixed:** in PuTTY and mRemoteNG, no rows are left on screen when you move between files.
 
 ## 0.1.0
 
