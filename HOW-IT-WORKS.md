@@ -112,7 +112,7 @@ flowchart TD
 
 ## 5. Starting the viewer
 
-`run_viewer` paints the first frame before querying terminal capabilities, so a slow terminal or SSH link never delays startup. On that first frame, mermaid fences are laid out as framed source code.
+`run_viewer` paints the first frame without waiting for the terminal to say what it can do, so a slow terminal or SSH link never delays startup. The graphics query goes out just before that frame, on the blank screen, and is wiped at once: terminals that do not know APC strings (PuTTY 0.78, which mRemoteNG may embed) print it as text, and after a frame that text would scroll the screen. The other queries follow the frame. On that first frame, mermaid fences are laid out as framed source code.
 
 ```mermaid
 sequenceDiagram
@@ -121,8 +121,9 @@ sequenceDiagram
     participant T as terminal
     R->>T: raw mode, alternate screen
     R->>V: build initial layout
+    R->>T: graphics query, wiped at once
     R->>T: paint first frame
-    R->>T: probe graphics, cell size, colours, DA1
+    R->>T: probe cell size, colours, DA1
     T-->>R: replies ending with DA1
     R->>V: apply background and diagram mode
     R->>T: repaint with tint, listings or images

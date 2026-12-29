@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Live reload:** a save shows as soon as its writer closes the file, without the 25 ms wait (on macOS, a save that only adds to the end), and a save that renames a new file over the old one shows after 25 ms instead of 200 ms.
+- **PuTTY and mRemoteNG:** no more rows left on screen when moving between files. PuTTY up to 0.78 at least prints the query scribe asks about images with as text, which scrolled the screen by a row; the query now goes out before the first frame and is wiped.
 
 ## 0.1.0
 
