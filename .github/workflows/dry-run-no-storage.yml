@@ -1,0 +1,102 @@
+# Dry run only, never merged: builds the release archives as release.yml does (same runners, images
+# and dist arguments) and checks each in the job that built it, so nothing is uploaded to GitHub's
+# artifact storage, whose quota stops release.yml before it builds.
+name: Dry run without storage
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DIST_INSTALLER: https://github.com/axodotdev/cargo-dist/releases/download/v0.33.1/cargo-dist-installer.sh
+
+jobs:
+  macos:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-14
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install dist
+        run: curl --proto '=https' --tlsv1.2 -LsSf "$DIST_INSTALLER" | sh
+      - name: Build the archive
+        run: dist build --print=linkage --artifacts=local --target=${{ matrix.target }}
+      - name: Check the archive
+        run: |
+          set -eux
+          cd target/distrib
+          ls -l
+          shasum -a 256 -c "scribe-${{ matrix.target }}.tar.xz.sha256"
+          mkdir unpacked
+          tar -xJf "scribe-${{ matrix.target }}.tar.xz" -C unpacked
+          bin=$(find unpacked -type f -name scribe)
+          file "$bin"
+          "$bin" --version
+          "$bin" --health
+          printf '# Check\n\nA paragraph.\n' > check.md
+          "$bin" --width 40 check.md
+
+  linux:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            image: quay.io/pypa/manylinux_2_34_x86_64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            image: quay.io/pypa/manylinux_2_34_aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      # As in linux-glibc-check.yml
+      MAX_GLIBC: "2.34"
+      RUN_ON: rockylinux/rockylinux:9
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the archive
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e DIST_INSTALLER "${{ matrix.image }}" bash -euxo pipefail -c '
+            git config --global --add safe.directory /work
+            command -v cargo || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            export PATH="$HOME/.cargo/bin:$PATH"
+            curl --proto "=https" --tlsv1.2 -LsSf "$DIST_INSTALLER" | sh
+            dist build --print=linkage --artifacts=local --target=${{ matrix.target }}
+          '
+      - name: Unpack
+        run: |
+          (cd target/distrib && ls -l && sha256sum -c "scribe-${{ matrix.target }}.tar.xz.sha256")
+          mkdir unpacked
+          tar -xJf "target/distrib/scribe-${{ matrix.target }}.tar.xz" -C unpacked
+          find unpacked -type f -name scribe -exec cp {} ./scribe \;
+          test -x ./scribe
+      - name: Needs glibc ${{ env.MAX_GLIBC }} at most
+        run: |
+          needed=$(objdump -T ./scribe | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          test -n "$needed"
+          echo "highest glibc symbol version: $needed (allowed: $MAX_GLIBC)"
+          test "$(printf '%s\n%s\n' "$needed" "$MAX_GLIBC" | sort -V | tail -1)" = "$MAX_GLIBC"
+      - name: Runs on ${{ env.RUN_ON }}
+        run: |
+          docker run --rm -v "$PWD/scribe:/usr/local/bin/scribe:ro" "$RUN_ON" sh -c '
+            set -e
+            scribe --version
+            scribe --health
+            printf "# Check\n\nA paragraph.\n" > /tmp/check.md
+            scribe --width 40 /tmp/check.md
+          '
