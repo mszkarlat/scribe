@@ -115,6 +115,18 @@ Every change (a save, `r`, coming back from `e`) flashes the rows it touched gre
 
 Mermaid fences (flowchart, state, sequence, class, ER, C4 and more) render as images through the Kitty graphics protocol (Ghostty, kitty, herdr with `kitty_graphics = true`), in the terminal's colours, in a helper process so a slow diagram fails alone. Elsewhere, or with `--no-images`, flowcharts, state, sequence and C4 diagrams become a text listing; other types and piped output show the source. Images are cached under `$XDG_CACHE_HOME/scribe/` (default `~/.cache/scribe/`).
 
+## New versions
+
+At most once a day, while you read, scribe asks GitHub for the number of its latest release. When a newer one is out, it says so after you quit, at most once a day, with the command that updates your copy. It updates only when you tell it to:
+
+- **Shell installer:** `scribe update` runs the latest release's installer again, for the folder your copy is in.
+- **Homebrew:** `brew upgrade mszkarlat/tap/scribe`.
+- **Anything else** (`cargo install`, a build): from the release page.
+
+`scribe update` never replaces a Homebrew or cargo copy: it says which command or link to use. To open a file or folder named `update`, write `scribe ./update`.
+
+The daily request goes through `curl` and carries nothing about you or your files; offline, or without `curl`, nothing is said. `update-check = false` in the config file turns it off. Piped output never checks.
+
 ## Clipboard and positions
 
 Copying uses OSC 52 and also `pbcopy`, `wl-copy` (Wayland) or `xclip` (X), since multiplexers often block OSC 52; `SCRIBE_CLIPBOARD=osc52` uses OSC 52 only. Selecting in a code block copies the code without its frame.
@@ -137,6 +149,7 @@ restore = true       # false: as --no-restore
 wrap = true          # false: start in no-wrap mode
 max-width = 100      # lay the document out at most this wide (piped too, unless --width)
 icons = true         # false: no file icons in the explorer (they need a Nerd Font)
+update-check = true  # false: never ask GitHub whether a newer scribe is out
 explorer-width = 30  # the explorer's width at start (default: 40, as Neovim's explorer)
 skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
                      # folder names the finder (o, l) skips outside a git repo, and the project box (p) everywhere; Tab in the finder searches all

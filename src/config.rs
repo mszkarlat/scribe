@@ -19,6 +19,8 @@ pub struct Config {
     pub wrap: bool,
     /// Nerd Font file-type icons in the explorer.
     pub icons: bool,
+    /// Ask GitHub once a day whether a newer release is out (see `update.rs`).
+    pub update_check: bool,
     /// The widest the document is laid out, in columns; None fills the pane.
     pub max_width: Option<usize>,
     /// The explorer's width in columns at start; None: 40, as Neovim's explorer.
@@ -55,6 +57,7 @@ impl Default for Config {
             restore: true,
             wrap: true,
             icons: true,
+            update_check: true,
             max_width: None,
             explorer_width: None,
             skip_folders: DEFAULT_SKIP_FOLDERS.iter().map(|s| s.to_string()).collect(),
@@ -64,14 +67,23 @@ impl Default for Config {
     }
 }
 
-const SWITCHES: [&str; 6] = ["mouse", "images", "watch", "restore", "wrap", "icons"];
-pub const SETTINGS: [&str; 11] = [
+const SWITCHES: [&str; 7] = [
     "mouse",
     "images",
     "watch",
     "restore",
     "wrap",
     "icons",
+    "update-check",
+];
+pub const SETTINGS: [&str; 12] = [
+    "mouse",
+    "images",
+    "watch",
+    "restore",
+    "wrap",
+    "icons",
+    "update-check",
     "max-width",
     "explorer-width",
     "skip-folders",
@@ -110,6 +122,7 @@ pub const CONFIG_TEMPLATE: &str = r#"# scribe's config. Every setting is optiona
 # restore = true    # false: as --no-restore
 # wrap = true       # false: start in no-wrap mode (w still toggles it)
 # icons = true      # false: no file-type icons in the explorer (they need a Nerd Font; scribe --health shows one)
+# update-check = true  # false: never ask GitHub whether a newer scribe is out (asked at most once a day)
 # max-width = 100   # lay the document out at most this many columns wide (default: fill the pane)
 # explorer-width = 30  # the explorer's width in columns at start (default: 40, as Neovim's explorer); < and > change it
 # skip-folders = ["Library", ".cache", ".cargo", ".rustup", ".npm", ".Trash", "node_modules", "target"]
@@ -192,7 +205,8 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
             "watch" => config.watch = on,
             "restore" => config.restore = on,
             "wrap" => config.wrap = on,
-            _ => config.icons = on,
+            "icons" => config.icons = on,
+            _ => config.update_check = on,
         }
     }
     if let Some(value) = table.get("max-width") {
@@ -354,10 +368,12 @@ mod tests {
     #[test]
     fn reads_preferences_widths_and_key_remaps() {
         let c = parse_config(
-            "mouse = false\nwrap = false\nicons = false\nmax-width = 100\nexplorer-width = 40\n\n[keys]\nx = \"q\"\nspace = \"d\"\nescape = \"q\"\n",
+            "mouse = false\nwrap = false\nicons = false\nupdate-check = false\nmax-width = 100\nexplorer-width = 40\n\n[keys]\nx = \"q\"\nspace = \"d\"\nescape = \"q\"\n",
         )
         .unwrap();
-        assert!(!c.mouse && !c.wrap && !c.icons && c.images && c.watch && c.restore);
+        assert!(
+            !c.mouse && !c.wrap && !c.icons && !c.update_check && c.images && c.watch && c.restore
+        );
         assert_eq!((c.max_width, c.explorer_width), (Some(100), Some(40)));
         let keys: HashMap<String, String> = [("x", "q"), (" ", "d"), ("escape", "q")]
             .iter()

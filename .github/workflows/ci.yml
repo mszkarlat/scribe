@@ -2,17 +2,26 @@ name: CI
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 jobs:
   rust:
+    # Of the labels, only `mac` starts a run.
+    if: github.event.action != 'labeled' || github.event.label.name == 'mac'
     runs-on: ${{ matrix.os }}
     strategy:
       # Both systems report, even when one fails.
       fail-fast: false
       matrix:
-        # Linux on every push. GitHub's macOS runners are often short, and a
-        # job that waits too long fails without running, so macOS runs only
-        # on pull requests and release tags, where a re-run is cheap.
-        os: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')) && fromJSON('["ubuntu-latest", "macos-latest"]') || fromJSON('["ubuntu-latest"]') }}
+        # GitHub's macOS runners are often short, and a job that waits too long
+        # fails without running, so macOS runs only on release tags and on pull
+        # requests labelled `mac`. Adding the label runs macOS alone, since Linux
+        # has already run; pushes while the label is on run both.
+        os: >-
+          ${{ fromJSON(
+            github.event.action == 'labeled' && '["macos-latest"]'
+            || (startsWith(github.ref, 'refs/tags/') || contains(github.event.pull_request.labels.*.name, 'mac')) && '["ubuntu-latest", "macos-latest"]'
+            || '["ubuntu-latest"]'
+          ) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -27,4 +36,4 @@ jobs:
       - run: test/smoke.sh
         env:
           SCRIBE_CMD: target/release/scribe
-          SMOKE_SECTIONS: viewer,reload,changes,navigation,numbers,restore,diagrams,small-diagram,slow-probe,no-images,editor,browse,git,stdin,command
+          SMOKE_SECTIONS: viewer,reload,changes,navigation,numbers,restore,diagrams,small-diagram,slow-probe,no-images,editor,browse,git,stdin,command,update

@@ -11,7 +11,7 @@ Names in `code` refer to Rust items in `src/`: `ui::run` is `src/ui/run.rs`, `Vi
 ```mermaid
 flowchart TD
     A[scribe args] --> B{parse_args}
-    B -->|help, version, config, health| Z[run command and exit]
+    B -->|help, version, config, health, update| Z[run command and exit]
     B -->|normal run| E[load config.toml]
     E -->|invalid config| X[exit 2, naming the file]
     E -->|valid or absent| F{what to show}
