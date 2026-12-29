@@ -327,13 +327,23 @@ fn drop_touched_binaries(
 /// `-c` settings that set every filter driver git's config names to nothing. `git status` and
 /// `git diff` run a clean filter on a file whose timestamp changed: a browsed repository's own
 /// config must not run a program. A driver whose name holds `=` cannot be set from `-c` (git
-/// splits the setting at its first `=`): such a repository is not listed at all.
+/// splits the setting at its first `=`): such a repository is not listed at all. Nor is one
+/// naming a driver in bytes that are not UTF-8: git's output is read as text, each such byte
+/// becoming U+FFFD, so the setting would name another driver and leave the real one to run.
 fn blank_filter_args(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
     let mut args: Vec<String> = Vec::new();
     for name in filter_names(root, cancel)? {
         if name.contains('=') {
             return Err(ListError::Git(
                 "the repository names a filter driver with \"=\" in it, which scribe cannot \
+                 switch off: its changes are not listed"
+                    .into(),
+            ));
+        }
+        // Every byte that is not UTF-8 was read as U+FFFD; a name spelled with it is refused too.
+        if name.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(ListError::Git(
+                "the repository names a filter driver that is not UTF-8, which scribe cannot \
                  switch off: its changes are not listed"
                     .into(),
             ));
@@ -528,16 +538,26 @@ fn new_file_lines(path: &Path, budget: &mut u64) -> Option<LineCount> {
 }
 
 /// The filter drivers git's config names (`filter.<name>.<setting>`), from every config file
-/// git reads; reading the config runs nothing.
+/// git reads; reading the config runs nothing. A list cut short (past `FILE_LIMIT` keys or the
+/// byte cap) may leave a driver out, one that would then run: such a repository is not listed.
 fn filter_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, ListError> {
     let args = ["config", "-z", "--name-only", "--get-regexp", "^filter\\."];
     // Exit 1: no filter is configured.
     let run = run_git_in_repo(root, &args, FILE_LIMIT, cancel, &[0, 1])?;
+    if run.partial {
+        return Err(ListError::Git(
+            "the repository names more filter drivers than scribe can read to switch off: its \
+             changes are not listed"
+                .into(),
+        ));
+    }
     Ok(parse_filter_names(&run.entries))
 }
 
-/// `filter.<name>.<setting>` keys as driver names, each once. A name may itself hold dots.
+/// `filter.<name>.<setting>` keys as driver names, each once, in the order first named. A name may
+/// itself hold dots. Linear: a config may name up to `FILE_LIMIT` drivers.
 fn parse_filter_names(keys: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut names: Vec<String> = Vec::new();
     for key in keys {
         let Some(rest) = key.strip_prefix("filter.") else {
@@ -546,7 +566,7 @@ fn parse_filter_names(keys: &[String]) -> Vec<String> {
         let Some((name, _)) = rest.rsplit_once('.') else {
             continue;
         };
-        if !names.iter().any(|n| n == name) {
+        if seen.insert(name) {
             names.push(name.to_string());
         }
     }
@@ -921,6 +941,23 @@ mod tests {
     }
 
     #[test]
+    fn filter_names_at_the_limit_are_read_in_linear_time() {
+        // Distinct names of one length sharing a long prefix: a scan of the names found so far
+        // per key took about a minute here, even optimized.
+        let keys: Vec<String> = (0..FILE_LIMIT)
+            .map(|i| format!("filter.{}{i:06}.clean", "p".repeat(32)))
+            .collect();
+        let start = std::time::Instant::now();
+        let names = parse_filter_names(&keys);
+        assert_eq!(names.len(), FILE_LIMIT);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
     fn a_browsed_repository_cannot_run_its_filters_through_status() {
         let (dir, git) = temp_repo("filter");
         std::fs::write(dir.join("f.txt"), "a\n").unwrap();
@@ -1272,6 +1309,74 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter driver")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_filter_driver_named_in_bytes_that_are_not_utf8_stops_the_listing() {
+        let (dir, git) = temp_repo("bytefilter");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        // The driver's name holds 0xff: read as text it would become U+FFFD, another driver.
+        std::fs::write(dir.join(".gitattributes"), b"* filter=x\xffy\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        let marker = dir.join("ran");
+        let mut config = b"[filter \"x\xffy\"]\n".to_vec();
+        config.extend_from_slice(format!("\tclean = touch {}; cat\n", marker.display()).as_bytes());
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, &config).unwrap();
+        // Same content, a newer timestamp: git would run the clean filter to compare it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        let result = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
+        assert!(!marker.exists(), "the repository's filter ran");
+        assert!(matches!(result, Err(ListError::Git(m)) if m.contains("UTF-8")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn filter_drivers_past_the_listing_limit_stop_the_listing() {
+        let (dir, git) = temp_repo("manyfilters");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        // More `filter.*` keys than are read, then the driver that runs a program.
+        let marker = dir.join("ran");
+        let mut config = String::from("[filter \"a\"]\n");
+        for i in 0..=FILE_LIMIT {
+            config.push_str(&format!("\tk{i} = x\n"));
+        }
+        config.push_str(&format!(
+            "[filter \"evil\"]\n\tclean = touch {}; cat\n",
+            marker.display()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, config.as_bytes()).unwrap();
+        std::fs::write(dir.join(".gitattributes"), "* filter=evil\n").unwrap();
+        // Same content, a newer timestamp: git would run the clean filter to compare it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        let result = changed_files(
+            &dir,
+            &Span::default(),
+            &Pathspec::All,
+            &AtomicBool::new(false),
+        );
+        assert!(!marker.exists(), "the repository's filter ran");
+        assert!(matches!(result, Err(ListError::Git(m)) if m.contains("filter drivers")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,10 +1,13 @@
 // Structured text listings for diagrams: always correct, never tangled box art. Shown with
 // `--no-images`, on terminals without images, and when a render fails.
+use std::collections::HashMap;
+
 use crate::style::text::{Segment, Style, seg};
 use crate::style::theme;
 
-use super::c4::{C4Element, C4Model, C4Shape, parse_c4};
+use super::c4::{C4Boundary, C4Element, C4Model, C4Shape, parse_c4};
 use super::detect::{DiagramType, detect_diagram};
+use super::service::MAX_SOURCE_CHARS;
 
 pub struct Listing {
     pub title: String,
@@ -34,22 +37,32 @@ fn plain(s: impl Into<String>) -> Segment {
 }
 
 /// `s` padded with spaces to `width` characters.
+/// `source`, or None when it is longer than a diagram is rendered.
+fn within_cap(source: &str) -> Option<&str> {
+    if source.chars().count() > MAX_SOURCE_CHARS {
+        return None;
+    }
+    Some(source)
+}
+
 fn pad_end(s: &str, width: usize) -> String {
     format!("{s}{}", " ".repeat(width.saturating_sub(s.chars().count())))
 }
 
-/// A listing for the diagram, or None when its type has none (the source is shown instead) or it
-/// does not parse.
+/// A listing for the diagram, or None when its type has none (the source is shown instead), it
+/// does not parse, or it is a flowchart or state diagram longer than a diagram is rendered:
+/// listing those costs time quadratic in their size (mermaid-rs-renderer's parse included), on
+/// the main thread at every layout. C4 and sequence listings are linear, so have no cap.
 pub fn diagram_listing(source: &str) -> Option<Listing> {
     let detected = detect_diagram(source);
     match detected.kind {
         DiagramType::State => Some(Listing {
             title: "state diagram".into(),
-            lines: state_listing(source)?,
+            lines: state_listing(within_cap(source)?)?,
         }),
         DiagramType::Flowchart => Some(Listing {
             title: "flowchart".into(),
-            lines: flowchart_listing(source)?,
+            lines: flowchart_listing(within_cap(source)?)?,
         }),
         DiagramType::C4 => {
             let kind = detected.c4_kind.unwrap_or_else(|| "C4".into());
@@ -222,13 +235,26 @@ fn c4_listing(model: &C4Model) -> Vec<Vec<Segment>> {
         out.push(vec![head(title.clone())]);
         out.push(Vec::new());
     }
+    // Each boundary's elements and boundaries, gathered once (the last slot is the diagram's
+    // top level), so the listing costs one pass however many there are. A boundary links to its
+    // parent by position, never by alias (a source may repeat one), and a parent always comes
+    // before its child: the boundaries are a tree, each listed once, where it is written.
+    let top = model.boundaries.len();
+    let mut elements_in: Vec<Vec<&C4Element>> = vec![Vec::new(); top + 1];
+    for el in &model.elements {
+        elements_in[el.boundary.unwrap_or(top)].push(el);
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); top + 1];
+    for (i, b) in model.boundaries.iter().enumerate() {
+        children[b.parent.unwrap_or(top)].push(i);
+    }
     // Boundaries nest without limit in an untrusted document: walked with a work stack, not
     // recursion. A boundary's heading comes first, then its elements, then its own boundaries.
     enum Work<'m> {
-        Elements(Option<&'m str>, String),
-        Heading(&'m super::c4::C4Boundary, String),
+        Elements(usize, String),
+        Heading(&'m C4Boundary, String),
     }
-    let mut work = vec![Work::Elements(None, String::new())];
+    let mut work = vec![Work::Elements(top, String::new())];
     while let Some(item) = work.pop() {
         match item {
             Work::Heading(b, indent) => {
@@ -239,12 +265,8 @@ fn c4_listing(model: &C4Model) -> Vec<Vec<Segment>> {
                     .unwrap_or_else(|| "  [boundary]".into());
                 out.push(vec![plain(indent), head(b.label.clone()), dim(kind)]);
             }
-            Work::Elements(boundary, indent) => {
-                for el in model
-                    .elements
-                    .iter()
-                    .filter(|e| e.boundary.as_deref() == boundary)
-                {
+            Work::Elements(slot, indent) => {
+                for el in &elements_in[slot] {
                     let tech = el
                         .tech
                         .as_ref()
@@ -259,14 +281,9 @@ fn c4_listing(model: &C4Model) -> Vec<Vec<Segment>> {
                         out.push(vec![plain(format!("{indent}  {desc}"))]);
                     }
                 }
-                let children: Vec<&super::c4::C4Boundary> = model
-                    .boundaries
-                    .iter()
-                    .filter(|b| b.parent.as_deref() == boundary)
-                    .collect();
-                for b in children.into_iter().rev() {
-                    work.push(Work::Elements(Some(&b.alias), format!("{indent}  ")));
-                    work.push(Work::Heading(b, indent.clone()));
+                for &child in children[slot].iter().rev() {
+                    work.push(Work::Elements(child, format!("{indent}  ")));
+                    work.push(Work::Heading(&model.boundaries[child], indent.clone()));
                 }
             }
         }
@@ -274,14 +291,12 @@ fn c4_listing(model: &C4Model) -> Vec<Vec<Segment>> {
     if !model.rels.is_empty() {
         out.push(Vec::new());
         out.push(vec![head("Relationships")]);
-        let name = |alias: &str| {
-            model
-                .elements
-                .iter()
-                .find(|e| e.alias == alias)
-                .map(|e| e.label.clone())
-                .unwrap_or_else(|| alias.to_string())
-        };
+        // An alias names the first element written with it.
+        let mut labels: HashMap<&str, &str> = HashMap::new();
+        for el in &model.elements {
+            labels.entry(el.alias.as_str()).or_insert(el.label.as_str());
+        }
+        let name = |alias: &str| labels.get(alias).copied().unwrap_or(alias).to_string();
         let w = model
             .rels
             .iter()
@@ -422,4 +437,61 @@ fn sequence_listing(source: &str) -> Vec<Vec<Segment>> {
     out.push(vec![head("Messages")]);
     out.extend(messages);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    /// The listing's rows as text, made on a thread: a listing that never ends fails the test
+    /// instead of hanging the suite.
+    fn listing_within_seconds(source: &'static str) -> Vec<String> {
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let rows = diagram_listing(source).map(|listing| {
+                listing
+                    .lines
+                    .iter()
+                    .map(|row| row.iter().map(|s| s.text.as_str()).collect::<String>())
+                    .collect::<Vec<String>>()
+            });
+            // Past the timeout nobody receives: the test has already failed.
+            let _ = send.send(rows);
+        });
+        receive
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the listing did not end")
+            .expect("a listing")
+    }
+
+    #[test]
+    fn a_c4_boundary_alias_used_again_inside_itself_is_listed_once_where_it_is_written() {
+        let rows = listing_within_seconds(
+            "C4Context\nBoundary(a, \"A\") {\n  Boundary(a, \"B\") {\n    System(s, \"S\")\n  }\n}",
+        );
+        assert_eq!(
+            rows,
+            ["A  [boundary]", "  B  [boundary]", "    S  (system)"]
+        );
+    }
+
+    #[test]
+    fn c4_boundaries_that_swap_aliases_are_each_listed_once() {
+        let rows = listing_within_seconds(
+            "C4Context\nBoundary(a, \"A\") {\n  Boundary(b, \"B\") {\n  }\n}\nBoundary(b, \"B2\") {\n  Boundary(a, \"A2\") {\n  }\n}",
+        );
+        assert_eq!(
+            rows,
+            [
+                "A  [boundary]",
+                "  B  [boundary]",
+                "B2  [boundary]",
+                "  A2  [boundary]",
+            ]
+        );
+    }
 }

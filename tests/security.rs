@@ -12,7 +12,7 @@ use scribe::diagram::cache::DiagramCache;
 use scribe::diagram::fallback::diagram_listing;
 use scribe::diagram::render::{Rendered, raster_width};
 use scribe::diagram::service::DiagramService;
-use scribe::document::parse_markdown;
+use scribe::document::{Block, parse_markdown};
 use scribe::layout::{DiagramStatus, LayoutOptions, Line, layout};
 use scribe::nav::links::{Target, describe_target, resolve_target};
 use scribe::style::text::{render_segments, sanitise};
@@ -167,6 +167,27 @@ fn sanitises_what_character_references_decode_to_in_every_parsed_field() {
 fn parses_a_document_nested_twenty_thousand_quotes_deep() {
     let deep = format!("{} deep", ">".repeat(20_000));
     assert_eq!(parse_markdown(&deep).blocks.len(), 1);
+}
+
+/// 250 columns over 500 one-cell rows: 4 KB of source that GFM fills out with 124,500 empty cells.
+fn wide_table_of_short_rows(prefix: &str) -> String {
+    let header = format!("{prefix}|{}\n", "a|".repeat(250));
+    let delimiter = format!("{prefix}|{}\n", "-|".repeat(250));
+    let rows = format!("{prefix}|b|\n").repeat(500);
+    format!("{header}{delimiter}{rows}")
+}
+
+#[test]
+fn reads_tables_as_text_when_filling_them_out_would_make_too_many_empty_cells() {
+    let plain = parse_markdown(&wide_table_of_short_rows(""));
+    assert!(matches!(plain.blocks[0], Block::Paragraph { .. }));
+    let quoted = parse_markdown(&wide_table_of_short_rows("> "));
+    let Block::BlockQuote { children, .. } = &quoted.blocks[0] else {
+        panic!("expected a quote")
+    };
+    assert!(matches!(children[0], Block::Paragraph { .. }));
+    let ordinary = parse_markdown(&format!("| a | b |\n|---|---|\n{}", "| 1 |\n".repeat(500)));
+    assert!(matches!(ordinary.blocks[0], Block::Table { .. }));
 }
 
 #[test]
@@ -502,6 +523,39 @@ fn refuses_a_fence_over_50_000_characters_without_queueing_it() {
         DiagramStatus::Failed(error) => assert!(error.contains("50000 characters"), "{error}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn lists_no_fence_over_50_000_characters() {
+    // A flowchart or state diagram costs time quadratic in its size to list, at every layout.
+    let long = format!("stateDiagram-v2\n{}", "a --> b\n".repeat(7_000));
+    assert!(long.chars().count() > 50_000);
+    assert!(diagram_listing(&long).is_none());
+    assert!(diagram_listing("stateDiagram-v2\na --> b").is_some());
+    let flowchart = format!("flowchart TD\n{}", "a --> b\n".repeat(7_000));
+    assert!(diagram_listing(&flowchart).is_none());
+}
+
+#[test]
+fn lists_a_c4_or_sequence_diagram_past_50_000_characters_in_linear_time() {
+    // Their listings are linear, so a long one is still listed rather than shown as source.
+    let c4 = format!(
+        "C4Context\n{}",
+        (0..20_000)
+            .map(|i| format!("System(s{i}, \"System {i}\")\n"))
+            .collect::<String>()
+    );
+    assert!(c4.chars().count() > 200_000);
+    let sequence = format!("sequenceDiagram\n{}", "A->>B: hi\n".repeat(20_000));
+    let mut listed = (false, false);
+    let took = ms(|| {
+        listed = (
+            diagram_listing(&c4).is_some(),
+            diagram_listing(&sequence).is_some(),
+        )
+    });
+    assert_eq!(listed, (true, true));
+    assert!(took < 2000, "{took} ms");
 }
 
 #[test]

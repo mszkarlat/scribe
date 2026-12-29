@@ -1,5 +1,6 @@
 // Parse a file into a document tree: markdown (through comrak), or source code shown whole as one
 // code block. The tree holds only what the layout needs.
+pub mod padding;
 pub mod read;
 
 use std::path::Path;
@@ -142,10 +143,11 @@ pub struct Doc {
 /// past it a subtree becomes its text, gathered without recursion.
 const MAX_CONVERT_DEPTH: usize = 300;
 
-fn options() -> Options<'static> {
+/// `tables` off: a table is read as the text it is written in.
+fn options(tables: bool) -> Options<'static> {
     let mut options = Options::default();
     options.extension.strikethrough = true;
-    options.extension.table = true;
+    options.extension.table = tables;
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.footnotes = true;
@@ -163,11 +165,14 @@ fn normalise_newlines(source: &str) -> String {
 /// sequence, reverse displayed text or place an image are removed from the source first (line
 /// breaks and tabs stay, so line numbers do not move), and again from every string the parser
 /// produced, because a character reference such as `&#x202e;` is decoded only during parsing.
+/// Tables that would be filled out with more empty cells than `padding::MAX_TABLE_PADDING` are
+/// read as text, every table in the document with them.
 pub fn parse_markdown(source: &str) -> Doc {
     let clean = sanitise(&normalise_newlines(source));
     let (front_matter, body) = split_front_matter(&clean);
+    let tables = padding::padding_bound(&body) <= padding::MAX_TABLE_PADDING;
     let arena = Arena::new();
-    let root = parse_document(&arena, &body, &options());
+    let root = parse_document(&arena, &body, &options(tables));
     let mut blocks = Vec::new();
     if let Some(block) = front_matter {
         blocks.push(block);

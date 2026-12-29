@@ -157,7 +157,8 @@ fn align_cell(segs: Vec<Segment>, width: usize, align: Align) -> Vec<Segment> {
     }
 }
 
-/// For panes too narrow for a bordered table: "header: value" lines per row.
+/// For panes too narrow for a bordered table: "header: value" lines per row, none for an empty
+/// cell (a short row's missing ones included).
 fn render_stacked(cells: &[Vec<Vec<Segment>>], width: usize) -> Vec<Vec<Segment>> {
     let mut out = Vec::new();
     let header = &cells[0];
@@ -166,6 +167,9 @@ fn render_stacked(cells: &[Vec<Vec<Segment>>], width: usize) -> Vec<Vec<Segment>
             out.push(Vec::new());
         }
         for (ci, cell) in row.iter().enumerate() {
+            if cell.is_empty() {
+                continue;
+            }
             let mut line: Vec<Segment> = Vec::new();
             if let Some(h) = header.get(ci).filter(|h| !h.is_empty()) {
                 line.extend(

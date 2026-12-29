@@ -5,6 +5,8 @@ use crate::nav::anchor::{Anchor, exact_lines, top_for};
 
 /// Cells around the digits: one space before them, then a space and the bar.
 const CHROME: usize = 3;
+/// The fewest digits the column holds, so files under 10,000 lines line their text up alike.
+const MIN_DIGITS: usize = 4;
 /// The narrowest document column the numbers may leave.
 const MIN_TEXT_COLS: usize = 20;
 /// The most digits `:` takes: no line number is longer, and it always parses.
@@ -25,10 +27,11 @@ pub fn line_count(source: &str) -> usize {
     count + usize::from(unterminated)
 }
 
-/// The column's width for a file of `total` lines in a pane `pane` cells wide; 0 when the text
-/// would be left too narrow.
+/// The column's width for a file of `total` lines in a pane `pane` cells wide, at least
+/// `MIN_DIGITS` digits; 0 when the text would be left too narrow.
 pub fn gutter_cols(total: usize, pane: usize) -> usize {
-    let cols = total.max(1).to_string().len() + CHROME;
+    let digits = total.to_string().len().max(MIN_DIGITS);
+    let cols = digits + CHROME;
     if pane < cols + MIN_TEXT_COLS {
         return 0;
     }
@@ -86,12 +89,15 @@ mod tests {
     }
 
     #[test]
-    fn the_column_fits_the_longest_number_and_gives_way_in_a_narrow_pane() {
-        assert_eq!(gutter_cols(9, 80), 4);
-        assert_eq!(gutter_cols(100, 80), 6);
-        assert_eq!(gutter_cols(100, 25), 0);
-        assert_eq!(gutter_text(Some(7), 6), "   7 │");
-        assert_eq!(gutter_text(None, 6), "     │");
+    fn the_column_holds_four_digits_or_the_longest_number_and_gives_way_in_a_narrow_pane() {
+        assert_eq!(gutter_cols(0, 80), 7);
+        assert_eq!(gutter_cols(44, 80), 7);
+        assert_eq!(gutter_cols(2_246, 80), 7);
+        assert_eq!(gutter_cols(12_345, 80), 8);
+        assert_eq!(gutter_cols(44, 27), 7);
+        assert_eq!(gutter_cols(44, 26), 0);
+        assert_eq!(gutter_text(Some(7), 7), "    7 │");
+        assert_eq!(gutter_text(None, 7), "      │");
     }
 
     #[test]

@@ -308,15 +308,18 @@ pub fn sidebar_background(bg: Option<&str>) -> Result<Option<Style>, String> {
 
 /// How far the status bar's surface moves from the terminal's background.
 const STATUS_SHARE: f64 = 0.15;
+/// How far the change `{` / `}` last went to moves from it: fainter than the status bar, so the
+/// text on it, comments' grey included, stays easy to read.
+const CURRENT_SHARE: f64 = 0.08;
 
 fn is_light((r, g, b): (u8, u8, u8)) -> bool {
     0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b) > 127.5
 }
 
-/// The status bar's background: the terminal's (`#rrggbb`, as the probe reports it) moved toward
-/// white on a dark terminal, black on a light one. None when the terminal did not say: the bar
-/// is then inverted. Err for a colour that is not `#rrggbb`.
-pub fn status_surface(bg: Option<&str>) -> Result<Option<Style>, String> {
+/// The terminal's background (`#rrggbb`, as the probe reports it) moved `share` of the way toward
+/// white on a dark terminal, black on a light one. None when the terminal did not say. Err for a
+/// colour that is not `#rrggbb`.
+fn surface(bg: Option<&str>, share: f64) -> Result<Option<Style>, String> {
     let Some(bg) = bg else { return Ok(None) };
     let bg = rgb(bg).ok_or_else(|| format!("not a #rrggbb colour: {bg}"))?;
     let toward = if is_light(bg) {
@@ -324,11 +327,22 @@ pub fn status_surface(bg: Option<&str>) -> Result<Option<Style>, String> {
     } else {
         (255, 255, 255)
     };
-    let (r, g, b) = mix(bg, toward, STATUS_SHARE);
+    let (r, g, b) = mix(bg, toward, share);
     Ok(Some(Style {
         bg_sgr: Some(format!("48;2;{r};{g};{b}").into()),
         ..Style::PLAIN
     }))
+}
+
+/// The status bar's background (see `surface`); when None the bar is inverted.
+pub fn status_surface(bg: Option<&str>) -> Result<Option<Style>, String> {
+    surface(bg, STATUS_SHARE)
+}
+
+/// The background of the change `{` / `}` last went to (see `surface`); when None it is
+/// `CHANGE_CURRENT`.
+pub fn current_change(bg: Option<&str>) -> Result<Option<Style>, String> {
+    surface(bg, CURRENT_SHARE)
 }
 
 /// `d`'s colours for one side of the diff: the row's tint and its gutter cell.
@@ -415,6 +429,16 @@ mod tests {
         assert_eq!(light.bg_sgr.as_deref(), Some("48;2;217;217;217"));
         assert_eq!(status_surface(None), Ok(None));
         assert!(status_surface(Some("navy")).is_err());
+    }
+
+    #[test]
+    fn the_current_change_is_fainter_than_the_status_bar() {
+        let dark = current_change(Some("#000000")).unwrap().unwrap();
+        assert_eq!(dark.bg_sgr.as_deref(), Some("48;2;20;20;20"));
+        let light = current_change(Some("#ffffff")).unwrap().unwrap();
+        assert_eq!(light.bg_sgr.as_deref(), Some("48;2;235;235;235"));
+        assert_eq!(current_change(None), Ok(None));
+        assert!(current_change(Some("navy")).is_err());
     }
 
     #[test]

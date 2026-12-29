@@ -371,6 +371,9 @@ pub struct Viewer {
     diff_tints: Option<theme::DiffTints>,
     /// The status bar's background; None when the terminal did not report its own.
     status_surface: Option<Style>,
+    /// The change `{` / `}` last went to, laid under its rows: a faint surface over the
+    /// terminal's background, or `theme::CHANGE_CURRENT` when it did not say.
+    current_change: Style,
     /// The folder browsed before the last re-root (`cd -`).
     previous_root: Option<PathBuf>,
     command: command::CommandState,
@@ -477,6 +480,7 @@ impl Viewer {
             background: None,
             diff_tints: None,
             status_surface: None,
+            current_change: theme::CHANGE_CURRENT,
             previous_root: None,
             command: command::CommandState::default(),
             git: git::GitState::default(),
@@ -522,6 +526,10 @@ impl Viewer {
         };
         // The same colour `diff_tints` read: a bad one was reported just above.
         self.status_surface = theme::status_surface(bg.as_deref()).ok().flatten();
+        self.current_change = theme::current_change(bg.as_deref())
+            .ok()
+            .flatten()
+            .unwrap_or(theme::CHANGE_CURRENT);
         self.background = bg;
         // `d` lays the old lines out red without a tint, in their colours with one.
         let relayout = self.git.head_marks && tints != self.diff_tints;
@@ -2298,7 +2306,7 @@ impl Viewer {
             marks.push(Mark {
                 start: 0,
                 end: line.width,
-                style: theme::CHANGE_CURRENT,
+                style: self.current_change.clone(),
             });
         }
         let on_line: Vec<usize> = self
@@ -4202,17 +4210,19 @@ mod tests {
             Some(Highlights::new(jobs)),
         );
         let now = Instant::now();
-        v.set_top(500);
-        let chunk = |from: usize| Progress::Lines {
+        let chunk = |from: usize, count: usize| Progress::Lines {
             key: BlockKey::of("x", "text"),
             from,
-            lines: vec![vec![seg("x", &Style::PLAIN)]; 10],
+            lines: vec![vec![seg("x", &Style::PLAIN)]; count],
             done: false,
         };
-        // Lines 501-510 are on screen (rows count from the top margin): laid out at once.
-        assert!(v.take_highlight(chunk(500), now));
+        // Lines 1-500, from the top: what is held runs on without a gap.
+        assert!(v.take_highlight(chunk(0, 500), now));
+        v.set_top(500);
+        // Lines 501-900 reach onto the screen (rows count from the top margin): laid out at once.
+        assert!(v.take_highlight(chunk(500, 400), now));
         // Lines 901-910 are not: they wait, until the reader scrolls there.
-        assert!(!v.take_highlight(chunk(900), now));
+        assert!(!v.take_highlight(chunk(900, 10), now));
         assert!(!v.skipped_highlight_on_screen());
         v.set_top(895);
         assert!(v.skipped_highlight_on_screen());
@@ -4239,18 +4249,26 @@ mod tests {
         highlights
             .request_missing(Asker::Preview)
             .expect("the thread listens");
-        let chunk = |code: &str, lang: &str| Progress::Lines {
+        let chunk = |code: &str, lang: &str, from: usize, count: usize| Progress::Lines {
             key: BlockKey::of(code, lang),
-            from: 900,
-            lines: vec![vec![seg("x", &Style::PLAIN)]; 10],
+            from,
+            lines: vec![vec![seg("x", &Style::PLAIN)]; count],
             done: false,
         };
+        // Both blocks hold lines 1-900 already: what comes runs on without a gap.
+        for (code, lang) in [("document", "text"), ("previewed", "rust")] {
+            v.highlights
+                .as_mut()
+                .expect("highlights")
+                .take(chunk(code, lang, 0, 900))
+                .expect("lines");
+        }
         assert!(
-            !v.take_highlight(chunk("document", "text"), now),
+            !v.take_highlight(chunk("document", "text", 900, 10), now),
             "the document's chunk off screen waits, preview or not"
         );
         assert!(
-            v.take_highlight(chunk("previewed", "rust"), now),
+            v.take_highlight(chunk("previewed", "rust", 900, 10), now),
             "the preview's chunk is laid out"
         );
     }

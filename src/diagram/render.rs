@@ -1,4 +1,5 @@
 // Mermaid source → PNG sized for a terminal pane. Runs in the diagram worker process.
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use mermaid_rs_renderer::{LayoutConfig, RenderOptions, Theme};
@@ -195,8 +196,49 @@ fn draw_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
     }
 }
 
+/// C4 boundaries nested deeper than this are not drawn: mermaid-rs-renderer recurses once a
+/// level, and 3,200 levels (under 50 KB of source) overflowed the worker's stack; 1,600 did not.
+const MAX_C4_DEPTH: usize = 500;
+
+/// mermaid-rs-renderer lays out C4 boundaries by recursing from each boundary's id into the
+/// boundaries whose parent has that id, so a source that uses an id twice (`global`, its own name
+/// for the top level, included) can make a boundary its own ancestor, and the recursion overflows
+/// the worker's stack and aborts it, as does nesting too deep. Checked on its own parse, which
+/// differs from `c4::parse_c4` (macro names in any case, a boundary without `{` still opening one).
+fn refuse_unsafe_boundaries(source: &str) -> Result<(), String> {
+    let Ok(parsed) = mermaid_rs_renderer::parse_mermaid(source) else {
+        // The render parses again and reports the error.
+        return Ok(());
+    };
+    match boundary_problem(&parsed.graph.c4) {
+        Some(problem) => Err(format!("{problem}, which cannot be drawn")),
+        None => Ok(()),
+    }
+}
+
+/// Why the boundaries cannot be laid out, if they cannot. With no id used twice, each boundary's
+/// parent is one made before it, so the boundaries are a tree and the layout's recursion ends.
+fn boundary_problem(c4: &mermaid_rs_renderer::ir::C4Data) -> Option<&'static str> {
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    for b in &c4.boundaries {
+        let depth = depths
+            .get(b.parent_boundary.as_str())
+            .map_or(0, |parent| parent + 1);
+        if depths.insert(b.id.as_str(), depth).is_some() {
+            return Some("a C4 boundary alias is used twice");
+        }
+        if depth > MAX_C4_DEPTH {
+            return Some("C4 boundaries nest too deeply");
+        }
+    }
+    None
+}
+
 /// The diagram through mermaid-rs-renderer.
 fn rust_svg(req: &RenderRequest, family: &str) -> Result<String, String> {
+    // Whatever `detect_diagram` makes of the header: mermaid-rs-renderer reads `c4context` as C4
+    // too. Any other kind has no boundaries and passes.
+    refuse_unsafe_boundaries(&req.source)?;
     let options = RenderOptions {
         theme: terminal_theme(&req.bg, &req.fg, family),
         layout: layout(),
@@ -307,6 +349,42 @@ mod tests {
             render_diagram(&request("flowchart LR\n  A -->")).is_err()
                 || render_diagram(&request("not a diagram at all")).is_err()
         );
+    }
+
+    /// Each would overflow mermaid-rs-renderer's recursion and abort the process, so only the
+    /// check is called here, never the render.
+    #[test]
+    fn c4_boundaries_the_renderer_cannot_lay_out_are_refused_before_it_tries() {
+        let twice = "a C4 boundary alias is used twice, which cannot be drawn";
+        for source in [
+            "C4Context\nBoundary(a, \"A\") {\nBoundary(a, \"B\") {\n}\n}",
+            "C4Context\nBoundary(a, \"A\") {\nBoundary(b, \"B\") {\n}\n}\nBoundary(b, \"B2\") {\nBoundary(a, \"A2\") {\n}\n}",
+            // A boundary without a brace still opens one, and macro names are read in any case.
+            "C4Context\nBoundary(a, \"A\")\nBoundary(a, \"B\")",
+            "C4Context\nboundary(a, \"A\") {\nBOUNDARY(a, \"B\") {\n}\n}",
+            // The renderer's own name for the top level.
+            "C4Context\nBoundary(global, \"G\") {\n}",
+            // A header the renderer reads as C4 and `detect_diagram` does not.
+            "c4context\nBoundary(a, \"A\") {\nBoundary(a, \"B\") {\n}\n}",
+        ] {
+            assert_eq!(
+                refuse_unsafe_boundaries(source),
+                Err(twice.into()),
+                "{source}"
+            );
+        }
+        let nested = |levels: usize| {
+            let nodes: Vec<String> = (0..levels).map(|i| format!("Node(n{i})")).collect();
+            format!("C4Context\n{}", nodes.join("\n"))
+        };
+        assert_eq!(refuse_unsafe_boundaries(&nested(MAX_C4_DEPTH)), Ok(()));
+        assert_eq!(
+            refuse_unsafe_boundaries(&nested(MAX_C4_DEPTH + 1)),
+            Err("C4 boundaries nest too deeply, which cannot be drawn".into())
+        );
+        let fine = "C4Context\nBoundary(a, \"A\") {\nSystem(x, \"X\")\n}\nBoundary(b, \"B\") {\n}";
+        assert_eq!(refuse_unsafe_boundaries(fine), Ok(()));
+        assert!(render_diagram(&request(fine)).is_ok());
     }
 
     #[test]

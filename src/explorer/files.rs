@@ -11,6 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::document::read::{Regular, read_regular};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListedFrom {
     Git,
@@ -196,19 +198,34 @@ fn staged_paths(entries: &[String], gone: &HashSet<&String>) -> Vec<String> {
 /// would scan the whole work tree and hold every path for a box perhaps never opened.
 pub const PREFETCH_INDEX_LIMIT: u64 = 6 * 1024 * 1024;
 
+/// The largest `.git` file git reads (`read_gitfile_gently`'s limit): past it git stops with
+/// "too large to be a .git file".
+const MAX_GIT_FILE: u64 = 1024 * 1024;
+
 /// The size of the git index of the work tree holding `root`, found from `root` upward without
 /// running git: `.git` is a folder, or in a linked worktree or submodule a file naming one
-/// (`gitdir: <path>`). A repo with nothing staged yet has no index: size 0.
+/// (`gitdir: <path>`). A repo with nothing staged yet has no index: size 0. As in git, symlinks
+/// are followed and a `.git` that is neither a folder nor a regular file (a FIFO, a link to
+/// `/dev/zero`) is passed over for the folder above; a `.git` file is read without blocking and
+/// only up to git's own limit, so a hostile one can neither hang nor exhaust the prefetch.
 pub fn index_size(root: &Path) -> io::Result<u64> {
     let dot_git = root
         .ancestors()
         .map(|folder| folder.join(GIT_STORE))
-        .find(|candidate| candidate.exists())
+        .find(|candidate| candidate.is_dir() || candidate.is_file())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no .git above the folder"))?;
     let git_dir = if dot_git.is_dir() {
         dot_git
     } else {
-        let text = std::fs::read_to_string(&dot_git)?;
+        let text = match read_regular(&dot_git, MAX_GIT_FILE)? {
+            Regular::Text { source, .. } => source,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a .git that is not a small regular file",
+                ));
+            }
+        };
         let named = gitdir_of(&text).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "a .git file without gitdir")
         })?;
@@ -417,8 +434,12 @@ pub(super) fn safe_git(root: &Path) -> Command {
             "core.hooksPath=/dev/null",
         ])
         .current_dir(root)
-        // A partial clone must not fetch missing objects from the network.
+        // A partial clone must not fetch missing objects: a fetch runs the repo's
+        // `core.sshCommand`, `remote.*.uploadpack` or an `ext::` URL. A git older than 2.45
+        // ignores `GIT_NO_LAZY_FETCH`, so no transport is allowed either (local paths and
+        // `file://` included); the variable overrides every `protocol.*` key in the repo's config.
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -955,6 +976,52 @@ mod tests {
             .map(|p| p.strip_prefix(&base).unwrap_or(p).to_string())
             .collect();
         (paths, list.partial)
+    }
+
+    #[test]
+    fn a_partial_clone_fetches_nothing_from_a_git_that_ignores_no_lazy_fetch() {
+        let (dir, git) = crate::explorer::test_repo::temp_repo("lazyfetch");
+        std::fs::write(dir.join("a.md"), "one\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "x"]);
+        let blob = Command::new("git")
+            .args(["rev-parse", "HEAD:a.md"])
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+            .stdout;
+        let blob = String::from_utf8(blob).unwrap();
+        let blob = blob.trim();
+        std::fs::remove_file(dir.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        // A promisor remote at a local path whose upload-pack command is the payload, with every
+        // protocol allowed by the repo's own config.
+        let marker = dir.join("ran");
+        let remote = dir.join("remote");
+        std::fs::create_dir(&remote).unwrap();
+        git(&["-C", "remote", "init", "-q", "--bare"]);
+        git(&["config", "core.repositoryformatversion", "1"]);
+        let config = format!(
+            "[extensions]\n\tpartialClone = origin\n[remote \"origin\"]\n\turl = {}\n\
+             \tpromisor = true\n\tuploadpack = touch {}; git-upload-pack\n[protocol]\n\
+             \tallow = always\n",
+            remote.display(),
+            marker.display()
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut file, config.as_bytes()).unwrap();
+        // As a git older than `GIT_NO_LAZY_FETCH` runs it.
+        let output = safe_git(&dir)
+            .env_remove("GIT_NO_LAZY_FETCH")
+            .args(["cat-file", "blob", blob])
+            .output()
+            .unwrap();
+        assert!(!marker.exists(), "the repository's upload-pack ran");
+        assert!(!output.status.success());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

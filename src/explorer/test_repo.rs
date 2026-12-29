@@ -1,5 +1,7 @@
 // Test helpers for the explorer's git listings: a throwaway repository and commits to list.
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 use super::commits::Commit;
 
@@ -33,4 +35,21 @@ pub fn test_commit(hex: char, subject: &str) -> Commit {
         when: "now".into(),
         subject: subject.into(),
     }
+}
+
+/// A FIFO at `path`: git blocks for ever opening it to read, until something opens it to write.
+pub fn make_fifo(path: &Path) {
+    let node = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    // SAFETY: a valid path; mkfifo only creates the node.
+    assert_eq!(unsafe { libc::mkfifo(node.as_ptr(), 0o600) }, 0);
+}
+
+/// Whether anything holds the FIFO at `path` open to read (a git blocked on it), which opening it
+/// to write releases: opened without blocking, it fails when nothing reads.
+pub fn release_fifo(path: &Path) -> bool {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .is_ok()
 }

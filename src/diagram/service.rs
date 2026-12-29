@@ -28,7 +28,7 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// Entries kept: beyond this, entries the last layout did not ask for are dropped.
 const MAX_ENTRIES: usize = 64;
 /// A fence longer than this is not rendered: no diagram that size could be read.
-const MAX_SOURCE_CHARS: usize = 50_000;
+pub const MAX_SOURCE_CHARS: usize = 50_000;
 /// After this many renders hit the deadline, the document's other diagrams are not tried: N slow
 /// fences would otherwise pin a core for N × 20 s. The count starts over when a render succeeds,
 /// or when a layout no longer asks for any fence that timed out.

@@ -923,6 +923,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stacked_table_shows_no_line_for_a_short_rows_missing_cells() {
+        let md =
+            "| Name | Role | Team | Notes |\n|---|---|---|---|\n| Ada | lead |\n| Bob | | ops |\n";
+        let lines = layout(&parse_markdown(md), &LayoutOptions::new(12));
+        let text: Vec<String> = lines.iter().map(|l| l.render(false)).collect();
+        let shown: Vec<&str> = text.iter().map(|t| t.trim()).collect();
+        assert_eq!(
+            shown,
+            ["", "Name: Ada", "Role: lead", "", "Name: Bob", "Team: ops"],
+            "{text:?}"
+        );
+    }
+
+    #[test]
     fn footnotes_nothing_references_are_still_listed() {
         assert!(texts("text\n\n[^b]: lonely note\n").contains("[1] lonely note"));
     }

@@ -33,7 +33,7 @@ use crate::explorer::finder::{FinderKind, Listed};
 use crate::explorer::grep::{GrepResult, grep_files};
 use crate::explorer::load::{Loaded, PREVIEW_MAX_BYTES, from_source, load_file, notice};
 use crate::explorer::pane::{Explorer, Ticket};
-use crate::explorer::preview::{self, Content, Request};
+use crate::explorer::preview::{self, Content, Previews, Request};
 use crate::explorer::status::{ChangeList, base_source, changed_files};
 use crate::explorer::watch::{Stale, TreeEvent, TreeWatcher, watch_tree};
 use crate::highlight::Highlighter;
@@ -435,7 +435,7 @@ struct Session {
     /// For threads started later (the clipboard tool, the diagram worker) to report back.
     events: Sender<Event>,
     /// Browse mode: the preview thread, loading what the find box's selection shows.
-    previews: Option<Sender<Request>>,
+    previews: Option<Previews>,
     probe: Probe,
     probe_state: ProbeState,
     images: bool,
@@ -863,12 +863,17 @@ impl Session {
         Ok(Flow::Go { paint: false })
     }
 
-    /// Hand the preview thread what the find box's selection shows, when not asked for yet.
+    /// Hand the preview thread what the find box's selection shows, when not asked for yet (git
+    /// in the load before it stopped). With nothing wanted (the box closed, or no preview pane),
+    /// git in a load still running is stopped.
     fn request_preview(&mut self) {
-        let Some(previews) = self.previews.as_ref() else {
+        let Some(previews) = self.previews.as_mut() else {
             return;
         };
         let Some(request) = self.viewer.request_preview() else {
+            if !self.viewer.preview_wanted() {
+                previews.stop();
+            }
             return;
         };
         if previews.send(request).is_err() {

@@ -36,7 +36,8 @@ pub struct C4Element {
     pub external: bool,
     pub tech: Option<String>,
     pub desc: Option<String>,
-    pub boundary: Option<String>,
+    /// The boundary it is written in: its position in `C4Model::boundaries`.
+    pub boundary: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +45,9 @@ pub struct C4Boundary {
     pub alias: String,
     pub label: String,
     pub kind: Option<String>,
-    pub parent: Option<String>,
+    /// The boundary it is written in: its position in `C4Model::boundaries`, always before its
+    /// own, so boundaries form a tree whatever their aliases (which a source may repeat).
+    pub parent: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,9 +238,10 @@ fn macro_call(line: &str) -> Option<(&str, &str, bool)> {
 
 pub fn parse_c4(source: &str) -> C4Model {
     let mut model = C4Model::default();
-    let mut stack: Vec<String> = Vec::new();
+    // Open boundaries, by position in `model.boundaries`.
+    let mut stack: Vec<usize> = Vec::new();
     // A `{` may sit on the next line.
-    let mut pending: Option<String> = None;
+    let mut pending: Option<usize> = None;
     for raw in source.split('\n') {
         let line = raw.split("%%").next().unwrap_or("").trim();
         if line.is_empty() {
@@ -272,7 +276,7 @@ pub fn parse_c4(source: &str) -> C4Model {
         let args = split_args(raw_args);
         let base = name.strip_suffix("_Ext").unwrap_or(name);
         let external = name.ends_with("_Ext");
-        let boundary = stack.last().cloned();
+        let boundary = stack.last().copied();
         if let Some((kind, shape)) = element_kind(base) {
             let alias = args
                 .at(0)
@@ -313,16 +317,17 @@ pub fn parse_c4(source: &str) -> C4Model {
                 .or_else(|| args.at(0))
                 .unwrap_or_default();
             let kind = args.at(2).or_else(|| args.named("type"));
+            let index = model.boundaries.len();
             model.boundaries.push(C4Boundary {
-                alias: alias.clone(),
+                alias,
                 label,
                 kind,
                 parent: boundary,
             });
             if opens {
-                stack.push(alias);
+                stack.push(index);
             } else {
-                pending = Some(alias);
+                pending = Some(index);
             }
         } else if is_rel(name) {
             let a: Vec<String> = if name == "RelIndex" {
@@ -379,7 +384,7 @@ mod tests {
         let m = parse_c4(
             "C4Container\n  Container_Boundary(sa, \"Box\") {\n    Container(b, \"B\", $techn=\"Go\", $descr=\"d\")\n  }\n  Person(c, \"Bob's\", \"it's\")",
         );
-        assert_eq!(m.elements[0].boundary.as_deref(), Some("sa"));
+        assert_eq!(m.elements[0].boundary, Some(0));
         assert_eq!(m.elements[0].tech.as_deref(), Some("Go"));
         assert_eq!(m.elements[0].desc.as_deref(), Some("d"));
         assert_eq!(m.elements[1].desc.as_deref(), Some("it's"));

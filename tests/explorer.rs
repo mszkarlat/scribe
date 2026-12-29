@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use scribe::explorer::files::{
     FILE_LIMIT, FileScope, ListError, git_files, ignored_paths, index_size, list_files, walk_files,
@@ -625,6 +626,47 @@ fn the_git_index_is_found_from_any_folder_of_the_work_tree_without_git() {
     assert!(
         index_size(&linked).is_err(),
         "a .git file naming nothing is an error"
+    );
+}
+
+/// `index_size` on a thread: a `.git` it blocks on fails the test instead of hanging the suite.
+fn index_size_within_a_second(root: PathBuf) -> io::Result<u64> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(index_size(&root));
+    });
+    receive
+        .recv_timeout(Duration::from_secs(1))
+        .expect("index_size blocked on the .git")
+}
+
+#[test]
+fn a_git_entry_that_is_no_file_is_passed_over_and_a_huge_one_never_read() {
+    let f = Fixture::new("index-size-hostile");
+    f.git_init();
+    git(&f.root, &["add", "."]);
+    let size = std::fs::metadata(f.path(".git/index")).unwrap().len();
+    // As git does, a `.git` that is neither a folder nor a regular file is passed over for the
+    // repository above, never opened: a FIFO would block, `/dev/zero` read without end.
+    let fifo = f.path("docs/fifo");
+    std::fs::create_dir(&fifo).unwrap();
+    let node = std::ffi::CString::new(fifo.join(".git").to_str().unwrap()).unwrap();
+    // SAFETY: a valid path; mkfifo only creates the node.
+    assert_eq!(unsafe { libc::mkfifo(node.as_ptr(), 0o600) }, 0);
+    assert_eq!(index_size_within_a_second(fifo).unwrap(), size);
+    let zero = f.path("docs/zero");
+    std::fs::create_dir(&zero).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", zero.join(".git")).unwrap();
+    assert_eq!(index_size_within_a_second(zero).unwrap(), size);
+    // A `.git` file past git's 1 MB limit is an error, as git's "too large to be a .git file".
+    let huge = f.path("docs/huge");
+    std::fs::create_dir(&huge).unwrap();
+    let mut text = String::from("gitdir: ../../.git\n");
+    text.push_str(&"x".repeat(1024 * 1024));
+    std::fs::write(huge.join(".git"), text).unwrap();
+    assert!(
+        index_size(&huge).is_err(),
+        "a .git file over 1 MB is not read"
     );
 }
 
