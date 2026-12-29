@@ -17,13 +17,19 @@ macOS or Linux; Windows is not supported. The shell installer picks the build fo
 curl -fsSL https://github.com/mszkarlat/scribe/releases/latest/download/scribe-installer.sh | sh
 ```
 
+With Homebrew:
+
+```
+brew install mszkarlat/tap/scribe
+```
+
 With a Rust toolchain, on any glibc:
 
 ```
 cargo install --git https://github.com/mszkarlat/scribe
 ```
 
-The shell installer, the release archives and a Homebrew tap (`brew install mszkarlat/tap/scribe`) work from the first tagged release.
+Then:
 
 ```
 scribe FILE.md
